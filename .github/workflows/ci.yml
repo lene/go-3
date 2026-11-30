@@ -43,6 +43,7 @@ jobs:
         image: [debian:stable-slim, ubuntu:latest]
     steps:
       - name: Install sbt
+        id: sbt
         run: |
           apt-get -y update
           apt-get -y upgrade
@@ -55,9 +56,20 @@ jobs:
             > /etc/apt/sources.list.d/sbt_old.list
           apt-get -y update
           apt-get -y install sbt
+          echo "version=$(dpkg-query -W -f='${Version}' sbt)" >> "$GITHUB_OUTPUT"
+          # the JVM takes user.home from /etc/passwd (/root), the cache actions take $HOME
+          # (/github/home): without this, sbt fills /root and nothing is ever cached
+          echo "SBT_OPTS=-Duser.home=$HOME" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # one cache per image: the action puts the job and the matrix into its keys
+      # one cache for both images, which resolve the same jars
       - uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
+        with:
+          ignoreMatrix: true
+      # the apt runner ships no launcher jar and downloads it from Maven Central at every start
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/sbt/boot/sbt-launch
+          key: sbt-launch-${{ steps.sbt.outputs.version }}
       - run: ci/sbt-retry.sh test
 
   test:
