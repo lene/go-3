@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from go3d_training.loop import (
+    DEFAULT_PARALLEL,
     Command,
     LoopError,
     LoopOptions,
@@ -14,6 +15,7 @@ from go3d_training.loop import (
     SelfPlayStep,
     Step,
     TrainStep,
+    _parser,
     command,
     main,
     next_step,
@@ -168,10 +170,22 @@ def test_self_play_command_resumes_its_batch_in_the_repository(options):
     [arguments] = run.args[1:]
     expected = (
         "engine/runMain go3d.engine.SelfPlay --size 5 --generation 0 --games 4 --seed 2 "
-        f"--simulations 200 --parallel 1 --model-store {options.models.resolve()} --device cpu "
+        f"--simulations 200 --parallel 32 --model-store {options.models.resolve()} --device cpu "
         f"--out {options.records.resolve()} --resume"
     )
     assert arguments == expected
+
+
+def test_parallel_games_default_to_those_of_the_jvm():
+    # SelfPlayOptions.DefaultParallel, the measured best: keep them in sync
+    assert DEFAULT_PARALLEL == 32
+    assert LoopOptions(size=SIZE, promotions=1).parallel == DEFAULT_PARALLEL
+
+
+def test_parallel_games_of_the_command_line_default_to_those_of_the_jvm():
+    # main builds LoopOptions from the parsed arguments, so the parser's default applies
+    arguments = _parser().parse_args(["--size", "5", "--promotions", "1"])
+    assert arguments.parallel == DEFAULT_PARALLEL
 
 
 def test_match_command_has_the_attempt_as_seed(options):
@@ -179,7 +193,7 @@ def test_match_command_has_the_attempt_as_seed(options):
     assert run.cwd == options.repository
     expected = (
         "engine/runMain go3d.engine.Match --size 5 --generation 1 --games 4 --threshold 2 "
-        f"--seed 3 --simulations 200 --parallel 1 --model-store {options.models.resolve()} "
+        f"--seed 3 --simulations 200 --parallel 32 --model-store {options.models.resolve()} "
         "--device cpu"
     )
     assert run.args == ["sbt", expected]

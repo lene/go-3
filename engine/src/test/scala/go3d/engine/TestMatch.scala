@@ -12,7 +12,7 @@ import java.nio.file.{Files, Path}
 import java.util.Comparator
 import java.util.concurrent.atomic.AtomicInteger
 import scala.jdk.CollectionConverters.*
-import scala.util.{Success, Using}
+import scala.util.{Success, Try, Using}
 
 class TestMatch:
 
@@ -213,6 +213,34 @@ class TestMatch:
       Assertions.assertEquals(sampled, game.moves(index), s"move $index")
     }
 
+  /** `evaluator`, with a pause per network call, so that the positions of other games gather. */
+  private def slow(evaluator: Evaluator): Evaluator = new Evaluator:
+    def evaluate(game: Game): Try[Evaluation] = evaluator.evaluate(game)
+    override def evaluateAll(games: Seq[Game]): Try[Seq[Evaluation]] =
+      Thread.sleep(0, 200_000)
+      evaluator.evaluateAll(games)
+
+  @Test def testGamesInBatchesAreTheGamesOfASequentialMatch(): Unit =
+    val centre = FakeEvaluator(Map(62 -> 2f), 0.0)
+    val uniform = FakeEvaluator(Map(), 0.0)
+    def outcome(dir: Path, parallel: Int, candidate: Evaluator, opponent: Evaluator) =
+      Files.createDirectories(OnnxModel.generationDir(dir, 5, 0))
+      Files.createDirectories(OnnxModel.candidateDir(dir, 5, 1))
+      val match8 = options(8, 4).copy(simulations = 4, parallel = parallel)
+      Match.run(match8, dir, candidate, opponent, komi).success.value
+    val sequential = outcome(store.resolve("sequential"), 1, centre, uniform)
+    val parallel = outcome(store.resolve("parallel"), 8, slow(centre), slow(uniform))
+    Assertions.assertEquals(sequential.result, parallel.result)
+    Assertions.assertEquals(MeanBatches(1.0, 1.0), sequential.batches)
+    Assertions.assertTrue(parallel.batches.candidate > 1, parallel.batches.toString)
+    Assertions.assertTrue(parallel.batches.opponent > 1, parallel.batches.toString)
+
+  @Test def testReportGivesTheBatchesOfTheCandidateAndOfTheOpponent(): Unit =
+    val outcome = MatchOutcome(MatchResult(Seq()), true, 1, promotedDir, 0L, MeanBatches(1.5, 2.5))
+    val report = outcome.report(options(4, 1), store, Device.Cpu, komi, komi)
+    val batching = "positions per network call: 1.5 candidate, 2.5 opponent"
+    Assertions.assertTrue(report.linesIterator.exists(_.endsWith(batching)), report)
+
   @Test def testGameThatFailsFailsTheMatchAndChangesNothing(): Unit =
     withModels()
     val calls = AtomicInteger()
@@ -252,6 +280,8 @@ class TestMatch:
     // threshold 1 of 2 games: promoted only with both wins
     Assertions.assertEquals(promoted, field[Int](line, "candidate_wins") == 2)
     Assertions.assertTrue(report.contains(" of 1 as Black, "), report)
+    val batching = "games per hour, positions per network call: "
+    Assertions.assertTrue(report.contains(batching), report)
     Assertions.assertTrue(report.contains(Match.logPath(store, 5).toString), report)
 
   @Test def testSameSeedGivesTheSameMatchOnTheCpu(): Unit =
@@ -259,7 +289,8 @@ class TestMatch:
     stores.foreach(withFixtureModels)
     val results = stores.map { dir =>
       val (code, _, error) =
-        executed(args(dir, "--games", "4", "--simulations", "2", "--threshold", "1")*)
+        executed(args(dir, "--games", "4", "--simulations", "2", "--threshold", "1") ++
+          Seq("--parallel", "1")*)
       Assertions.assertEquals(0, code, error)
       val line = onlyLine(dir)
       line.mapObject(_.remove("duration_seconds").remove("finished"))

@@ -47,6 +47,9 @@ DEFAULT_SELFPLAY_GAMES = 200
 DEFAULT_MATCH_GAMES = 100
 DEFAULT_THRESHOLD = 55
 DEFAULT_SIMULATIONS = 200
+# games at the same time in the JVM, sharing batches of the network: as the JVM's own default
+# (SelfPlayOptions.DefaultParallel), the most games per hour measured within ten cores
+DEFAULT_PARALLEL = 32
 ENGINE_MAIN = "engine/runMain go3d.engine"
 TRAINING_MODULE = "go3d_training.train"
 
@@ -67,7 +70,7 @@ class LoopOptions:
     match_games: int = DEFAULT_MATCH_GAMES
     threshold: int = DEFAULT_THRESHOLD
     simulations: int = DEFAULT_SIMULATIONS
-    parallel: int = 1
+    parallel: int = DEFAULT_PARALLEL
     device: str = CUDA
     sbt: str = DEFAULT_SBT
 
@@ -269,7 +272,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--simulations", type=_positive_int, default=DEFAULT_SIMULATIONS)
     parser.add_argument(
-        "--parallel", type=_positive_int, default=1, help="games at the same time in the JVM"
+        "--parallel",
+        type=_positive_int,
+        default=DEFAULT_PARALLEL,
+        help="games at the same time in the JVM; 1 to reproduce a run on the CPU",
     )
     parser.add_argument(
         "--device", choices=(CUDA, CPU), default=CUDA, help="cuda falls back to the CPU"

@@ -266,23 +266,52 @@ The records go to `selfplay/5/0/<game id>.json` (`selfplay/` is git-ignored). Ea
 at the komi of the model. The search adds Dirichlet noise to the root priors (α = 10 / the
 number of legal actions, ε = 0.25); the first size³ / 8 moves (15 on size 5) are drawn in
 proportion to the root visits, the later ones are the most visited. At the end it prints the
-games and moves played, the time per simulation in the network (`Evaluator.evaluate`) and in
-the engine (the rest of the search and the rules), and Black's win rate. The times are summed
-over the games played at the same time, so with `--parallel` they are thread time, not wall
-time.
+games and moves played, the games per hour, the positions per network call on average, the time
+per simulation in the network (`Evaluator.evaluate`, waiting for the batch included) and in the
+engine (the rest of the search and the rules), and Black's win rate. The times are summed over
+the games played at the same time, so with `--parallel` they are thread time, not wall time.
+
+The games played at the same time share one `BatchingEvaluator` per model: a thread of its own
+sends the positions their searches wait for to the network together, as one `[n, 5, s, s, s]`
+tensor, at most `--parallel` of them. Each search still waits for its one leaf (no virtual
+loss), so a game plays the same moves at any batch size when the network gives the same
+evaluations. ONNX Runtime may round a batch differently in the last bits of a float, so a run
+is reproducible only with an explicit `--parallel 1` (on the CPU). `BotClient` plays one game and
+does not batch.
+
+A batch is what waits when the network finishes the last one, plus what arrives within 200 µs
+of its first position (`BatchingEvaluator.LingerNanos`); with `--parallel 1` the game's own thread
+calls the network, as before batching. Size-5 generation 0 (6 × 64), 200 simulations, CUDA on the
+RTX A1000, the JVM pinned to ten logical CPUs (`taskset -c 0-9`), the same seed and games before
+batching (0.7.62) and after (0.7.63):
+
+| `--parallel` | games | before | after | positions per call |
+|---|---|---|---|---|
+| 1 | 8 | 95 s, 302 games/h | 98 s, 294 games/h | 1.0 |
+| 8 | 8 | 159 s, 181 games/h | 51 s, 564 games/h | 5.9 |
+| 16 | 16 | 332 s, 174 games/h | 76 s, 754 games/h | 11.0 |
+| 32 | 32 | 602 s, 191 games/h | 139 s, 827 games/h | 19.3 |
+
+Before, concurrent one-position calls queued on the GPU, so `--parallel` slowed self-play down.
+After, `--parallel 32` uses about 1.4 cores and 150 MB of GPU memory, so it is the default; 64
+games at a time were not faster (618 games/h, on games of another seed), and waiting 1 ms for a
+batch was slower. Runs on the shared machine vary by about 15%: four runs at `--parallel 32` gave
+782 to 893 games/h. The default was measured on CUDA self-play only; it applies, unmeasured, to
+`Match` and to runs on the CPU.
 
 Options: `--simulations N` (default 200 per move), `--seed N` (default 1), `--parallel N` games at
-the same time sharing one model (default 1), `--model-store DIR` (default `models`), `--out DIR`
-(default `selfplay`), `--device cuda|cpu` (default `cuda`) and `--resume`. Without a usable CUDA
-provider (no GPU, CUDA or cuDNN) `cuda` logs a warning and runs on the CPU; the report names the
-device used. ONNX Runtime loads its native libraries once per JVM, so run one `SelfPlay` per sbt
-invocation: a second `runMain` in the same sbt session cannot load the CUDA provider again and falls
-back to the CPU. The same seed and options give the same records with `--parallel 1` on the CPU.
-Options that are not valid (`--games 0`, a size other than 5, no `--generation`) write nothing and
-exit with code 2, a missing model with code 1. A run whose records exist already exits with code 1
-before it plays, unless `--resume` is given: then it plays only the games of the run that have no
-record yet, which finishes an interrupted run with the games of an uninterrupted one. Each record is
-written to a temporary file and renamed, so an interrupted run leaves no partial record.
+the same time sharing the model's batches (default 32, the best measured above), `--model-store DIR`
+(default `models`), `--out DIR` (default `selfplay`), `--device cuda|cpu` (default `cuda`) and
+`--resume`. Without a usable CUDA provider (no GPU, CUDA or cuDNN) `cuda` logs a warning and runs on
+the CPU; the report names the device used. ONNX Runtime loads its native libraries once per JVM, so
+run one `SelfPlay` per sbt invocation: a second `runMain` in the same sbt session cannot load the
+CUDA provider again and falls back to the CPU. The same seed and options give the same records with
+`--parallel 1` on the CPU, which must be given, since the default is 32. Options that are not valid
+(`--games 0`, a size other than 5, no `--generation`) write nothing and exit with code 2, a missing
+model with code 1. A run whose records exist already exits with code 1 before it plays, unless
+`--resume` is given: then it plays only the games of the run that have no record yet, which finishes
+an interrupted run with the games of an uninterrupted one. Each record is written to a temporary
+file and renamed, so an interrupted run leaves no partial record.
 
 #### Promotion
 
@@ -304,8 +333,10 @@ the next try. The report gives the candidate's wins as Black and as White.
 
 Options: `--games N` (default 100, an even number), `--threshold N` (default 55: promoted with
 56 wins or more), `--simulations N` (default 200), `--seed N` (default 1; the same seed and
-models give the same games on the CPU), `--parallel N`, `--model-store DIR` and `--device
-cuda|cpu` as for self-play. Options that are not valid exit with code 2. A promoted generation
+models give the same games with `--parallel 1` on the CPU), `--parallel N` (default 32; each
+model has a batching evaluator of its own), `--model-store DIR` and `--device cuda|cpu` as for
+self-play. The report also gives the games per hour and the positions per network call of each
+model. Options that are not valid exit with code 2. A promoted generation
 `g`, a missing candidate or generation `g - 1`, or a model that does not load plays, logs and
 renames nothing and exits with code 1.
 
@@ -331,10 +362,10 @@ the run, naming the candidate and the last match, or at the first step that fail
 Options: `--selfplay-games N` (default 200 per batch: keep it the same across runs, the batches
 are counted by it), `--match-games N` (default 100), `--threshold N` (default 55),
 `--simulations N` (default 200, for self-play and the match), `--parallel N` (games at the same
-time in the JVM, default 1), `--device cuda|cpu` (default cuda), `--models DIR` (default
-`../models`), `--records DIR` (default `../selfplay`), `--repository DIR` (where sbt runs,
-default `..`) and `--sbt CMD` (default `sbt`). The paths are passed to sbt as absolute paths and
-may not contain spaces.
+time in the JVM, default 32; 1 to reproduce a run on the CPU), `--device cuda|cpu` (default
+cuda), `--models DIR` (default `../models`), `--records DIR` (default `../selfplay`),
+`--repository DIR` (where sbt runs, default `..`) and `--sbt CMD` (default `sbt`). The paths are
+passed to sbt as absolute paths and may not contain spaces.
 
 ### Docker
 ```bash

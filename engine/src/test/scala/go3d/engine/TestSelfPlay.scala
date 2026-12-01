@@ -13,7 +13,7 @@ import java.nio.file.{Files, Path}
 import java.util.Comparator
 import java.util.concurrent.atomic.AtomicInteger
 import scala.jdk.CollectionConverters.*
-import scala.util.{Failure, Using}
+import scala.util.{Failure, Try, Using}
 
 class TestSelfPlay:
 
@@ -123,6 +123,41 @@ class TestSelfPlay:
       played(3, 3, 3, out.resolve("parallel"))
     )
 
+  /** [[uniform]], with a pause per network call, so that the positions of other games gather. */
+  private val slowBatches = new Evaluator:
+    def evaluate(game: Game): Try[Evaluation] = uniform.evaluate(game)
+    override def evaluateAll(games: Seq[Game]): Try[Seq[Evaluation]] =
+      Thread.sleep(0, 200_000)
+      uniform.evaluateAll(games)
+
+  private def batchingThreads: Int =
+    Thread.getAllStackTraces.keySet.asScala.count(_.getName == BatchingEvaluator.ThreadName)
+
+  @Test def testManyGamesInBatchesAreTheGamesOfASequentialRun(): Unit =
+    val parallel = options(4, 32, 32, out.resolve("parallel"))
+    val summary = SelfPlay.run(parallel, slowBatches, komi).success.value
+    Assertions.assertTrue(summary.meanBatch > 1, summary.meanBatch.toString)
+    Assertions.assertEquals(played(4, 32, 1, out.resolve("sequential")), records(parallel))
+
+  @Test def testOneGameAtATimeIsABatchOfOne(): Unit =
+    val summary = SelfPlay.run(options(1, 2, 1, out), slowBatches, komi).success.value
+    Assertions.assertEquals(1.0, summary.meanBatch)
+
+  @Test def testFailedBatchFailsTheRunAndLeavesNoThreadWaiting(): Unit =
+    val calls = AtomicInteger()
+    val failing = new Evaluator:
+      def evaluate(game: Game): Try[Evaluation] = uniform.evaluate(game)
+      override def evaluateAll(games: Seq[Game]): Try[Seq[Evaluation]] =
+        if calls.incrementAndGet == 20 then Failure(IllegalStateException("network failed"))
+        else slowBatches.evaluateAll(games)
+    val error = SelfPlay.run(options(1, 8, 8, out), failing, komi).failure.exception
+    Assertions.assertEquals("network failed", error.getMessage)
+    Assertions.assertEquals(0, batchingThreads)
+
+  @Test def testRunLeavesNoThreadWaiting(): Unit =
+    played(1, 4, 4, out)
+    Assertions.assertEquals(0, batchingThreads)
+
   @Test def testOtherSeedsExplore(): Unit =
     def firstMove(seed: Long): Move | Pass =
       recordedGame(played(seed, 1, 1, out.resolve(seed.toString)).values.head).moves.head
@@ -164,9 +199,11 @@ class TestSelfPlay:
     val lines = report.linesIterator.toList
     val run = "size 5, generation 0, 4 simulations on cpu: 2 games, "
     Assertions.assertTrue(lines.exists(_.startsWith(run)), report)
-    val time = "time per simulation, summed over the games played at the same time: network "
+    val time = "time per simulation, summed over the games played at the same time: network ("
     Assertions.assertTrue(lines.exists(l => l.startsWith(time) && l.contains(" µs, engine ")))
     Assertions.assertTrue(lines.exists(_.matches("""Black wins [0-2] of 2 games \(.*%\)""")))
+    val batching = """[0-9.]+ games per hour, [12]\.[0-9] positions per network call on average"""
+    Assertions.assertTrue(lines.exists(_.matches(batching)), report)
     // the fixture's komi
     written.values.foreach(record =>
       Assertions.assertEquals(4.5, record.hcursor.downField("komi").as[Double].value)
