@@ -1,7 +1,7 @@
 # docker build -t ghcr.io/lene/go-3/server .
 # docker run [--net=host] -t ghcr.io/lene/go-3/server:latest
 
-FROM sbtscala/scala-sbt:eclipse-temurin-25.0.5_8_1.13.1_3.10.1 AS builder
+FROM sbtscala/scala-sbt:eclipse-temurin-25.0.5_8_2.x AS builder
 ARG version=0.7.63
 
 WORKDIR /go-3
