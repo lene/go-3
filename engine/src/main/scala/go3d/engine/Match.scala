@@ -63,9 +63,10 @@ object Match:
     yield report
 
   /** Plays the match of `options` in the model store `store` with `candidate` and `opponent` at
-    * `komi`, `parallel` games at a time, appends its line to the match log, and promotes or sets
-    * aside the candidate's directory. The candidate's directory must exist and the generation must
-    * not be promoted yet: otherwise nothing is played, logged or renamed.
+    * `komi`, `parallel` games at a time, sharing one [[BatchingEvaluator]] per model, appends its
+    * line to the match log, and promotes or sets aside the candidate's directory. The candidate's
+    * directory must exist and the generation must not be promoted yet: otherwise nothing is
+    * played, logged or renamed.
     */
   def run(
       options: MatchOptions,
@@ -80,16 +81,14 @@ object Match:
       _ <- notPromoted(store, options)
       _ <- if Files.isDirectory(source) then Success(()) else Failure(missing(source))
       start <- Game.start(options.size, komi)
-      games <- Parallel.games(0 until options.games, options.parallel)(
-        playGame(options, candidate, opponent, start, _)
-      ).sequence
+      (games, batches) <- playGames(options, candidate, opponent, start)
       attempt <- nextAttempt(store, options)
       result = MatchResult(games)
       promoted = result.wins > options.threshold
       target =
         if promoted then OnnxModel.generationDir(store, options.size, options.generation)
         else rejectedDir(store, options.size, options.generation, attempt)
-      outcome = MatchOutcome(result, promoted, attempt, target, System.nanoTime - started)
+      outcome = MatchOutcome(result, promoted, attempt, target, System.nanoTime - started, batches)
       _ <- if Files.exists(target) then Failure(exists(target)) else Success(())
       _ <- appendToLog(store, options, komi, outcome)
       _ <- Try(Files.createDirectories(target.getParent))
@@ -99,6 +98,24 @@ object Match:
   /** The seed of game `number` of a match with `options`: other than any seed of self-play. */
   def gameSeed(options: MatchOptions, number: Int): Long =
     Parallel.seed(s"match/${options.seed}/${options.size}/${options.generation}/$number")
+
+  /** The games of `options` from `start`, `parallel` at a time, with each model behind a
+    * [[BatchingEvaluator]] of its own, and the positions per network call of each.
+    */
+  private def playGames(
+      options: MatchOptions,
+      candidate: Evaluator,
+      opponent: Evaluator,
+      start: Game
+  ): Try[(Seq[GameResult], MeanBatches)] =
+    Using.Manager { use =>
+      val candidates = use(BatchingEvaluator(candidate, options.parallel))
+      val opponents = use(BatchingEvaluator(opponent, options.parallel))
+      val games = Parallel.games(0 until options.games, options.parallel)(
+        playGame(options, candidates, opponents, start, _)
+      ).sequence
+      games.map(_ -> MeanBatches(candidates.meanBatch, opponents.meanBatch))
+    }.flatten
 
   private def playGame(
       options: MatchOptions,
@@ -166,15 +183,20 @@ final case class MatchResult(games: Seq[GameResult]):
 
   def wins: Int = winsAsBlack + winsAsWhite
 
+/** The positions per network call on average of the candidate and of its opponent. */
+final case class MeanBatches(candidate: Double, opponent: Double)
+
 /** A match that was played: its result, whether the candidate was promoted, the attempt it was
-  * for that generation, the directory the candidate went to, and the match's wall-clock time.
+  * for that generation, the directory the candidate went to, the match's wall-clock time, and the
+  * batches its models evaluated.
   */
 final case class MatchOutcome(
     result: MatchResult,
     promoted: Boolean,
     attempt: Int,
     target: Path,
-    nanos: Long
+    nanos: Long,
+    batches: MeanBatches
 ):
   private def seconds: Double = nanos / 1e9
 
@@ -212,6 +234,10 @@ final case class MatchOutcome(
     val run =
       s"candidate ${options.generation} against generation $opponent of size ${options.size}"
     val played = s"${options.simulations} simulations: ${options.games} games in $time s"
+    val perHour = SelfPlaySummary.oneDecimal(SelfPlaySummary.perHour(options.games, nanos))
+    val candidateBatch = SelfPlaySummary.oneDecimal(batches.candidate)
+    val opponentBatch = SelfPlaySummary.oneDecimal(batches.opponent)
+    val batching = s"positions per network call: $candidateBatch candidate, $opponentBatch opponent"
     val black = s"${result.winsAsBlack} of $half as Black"
     val white = s"${result.winsAsWhite} of $half as White"
     val decision =
@@ -219,6 +245,7 @@ final case class MatchOutcome(
       else s"rejected with ${options.threshold} wins or fewer: set aside to $target"
     Seq(
       s"$run on ${device.name}, $played",
+      s"$perHour games per hour, $batching",
       s"komi $komi, the candidate's; generation $opponent was made at komi $opponentKomi",
       s"candidate won ${result.wins} of ${options.games} games: $black, $white",
       decision,

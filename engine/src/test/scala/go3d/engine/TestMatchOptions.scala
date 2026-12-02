@@ -11,7 +11,7 @@ class TestMatchOptions:
 
   @Test def testDefaults(): Unit =
     Assertions.assertEquals(
-      Right(MatchOptions(5, 1, 100, 200, 55, 1L, 1, "models", Device.Cuda)),
+      Right(MatchOptions(5, 1, 100, 200, 55, 1L, 32, "models", Device.Cuda)),
       MatchOptions.parse(required)
     )
 
@@ -26,9 +26,9 @@ class TestMatchOptions:
   @Test def testOptionsOfThePromotionLoop(): Unit =
     // as training/go3d_training/loop.py `command` builds them for a MatchStep: keep in sync
     val loop = "--size 5 --generation 1 --games 100 --threshold 55 --seed 3 --simulations 200 " +
-      "--parallel 1 --model-store /store/models --device cuda"
+      "--parallel 32 --model-store /store/models --device cuda"
     Assertions.assertEquals(
-      Right(MatchOptions(5, 1, 100, 200, 55, 3L, 1, "/store/models", Device.Cuda)),
+      Right(MatchOptions(5, 1, 100, 200, 55, 3L, 32, "/store/models", Device.Cuda)),
       MatchOptions.parse(loop.split(" ").toSeq)
     )
 

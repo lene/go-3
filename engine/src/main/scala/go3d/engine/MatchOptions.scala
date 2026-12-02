@@ -32,14 +32,15 @@ object MatchOptions:
   val DefaultThreshold: Int = 55
 
   val Usage: String =
-    """Usage: sbt "engine/runMain go3d.engine.Match --size 5 --generation G [options]"
+    s"""Usage: sbt "engine/runMain go3d.engine.Match --size 5 --generation G [options]"
       |  --size 5             board size (only 5 for now)
       |  --generation G       the candidate in <store>/<size>/candidates/G/ plays generation G-1
       |  --games N            games, an even number: each side is Black in half (default 100)
       |  --simulations N      search simulations per move (default 200)
       |  --threshold N        the candidate is promoted with more than N wins (default 55)
-      |  --seed N             seed that reproduces a match on the CPU (default 1)
-      |  --parallel N         games played at the same time, sharing the models (default 1)
+      |  --seed N             seed that reproduces a match: on the CPU, --parallel 1 (default 1)
+      |  --parallel N         games played at the same time, sharing the models' batches
+      |                       (default ${SelfPlayOptions.DefaultParallel}; 1 to reproduce a match)
       |  --model-store DIR    directory of the model generations (default models)
       |  --device cuda|cpu    where the networks run; cuda falls back to the CPU with a warning
       |                       when the CUDA provider cannot load (default cuda)""".stripMargin
@@ -91,7 +92,7 @@ object MatchOptions:
     val simulations = opt[Int](default = Some(SelfPlayOptions.DefaultSimulations))
     val threshold = opt[Int](default = Some(DefaultThreshold))
     val seed = opt[Long](default = Some(SelfPlayOptions.DefaultSeed))
-    val parallel = opt[Int](default = Some(1))
+    val parallel = opt[Int](default = Some(SelfPlayOptions.DefaultParallel))
     val modelStore = opt[String](default = Some(SelfPlayOptions.DefaultModelStore))
     val device = opt[String](default = Some(SelfPlayOptions.DefaultDevice.name))
     verify()

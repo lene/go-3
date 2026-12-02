@@ -1,7 +1,7 @@
 package go3d.engine
 
 import ai.onnxruntime.OrtException
-import go3d.Game
+import go3d.{Black, Game, Pass}
 import go3d.client.MoveEngineError
 import org.junit.jupiter.api.{Assertions, Test}
 import org.scalatest.TryValues.*
@@ -13,6 +13,9 @@ class TestOnnxModel:
 
   // the outputs of the fixture in Python (onnxruntime, go3d_training.encoding)
   private val tolerance = 1e-5
+
+  // a batch against one position at a time on the CPU: about 1e-8 apart
+  private val batchTolerance = 1e-6
 
   private def errorMessage(error: Throwable): String =
     Assertions.assertInstanceOf(classOf[MoveEngineError], error)
@@ -44,6 +47,38 @@ class TestOnnxModel:
       val evaluation = model.evaluate(workedExample).success.value
       Assertions.assertEquals(0.08341699093580246, evaluation.logits(62).toDouble, tolerance)
       Assertions.assertEquals(0.19913776218891144, evaluation.logits(125).toDouble, tolerance)
+    }
+
+  @Test def testBatchEqualsTheEvaluationsOneByOne(): Unit =
+    Using.resource(OnnxModel.load(fixtureModelPath, 5).success.value) { model =>
+      val empty = Game.start(5).success.value
+      val passed = empty.makeMove(Pass(Black)).success.value
+      val games = Seq(empty, workedExample, passed, workedExample)
+      val batch = model.evaluateAll(games).success.value
+      Assertions.assertEquals(games.length, batch.length)
+      // a batch may round differently in the last bits of a float, so batches are not seeded
+      games.zip(batch).foreach { (game, batched) =>
+        val alone = model.evaluate(game).success.value
+        Assertions.assertEquals(alone.value, batched.value, batchTolerance)
+        Assertions.assertEquals(alone.logits.length, batched.logits.length)
+        alone.logits.zip(batched.logits).foreach((one, other) =>
+          Assertions.assertEquals(one, other, batchTolerance.toFloat)
+        )
+      }
+    }
+
+  @Test def testEmptyBatchNeedsNoNetwork(): Unit =
+    Using.resource(OnnxModel.load(fixtureModelPath, 5).success.value) { model =>
+      Assertions.assertEquals(Seq(), model.evaluateAll(Seq()).success.value)
+    }
+
+  @Test def testEvaluationThatFailsNamesTheModel(): Unit =
+    // a game of size 7 does not fit the input of a model of size 5
+    Using.resource(OnnxModel.load(fixtureModelPath, 5).success.value) { model =>
+      val error = model.evaluate(Game.start(7).success.value).failure.exception
+      val message = errorMessage(error)
+      Assertions.assertTrue(message.startsWith(s"model $fixtureModelPath: "), message)
+      Assertions.assertNotNull(error.getCause)
     }
 
   @Test def testModelForAnotherSizeIsRefused(): Unit =

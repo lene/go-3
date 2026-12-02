@@ -11,7 +11,7 @@ class TestSelfPlayOptions:
 
   @Test def testDefaults(): Unit =
     Assertions.assertEquals(
-      Right(SelfPlayOptions(5, 0, 4, 200, 1L, 1, "models", "selfplay", Device.Cuda, false)),
+      Right(SelfPlayOptions(5, 0, 4, 200, 1L, 32, "models", "selfplay", Device.Cuda, false)),
       SelfPlayOptions.parse(required)
     )
 
@@ -37,7 +37,7 @@ class TestSelfPlayOptions:
 
   @Test def testOptionsOfThePromotionLoop(): Unit =
     // as training/go3d_training/loop.py `command` builds them for a SelfPlayStep: keep in sync
-    val loop = "--size 5 --generation 0 --games 200 --seed 2 --simulations 200 --parallel 1 " +
+    val loop = "--size 5 --generation 0 --games 200 --seed 2 --simulations 200 --parallel 32 " +
       "--model-store /store/models --device cuda --out /store/selfplay --resume"
     Assertions.assertEquals(
       Right(SelfPlayOptions(
@@ -46,7 +46,7 @@ class TestSelfPlayOptions:
         200,
         200,
         2L,
-        1,
+        32,
         "/store/models",
         "/store/selfplay",
         Device.Cuda,
@@ -77,6 +77,11 @@ class TestSelfPlayOptions:
 
   @Test def testNoSimulations(): Unit =
     Assertions.assertTrue(failure(required ++ Seq("--simulations", "0")).contains("simulations"))
+
+  @Test def testDefaultParallelGamesAreTheMeasuredBest(): Unit =
+    // the best of the size-5 runs on the RTX A1000 in docs/development.md: keep them in sync
+    Assertions.assertEquals(32, SelfPlayOptions.DefaultParallel)
+    Assertions.assertTrue(SelfPlayOptions.Usage.contains("(default 32; 1 to reproduce a run)"))
 
   @Test def testNoParallelGames(): Unit =
     Assertions.assertTrue(failure(required ++ Seq("--parallel", "0")).contains("parallel"))

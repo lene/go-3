@@ -17,7 +17,9 @@ import scala.util.{Failure, Random, Success, Try}
   * value of the child (0 while unvisited), `P` its prior, `n` its visits and `N` the visits of
   * the node, whose own evaluation counts as one. The move played is the most visited child of
   * the root. There is no root noise and no temperature in play ([[move]]), only in self-play
-  * and in the opening of a match ([[selfPlayMove]]); there is no tree reuse and no batching.
+  * and in the opening of a match ([[selfPlayMove]]). There is no tree reuse, and a simulation
+  * waits for the evaluation of its one leaf: batching is across games, whose searches share a
+  * [[BatchingEvaluator]] in self-play and in a match.
   */
 final class Search(evaluator: Evaluator, simulations: Int, exploration: Double)
     extends MoveEngine:

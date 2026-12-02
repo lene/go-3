@@ -62,7 +62,9 @@ config and its weights. `Match` (with `MatchGame`, one search per colour) plays 
 against the generation before it and promotes it or sets it aside; `promotion-loop`
 (`training/go3d_training/loop.py`) chains self-play, training and the match, each a process of
 its own, and works out its next step from the store. `Cli` and `Parallel` hold what `SelfPlay`
-and `Match` share: the command-line handling, and the games played at the same time.
+and `Match` share: the command-line handling, and the games played at the same time. Those games
+share a `BatchingEvaluator` per model, which sends the leaves their searches wait for to the
+network in one call (`Evaluator.evaluateAll`); `Search` itself evaluates one leaf at a time.
 
 ### Server architecture (go3d.server package)
 

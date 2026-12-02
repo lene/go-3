@@ -8,8 +8,9 @@ import scala.util.Try
 /** What a self-play run does: `games` games of generation `generation` of size `size` against
   * itself, with `simulations` per move, from the model store `modelStore` on `device`. The
   * records go to `<out>/<size>/<generation>/`; `seed` and the game number make each game.
-  * `parallel` games are played at the same time. With `resume`, the games whose record exists
-  * already are not played again, which finishes an interrupted run.
+  * `parallel` games are played at the same time, their positions evaluated in batches. With
+  * `resume`, the games whose record exists already are not played again, which finishes an
+  * interrupted run.
   */
 final case class SelfPlayOptions(
     size: Int,
@@ -34,14 +35,20 @@ object SelfPlayOptions:
   val DefaultOut: String = "selfplay"
   val DefaultDevice: Device = Device.Cuda
 
+  /** The games played at the same time, sharing a batch of the network per model: the most games
+    * per hour on size-5 self-play on the RTX A1000 within ten cores (`docs/development.md`).
+    */
+  val DefaultParallel: Int = 32
+
   val Usage: String =
-    """Usage: sbt "engine/runMain go3d.engine.SelfPlay --size 5 --generation G --games N [options]"
+    s"""Usage: sbt "engine/runMain go3d.engine.SelfPlay --size 5 --generation G --games N [options]"
       |  --size 5             board size (only 5 for now)
       |  --generation G       the model generation that plays itself
       |  --games N            games to play, from 1
       |  --simulations N      search simulations per move (default 200)
       |  --seed N             seed that reproduces a run on the CPU with --parallel 1 (default 1)
-      |  --parallel N         games played at the same time, sharing the model (default 1)
+      |  --parallel N         games played at the same time, sharing the model's batches
+      |                       (default $DefaultParallel; 1 to reproduce a run)
       |  --model-store DIR    directory of the model generations (default models)
       |  --out DIR            records go to DIR/<size>/<generation>/ (default selfplay)
       |  --device cuda|cpu    where the network runs; cuda falls back to the CPU with a warning
@@ -86,7 +93,7 @@ object SelfPlayOptions:
     val games = opt[Int](required = true)
     val simulations = opt[Int](default = Some(DefaultSimulations))
     val seed = opt[Long](default = Some(DefaultSeed))
-    val parallel = opt[Int](default = Some(1))
+    val parallel = opt[Int](default = Some(DefaultParallel))
     val modelStore = opt[String](default = Some(DefaultModelStore))
     val out = opt[String](default = Some(DefaultOut))
     val device = opt[String](default = Some(DefaultDevice.name))
