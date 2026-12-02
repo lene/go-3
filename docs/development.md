@@ -277,7 +277,9 @@ tensor, at most `--parallel` of them. Each search still waits for its one leaf (
 loss), so a game plays the same moves at any batch size when the network gives the same
 evaluations. ONNX Runtime may round a batch differently in the last bits of a float, so a run
 is reproducible only with an explicit `--parallel 1` (on the CPU). `BotClient` plays one game and
-does not batch.
+does not batch. A game that waits longer than 10 minutes for its batch
+(`BatchingEvaluator.EvaluationTimeout`) fails with "no evaluation within 10 minutes" and the run
+exits 1, so a network call that never returns does not hang an unattended run.
 
 A batch is what waits when the network finishes the last one, plus what arrives within 200 µs
 of its first position (`BatchingEvaluator.LingerNanos`); with `--parallel 1` the game's own thread

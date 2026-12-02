@@ -7,7 +7,7 @@ import java.util.ArrayList
 import java.util.concurrent.{LinkedBlockingQueue, TimeUnit}
 import java.util.concurrent.atomic.{AtomicBoolean, LongAdder}
 import scala.annotation.tailrec
-import scala.concurrent.duration.Duration
+import scala.concurrent.duration.{DurationInt, FiniteDuration}
 import scala.concurrent.{Await, Promise}
 import scala.jdk.CollectionConverters.*
 import scala.util.control.Exception.allCatch
@@ -23,12 +23,16 @@ import scala.util.{Failure, Success, Try}
   * `maxBatch` of 1 a position is evaluated in the thread that asks for it.
   *
   * A batch that fails fails every evaluation in it, with the error of `evaluator`. Once closed,
-  * waiting and later evaluations fail, so no game waits forever.
+  * waiting and later evaluations fail. A game waits at most `timeout` for its evaluation, and
+  * `close` at most `timeout` for the batch being evaluated, so no game and no run waits forever.
   */
-final class BatchingEvaluator(evaluator: Evaluator, maxBatch: Int)
+final class BatchingEvaluator(evaluator: Evaluator, maxBatch: Int, timeout: FiniteDuration)
     extends Evaluator
     with AutoCloseable:
   import BatchingEvaluator.{Request, Stop, Waiting}
+
+  def this(evaluator: Evaluator, maxBatch: Int) =
+    this(evaluator, maxBatch, BatchingEvaluator.EvaluationTimeout)
 
   private val queue = LinkedBlockingQueue[Request]()
   private val open = AtomicBoolean(true)
@@ -47,7 +51,12 @@ final class BatchingEvaluator(evaluator: Evaluator, maxBatch: Int)
       // close may have drained the queue before the put: then nothing would answer it
       if !open.get then
         val _ = waiting.result.tryFailure(BatchingEvaluator.closed)
-      Try(Await.result(waiting.result.future, Duration.Inf))
+      // a network that never answers fails the game after `timeout`, instead of hanging the run
+      val _ = Try(Await.ready(waiting.result.future, timeout))
+      val _ = waiting.result.tryFailure(timedOut)
+      waiting.result.future.value.getOrElse(Failure(timedOut))
+
+  private def timedOut: MoveEngineError = MoveEngineError(s"no evaluation within $timeout")
 
   /** The network calls so far. */
   def calls: Long = batches.sum
@@ -57,11 +66,13 @@ final class BatchingEvaluator(evaluator: Evaluator, maxBatch: Int)
     val count = calls
     if count == 0 then 0.0 else positions.sum.toDouble / count
 
-  /** Stops the thread after the batch it is evaluating, and fails the evaluations still waiting. */
+  /** Stops the thread after the batch it is evaluating, and fails the evaluations still waiting. A
+    * thread whose batch does not end within `timeout` is left behind: it is a daemon thread.
+    */
   def close(): Unit =
     if open.getAndSet(false) then
       queue.put(Stop)
-      worker.join()
+      worker.join(timeout.toMillis)
     failWaiting()
 
   /** Evaluates batches until it meets [[Stop]], then fails what still waits. */
@@ -126,6 +137,11 @@ object BatchingEvaluator:
     * time of a few simulations, a fraction of a network call (`docs/development.md`).
     */
   val LingerNanos: Long = 200_000L
+
+  /** How long a game waits for its evaluation, and `close` for the batch being evaluated: far
+    * above a network call, the first CUDA call of a session (seconds) and a slow CPU batch.
+    */
+  val EvaluationTimeout: FiniteDuration = 10.minutes
 
   private sealed trait Request
 

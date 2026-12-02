@@ -6,7 +6,8 @@ import go3d.{Black, Game, Move}
 import org.junit.jupiter.api.{Assertions, Test}
 import org.scalatest.TryValues.*
 
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.{ConcurrentLinkedQueue, CountDownLatch}
+import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.{Failure, Success, Try, Using}
 
@@ -155,3 +156,25 @@ class TestBatchingEvaluator:
   @Test def testCloseEndsTheThread(): Unit =
     Using.resource(BatchingEvaluator(succeeding(0), 8))(_.evaluate(games(0)).success.value)
     Assertions.assertEquals(0, threadsLeft)
+
+  @Test def testNetworkThatNeverAnswersFailsTheWaitingGameAndCloseReturns(): Unit =
+    val release = CountDownLatch(1)
+    val hanging = new Evaluator:
+      def evaluate(game: Game): Try[Evaluation] = Success(Evaluation(Vector(), 0.0))
+      override def evaluateAll(batch: Seq[Game]): Try[Seq[Evaluation]] =
+        release.await()
+        batch.traverse(evaluate)
+    val timeout = 200.millis
+    try
+      val batching = BatchingEvaluator(hanging, 8, timeout)
+      val failure = batching.evaluate(games(0)).failure.exception
+      Assertions.assertInstanceOf(classOf[MoveEngineError], failure)
+      Assertions.assertTrue(failure.getMessage.contains("no evaluation within"), failure.getMessage)
+      val started = System.nanoTime
+      batching.close()
+      Assertions.assertTrue(System.nanoTime - started < 2 * timeout.toNanos, "close waited")
+    finally
+      release.countDown()
+      // the thread left behind ends with its batch: other tests count the threads
+      val deadline = System.nanoTime + 5.seconds.toNanos
+      while threadsLeft > 0 && System.nanoTime < deadline do Thread.sleep(10)
