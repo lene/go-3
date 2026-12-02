@@ -51,7 +51,7 @@ from go3d_training.store import (
 )
 from go3d_training.symmetry import SYMMETRIES, augment
 
-TRAINING_SIZES = (5,)
+TRAINING_SIZES = (5, 7, 9)
 DEFAULT_MODELS = Path("../models")
 DEFAULT_RECORDS = Path("../selfplay")
 DEFAULT_WINDOW = 2

@@ -64,7 +64,19 @@ class Record:
 
     def winner_at(self, komi: float) -> Color:
         """The winner of the game at `komi`: Black if its area beats White's plus the komi."""
-        return Color.BLACK if self.black_score > self.white_score + komi else Color.WHITE
+        return winner(self.black_score, self.white_score, komi)
+
+    def captured_by(self, color: Color) -> int:
+        """The stones that `color` captured during the game: those its moves took."""
+        return sum(
+            len(stones) for index, stones in self.captures.items() if player_to_move(index) is color
+        )
+
+
+def winner(black: int, white: int, komi: float) -> Color:
+    """The winner of scores `black` and `white` at `komi`, as `Game.winner`: White if its score
+    plus the komi beats Black's."""
+    return Color.WHITE if white + komi > black else Color.BLACK
 
 
 @dataclass(frozen=True)
@@ -92,9 +104,9 @@ class Position:
         return encode(size, self.black, self.white, self.moves_played, self.previous_pass)
 
 
-def load_record(path: Path, size: int, generation: int) -> Record:
-    """The record at `path`, which generation `generation` of `size` played, or a RecordError
-    that names the path."""
+def load_record(path: Path, size: int, generation: int | None) -> Record:
+    """The record at `path`, which generation `generation` of `size` played (any generation if
+    `generation` is None), or a RecordError that names the path."""
     try:
         record = _parse(json.loads(path.read_text()), path, size, generation)
         _check_winner(record)
@@ -124,11 +136,12 @@ def _expect(condition: bool, message: str) -> None:
         raise RecordError(message)
 
 
-def _parse(data: dict[str, Any], path: Path, size: int, generation: int) -> Record:
+def _parse(data: dict[str, Any], path: Path, size: int, generation: int | None) -> Record:
     version = CONTRACT_VERSION
     _expect(data["contract_version"] == version, f"contract_version is not {version}")
     _expect(data["size"] == size and data["game"]["size"] == size, f"size is not {size}")
-    _expect(data["generation"] == generation, f"generation is not {generation}")
+    if generation is not None:
+        _expect(data["generation"] == generation, f"generation is not {generation}")
     _expect(data["scoring_rule"] == SCORING_RULE, f"scoring_rule is not {SCORING_RULE}")
     komi = float(data["komi"])
     _expect(komi == float(data["game"]["komi"]), "komi differs from the komi of the game")
@@ -143,7 +156,7 @@ def _parse(data: dict[str, Any], path: Path, size: int, generation: int) -> Reco
     return Record(
         path=path,
         size=size,
-        generation=generation,
+        generation=int(data["generation"]),
         komi=komi,
         moves=moves,
         captures=captures,

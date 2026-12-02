@@ -188,6 +188,18 @@ def test_parallel_games_of_the_command_line_default_to_those_of_the_jvm():
     assert arguments.parallel == DEFAULT_PARALLEL
 
 
+@pytest.mark.parametrize("size", [7, 9])
+def test_loop_runs_on_sizes_7_and_9(size):
+    assert _parser().parse_args(["--size", str(size), "--promotions", "1"]).size == size
+
+
+def test_other_sizes_are_refused_naming_the_sizes(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        _parser().parse_args(["--size", "11", "--promotions", "1"])
+    assert exit_info.value.code == 2
+    assert "5, 7, 9" in capsys.readouterr().err
+
+
 def test_match_command_has_the_attempt_as_seed(options):
     run = command(MatchStep(1, 3), options)
     assert run.cwd == options.repository

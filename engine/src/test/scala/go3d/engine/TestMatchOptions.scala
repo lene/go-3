@@ -54,8 +54,17 @@ class TestMatchOptions:
     // the default threshold needs more games than these
     Assertions.assertTrue(failure(required ++ Seq("--games", "10")).contains("threshold"))
 
-  @Test def testSizeThatTheMatchDoesNotPlayYet(): Unit =
-    Assertions.assertTrue(failure(Seq("--size", "7", "--generation", "1")).contains("size"))
+  @Test def testSizesSevenAndNine(): Unit =
+    Seq(7, 9).foreach { size =>
+      Assertions.assertEquals(
+        Right(size),
+        MatchOptions.parse(Seq("--size", size.toString, "--generation", "1")).map(_.size)
+      )
+    }
+
+  @Test def testSizeThatTheMatchDoesNotPlayNamesTheSizesItPlays(): Unit =
+    val message = failure(Seq("--size", "11", "--generation", "1"))
+    Assertions.assertTrue(message.contains("size must be one of 5, 7, 9"), message)
 
   @Test def testNoSimulationsOrParallelGames(): Unit =
     Assertions.assertTrue(failure(required ++ Seq("--simulations", "0")).contains("simulations"))

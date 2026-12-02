@@ -26,8 +26,8 @@ final case class SelfPlayOptions(
 )
 
 object SelfPlayOptions:
-  /** The board sizes of self-play: 7 and 9 follow once the size-5 loop works. */
-  val Sizes: List[Int] = List(5)
+  /** The board sizes of self-play and the match, one network per size. */
+  val Sizes: List[Int] = List(5, 7, 9)
 
   val DefaultSimulations: Int = 200
   val DefaultSeed: Long = 1L
@@ -41,8 +41,8 @@ object SelfPlayOptions:
   val DefaultParallel: Int = 32
 
   val Usage: String =
-    s"""Usage: sbt "engine/runMain go3d.engine.SelfPlay --size 5 --generation G --games N [options]"
-      |  --size 5             board size (only 5 for now)
+    s"""Usage: sbt "engine/runMain go3d.engine.SelfPlay --size S --generation G --games N [options]"
+      |  --size 5|7|9         board size
       |  --generation G       the model generation that plays itself
       |  --games N            games to play, from 1
       |  --simulations N      search simulations per move (default 200)
