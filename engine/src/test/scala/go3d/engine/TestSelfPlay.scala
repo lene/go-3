@@ -312,11 +312,14 @@ class TestSelfPlay:
     Files.copy(fixtureModelPath, misplaced)
     val args = Seq("--size", "7", "--generation", "0", "--games", "1") ++
       Seq("--model-store", store.toString, "--out", out.toString, "--device", "cpu")
-    val (code, _, message) = executed(args*)
-    Seq(misplaced, misplaced.getParent, misplaced.getParent.getParent, store).foreach(Files.delete)
-    Assertions.assertEquals(Cli.FailureExitCode, code)
-    Assertions.assertTrue(message.contains("board_size is 5, expected 7"), message)
-    Assertions.assertEquals(List(), entries(out))
+    try
+      val (code, _, message) = executed(args*)
+      Assertions.assertEquals(Cli.FailureExitCode, code)
+      Assertions.assertTrue(message.contains("board_size is 5, expected 7"), message)
+      Assertions.assertEquals(List(), entries(out))
+    finally
+      Seq(misplaced, misplaced.getParent, misplaced.getParent.getParent, store)
+        .foreach(Files.delete)
 
   @Test def testBadOptionWritesNoRecords(): Unit =
     val args = Seq("--size", "5", "--generation", "0", "--games", "0") ++

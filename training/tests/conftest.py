@@ -4,6 +4,9 @@ from pathlib import Path
 
 import pytest
 
+from go3d_training.encoding import CONTRACT_VERSION, SCORING_RULE
+from go3d_training.export import INITIAL_KOMI
+
 # The committed record that `TestSelfPlay` checks the JVM writer still writes: it pins the
 # record format (docs/self-play-records.md) that training reads.
 FIXTURE_RECORDS = Path(__file__).resolve().parents[2] / "engine/src/test/resources/selfplay"
@@ -31,14 +34,14 @@ def write_short_record(directory: Path, size: int, generation: int) -> Path:
     stone_policy = [1.0] + [0.0] * points
     pass_policy = [0.0] * points + [1.0]
     record = {
-        "contract_version": 1,
+        "contract_version": CONTRACT_VERSION,
         "size": size,
         "generation": generation,
-        "komi": 4.5,
-        "scoring_rule": "area",
+        "komi": INITIAL_KOMI,
+        "scoring_rule": SCORING_RULE,
         "simulations": 1,
         "seed": 1,
-        "game": {"size": size, "komi": 4.5, "moves": [stone, *passes], "captures": {}},
+        "game": {"size": size, "komi": INITIAL_KOMI, "moves": [stone, *passes], "captures": {}},
         "policies": [stone_policy, pass_policy, pass_policy],
         "winner": "black",
         "score": {"black": points, "white": 0},

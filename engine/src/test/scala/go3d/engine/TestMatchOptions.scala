@@ -54,6 +54,9 @@ class TestMatchOptions:
     // the default threshold needs more games than these
     Assertions.assertTrue(failure(required ++ Seq("--games", "10")).contains("threshold"))
 
+  @Test def testUsageNamesTheSizes(): Unit =
+    Assertions.assertTrue(MatchOptions.Usage.contains("--size 5|7|9         board size"))
+
   @Test def testSizesSevenAndNine(): Unit =
     Seq(7, 9).foreach { size =>
       Assertions.assertEquals(

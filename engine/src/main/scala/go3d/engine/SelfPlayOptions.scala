@@ -35,14 +35,15 @@ object SelfPlayOptions:
   val DefaultOut: String = "selfplay"
   val DefaultDevice: Device = Device.Cuda
 
-  /** The games played at the same time, sharing a batch of the network per model: the most games
-    * per hour on size-5 self-play on the RTX A1000 within ten cores (`docs/development.md`).
+  /** The games played at the same time, sharing a batch of the network per model, on every
+    * size: the most games per hour measured, on size-5 self-play on the RTX A1000 within ten cores
+    * (`docs/development.md`).
     */
   val DefaultParallel: Int = 32
 
   val Usage: String =
     s"""Usage: sbt "engine/runMain go3d.engine.SelfPlay --size S --generation G --games N [options]"
-      |  --size 5|7|9         board size
+      |  --size ${Sizes.mkString("|")}         board size
       |  --generation G       the model generation that plays itself
       |  --games N            games to play, from 1
       |  --simulations N      search simulations per move (default 200)

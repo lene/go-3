@@ -63,7 +63,8 @@ class Record:
         return self.black_score - self.white_score
 
     def winner_at(self, komi: float) -> Color:
-        """The winner of the game at `komi`: Black if its area beats White's plus the komi."""
+        """The winner of the game's areas at `komi`, by `winner` (`Game.winner`): White if its
+        area plus the komi beats Black's."""
         return winner(self.black_score, self.white_score, komi)
 
     def captured_by(self, color: Color) -> int:

@@ -63,6 +63,9 @@ class TestSelfPlayOptions:
     val message = failure(Seq("--size", "4", "--generation", "0", "--games", "1"))
     Assertions.assertTrue(message.contains("size"), message)
 
+  @Test def testUsageNamesTheSizes(): Unit =
+    Assertions.assertTrue(SelfPlayOptions.Usage.contains("--size 5|7|9         board size"))
+
   @Test def testSizesSevenAndNine(): Unit =
     Seq(7, 9).foreach { size =>
       Assertions.assertEquals(

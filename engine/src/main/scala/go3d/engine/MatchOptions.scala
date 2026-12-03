@@ -33,7 +33,7 @@ object MatchOptions:
 
   val Usage: String =
     s"""Usage: sbt "engine/runMain go3d.engine.Match --size S --generation G [options]"
-      |  --size 5|7|9         board size
+      |  --size ${SelfPlayOptions.Sizes.mkString("|")}         board size
       |  --generation G       the candidate in <store>/<size>/candidates/G/ plays generation G-1
       |  --games N            games, an even number: each side is Black in half (default 100)
       |  --simulations N      search simulations per move (default 200)
