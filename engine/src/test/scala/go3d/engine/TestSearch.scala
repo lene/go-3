@@ -38,6 +38,54 @@ class TestSearch:
     Assertions.assertEquals(List(), game.possibleMoves(Black))
     Assertions.assertEquals(Pass(Black), Search(uniform, 10).move(game).success.value)
 
+  /** Black to move on size 3, all Black but for its two single-point eyes (1,1,1) and (3,3,3),
+    * after a White stone move: each Black stone fills an eye, and White has no legal move.
+    */
+  private val twoEyes: Game =
+    val eyes = Set((1, 1, 1), (3, 3, 3))
+    val goban = Goban.tabulate(3)((x, y, z) => if eyes((x, y, z)) then Empty else Black)
+    val moves = Array[Move | Pass](Move(2, 2, 2, Black), Move(1, 1, 1, White))
+    Game(3, goban.success.value, moves, Map(), 0.5)
+
+  /** Prefers the pass, so a search that offers it plays it. */
+  private def passing(size: Int) = FakeEvaluator(Map(Encoding.passAction(size) -> 10f), 0.0)
+
+  @Test def testOffersNoPassWhileAStoneMoveFillsNoOwnEye(): Unit =
+    val game = played(3, 0.5, Move(1, 1, 1, Black), Move(2, 2, 2, White))
+    val stones = game.possibleMoves(Black)
+    Assertions.assertFalse(Search.offersPass(game, stones))
+    Assertions.assertNotEquals(Pass(Black), Search(passing(3), 50).move(game).success.value)
+
+  @Test def testEarlySelfPlayGivesThePassNoShare(): Unit =
+    val start = Game.start(5).success.value
+    (1 to 5).foreach { seed =>
+      val choice =
+        Search(passing(5), 30).selfPlayMove(start, Random(seed), sample = true, noise = true)
+          .success.value
+      Assertions.assertNotEquals(Pass(Black), choice.move)
+      Assertions.assertEquals(0.0, choice.policy(Encoding.passAction(5)))
+      Assertions.assertEquals(1.0, choice.policy.sum, tolerance)
+    }
+
+  @Test def testOffersThePassWhenEveryStoneMoveFillsAnOwnEye(): Unit =
+    Assertions.assertEquals(
+      Set(Position(1, 1, 1), Position(3, 3, 3)),
+      twoEyes.possibleMoves(Black).toSet
+    )
+    Assertions.assertTrue(Search.offersPass(twoEyes, twoEyes.possibleMoves(Black)))
+    // filling an eye lets White capture the group in the other one, so Black passes
+    Assertions.assertEquals(Pass(Black), Search(uniform, 50).move(twoEyes).success.value)
+
+  @Test def testAnEyeOfTheOpponentIsNoOwnEye(): Unit =
+    // White to move: the two points are Black's eyes, not White's
+    val white = Game(3, twoEyes.goban, Array[Move | Pass](Move(2, 2, 2, Black)), Map(), 0.5)
+    Assertions.assertFalse(Search.offersPass(white, List(Position(1, 1, 1))))
+    Assertions.assertTrue(Search.offersPass(white, List()))
+
+  @Test def testOffersThePassInReplyToAPass(): Unit =
+    val game = played(3, 0.5, Move(1, 1, 1, Black), Pass(White))
+    Assertions.assertTrue(Search.offersPass(game, game.possibleMoves(Black)))
+
   @Test def testFollowsThePriorsWhenTheValuesAreEqual(): Unit =
     val preferred = FakeEvaluator(Map(62 -> 5f), 0.0)
     val move = Search(preferred, 20).move(Game.start(5).success.value).success.value

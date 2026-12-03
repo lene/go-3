@@ -211,10 +211,14 @@ Options: `--models DIR` (default `../models`), `--records DIR` (default `../self
 a sample, trained under a random one of the cube's 48 symmetries; the loss is the policy
 cross-entropy against the search's visit shares plus the value's mean squared error. The same
 seed and records give the same weights on the CPU. The candidate's komi is refitted from the
-records of `g - 1`: the half-integer nearest the median Black-minus-White area margin, the one
-above an integer median, within ±(size³ - 0.5). Every value target is the result at that komi,
-which the candidate's metadata carries, not at the komi the game was played at. The losses of
-each epoch are printed and kept in `training.json` (see [model-contract.md](model-contract.md)).
+records of `g - 1`: the half-integer, within ±(size³ - 0.5), at which Black wins the share of
+those games nearest 50% (Black wins when its area margin over White is above the komi); among
+komis equally near 50%, the one nearest the median margin, and the higher one if still tied. The
+median margin alone gave 5.5 on size 7, where Black won 36% of the games and the value head
+learned the colour; the share gives 4.5 there, at 51.5%. Every value target is the result at
+that komi, which the candidate's metadata carries, not at the komi the game was played at. The
+losses of each epoch are printed and kept in `training.json` (see
+[model-contract.md](model-contract.md)).
 
 A missing checkpoint of `g - 1` (a generation 0 exported before 0.7.56 has none: re-export it with
 the same `--seed`, `--blocks` and `--channels` to another `--out` and copy its `model.pt` next to
@@ -230,7 +234,16 @@ The sbt subproject `engine` (`engine/src/main/scala/go3d/engine/`) plays a model
 loads `<store>/<size>/<generation>/model.onnx` with ONNX Runtime, refuses a model
 whose contract (`contract_version`, `board_size`, `input_planes`, `actions`, `scoring_rule`) does
 not fit the engine and the game, and chooses each move with a PUCT tree search on `Game`. A game
-whose komi differs from the model's is played with a warning. The root project aggregates
+whose komi differs from the model's is played with a warning.
+
+The search (in self-play, matches and `BotClient`) offers a pass only in reply to the opponent's
+pass, or when every legal stone move fills one of its own single-point eyes (an empty point whose
+neighbours are all its own stones), which includes having no legal stone move. The rule holds at
+every node of the tree, so the search never models an early pass by either side. Without it, an
+early pass looked safe, since a two-pass end below the komi margin is a White win: on size 7 the
+candidates passed away their lead as White, and self-play taught that pass to the policy. Games
+are fill-ups that end on a settled board or at size³ moves, so self-play gets slower. `Game`, the
+server and the Lambda still accept a pass from any player at any time. The root project aggregates
 `engine` for `compile`, `test` and the format check, but never depends on it: `sbt assembly` (the
 Lambda jar) and `Universal / packageBin` are built from root alone, without ONNX Runtime.
 
@@ -271,7 +284,7 @@ sbt "engine/runMain go3d.engine.SelfPlay --size 5 --generation 0 --games 4 --sim
 
 The records go to `selfplay/5/0/<game id>.json` (`selfplay/` is git-ignored). Each game starts
 at the komi of the model. The search adds Dirichlet noise to the root priors (α = 10 / the
-number of legal actions, ε = 0.25); the first size³ / 8 moves (15 on size 5) are drawn in
+number of actions it offers, ε = 0.25); the first size³ / 8 moves (15 on size 5) are drawn in
 proportion to the root visits, the later ones are the most visited. At the end it prints the
 games and moves played, the games per hour, the positions per network call on average, the time
 per simulation in the network (`Evaluator.evaluate`, waiting for the batch included) and in the

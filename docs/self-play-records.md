@@ -49,7 +49,8 @@ after two passes in a row or after `s³` moves.
 visits of the search that chose move `i`, for every action in the action order of the model
 contract (point `(x, y, z)` is `((x - 1) · s + (y - 1)) · s + (z - 1)`, a pass is `s³`). The
 values are non-negative and sum to 1, and an illegal action has 0, since the search never
-visits it: training needs no legality information. The value target of that position is the
+visits it: training needs no legality information. So has a pass that the search does not offer
+(see How the games are played below). The value target of that position is the
 result at the komi of the model being trained, seen from the player to move there (Black when
 `i` is even): Black wins if `score.black > score.white + komi`. That komi is refitted for each
 generation, so it may not be the komi of the record and its `winner`.
@@ -59,17 +60,19 @@ The committed record `engine/src/test/resources/selfplay/5/0/<game id>.json` pin
 format change on purpose, delete it and write it again from the repository root:
 
 ```bash
-echo 'go3d.engine.SelfPlay.run(go3d.engine.SelfPlayOptions(5, 0, 1, 6, go3d.engine.fixtureRecordSeed, 1, "", "engine/src/test/resources/selfplay", go3d.engine.Device.Cpu), go3d.engine.FakeEvaluator(Map(), 0.0), 4.5)' | sbt engine/Test/console
+echo 'go3d.engine.SelfPlay.run(go3d.engine.SelfPlayOptions(5, 0, 1, 6, go3d.engine.fixtureRecordSeed, 1, "", "engine/src/test/resources/selfplay", go3d.engine.Device.Cpu, resume = false), go3d.engine.fixtureRecordEvaluator, 4.5)' | sbt engine/Test/console
 ```
 
 ## How the games are played
 
 Both sides are the same generation, from an empty board at the komi of its metadata. Each move
 runs `simulations` PUCT simulations of `Search` with Dirichlet noise on the root priors (α = 10 /
-the number of legal actions, weight ε = 0.25). The first `s³ / 8` moves (15 on size 5) are
-drawn in proportion to the root visits; the later ones are the most visited. A position whose
-game is over is scored exactly by `Game`, and dead stones count for their owner, as in
-`Game.score`. The same seed and options give the same records with `--parallel 1` on the CPU.
+the number of actions the search offers, weight ε = 0.25). The first `s³ / 8` moves (15 on size
+5) are drawn in proportion to the root visits; the later ones are the most visited. The search
+offers a pass only in reply to a pass, or when every legal stone move fills one of the player's
+own single-point eyes, so a game is a fill-up that ends on a settled board or at `s³` moves. A
+position whose game is over is scored exactly by `Game`, and dead stones count for their owner,
+as in `Game.score`. The same seed and options give the same records with `--parallel 1` on the CPU.
 
 ## Example
 

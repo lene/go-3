@@ -39,35 +39,35 @@ def _with_margin(record, margin: int) -> None:
 
 
 def _won_by_the_captures(record):
-    # the fixture's Black captured one White stone: one point less of area loses at komi 4.5,
-    # and the captured stone makes it a win again; at komi 0.5 Black wins either way
+    # the fixture's Black captured two White stones: 4 points of area lose at komi 4.5, and the
+    # captured stones make it a win; at komi 0.5 Black wins either way
     _with_margin(record, 4)
 
 
 def _tied_area(record):
-    # a tied area loses for Black at komi 0.5, and its captured stone makes it a win; at komi
+    # a tied area loses for Black at komi 0.5, and its captured stones make it a win; at komi
     # 4.5 White wins either way
     _with_margin(record, 0)
 
 
-def _white_captures_two(record):
-    """White's last stone move captures the last two Black stones placed before it."""
+def _white_captures_three(record):
+    """White's last stone move captures the last three Black stones placed before it."""
     moves = record["game"]["moves"]
     index = max(i for i, move in enumerate(moves) if i % 2 == 1 and not move.get("pass"))
     black = [move for i, move in enumerate(moves[:index]) if i % 2 == 0 and not move.get("pass")]
-    record["game"]["captures"][str(index)] = black[-2:]
+    record["game"]["captures"][str(index)] = black[-3:]
 
 
 def _overturned_by_white(record):
-    # Black wins the area by 5 at komi 4.5; with one capture for Black and two for White,
-    # 6 against 2 + 4.5 loses
-    _white_captures_two(record)
+    # Black wins the area by 5 at komi 4.5; with two captures for Black and three for White,
+    # 7 against 3 + 4.5 loses
+    _white_captures_three(record)
     _with_margin(record, 5)
 
 
 def _not_overturned_by_white(record):
-    # Black wins the area by 8: with the captures, 9 against 2 + 4.5 still wins
-    _white_captures_two(record)
+    # Black wins the area by 8: with the captures, 10 against 3 + 4.5 still wins
+    _white_captures_three(record)
     _with_margin(record, 8)
 
 
@@ -79,19 +79,22 @@ def exited(args: list[str], capsys) -> tuple[int | str | None, str]:
 
 def test_captures_are_counted_for_the_side_that_made_them(fixture_record_path, tmp_path):
     record = load_record(fixture_record_path, SIZE, 0)
-    assert record.captured_by(Color.BLACK) == 1
+    assert record.captured_by(Color.BLACK) == 2
     assert record.captured_by(Color.WHITE) == 0
     changed = load_record(
-        write_changed(fixture_record_path, tmp_path, _white_captures_two), SIZE, 0
+        write_changed(fixture_record_path, tmp_path, _white_captures_three), SIZE, 0
     )
-    assert changed.captured_by(Color.BLACK) == 1
-    assert changed.captured_by(Color.WHITE) == 2
+    assert changed.captured_by(Color.BLACK) == 2
+    assert changed.captured_by(Color.WHITE) == 3
 
 
-def test_fixture_does_not_flip(fixture_record_path):
+def test_fixture_flips_at_its_komi_only(fixture_record_path):
+    # Black's area is 3 points above White's: a loss at komi 4.5 that its 2 captures make a win,
+    # a win at komi 0.5 either way
     record = load_record(fixture_record_path, SIZE, 0)
+    assert record.margin == 3
     assert not flips(record, PROBE_KOMI)
-    assert not flips(record, GAME_KOMI)
+    assert flips(record, GAME_KOMI)
 
 
 @pytest.mark.parametrize(
@@ -113,7 +116,7 @@ def test_flips_at_the_komi(fixture_record_path, tmp_path, change, at_probe_komi,
 def test_flips_are_pooled_over_the_directories(fixture_record_path, tmp_path):
     write_changed(fixture_record_path, tmp_path / "0", _tied_area)
     write_changed(fixture_record_path, tmp_path / "1", _won_by_the_captures)
-    write_changed(fixture_record_path, tmp_path / "2")
+    write_changed(fixture_record_path, tmp_path / "2", _not_overturned_by_white)
     directories = [tmp_path / name for name in ("0", "1", "2")]
     assert flip_rate(directory_records(directories, SIZE)) == FlipRates(
         at_probe_komi=FlipRate(games=3, flips=1), at_game_komi=FlipRate(games=3, flips=1)

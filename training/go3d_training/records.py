@@ -5,8 +5,8 @@ A record gives one sample per move `i`: the planes of the position before move `
 trained, else -1. The position is rebuilt from the `moves` and `captures` of the record's game.
 """
 
+import bisect
 import json
-import math
 import statistics
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -272,11 +272,21 @@ def all_samples(records: Sequence[Record], komi: float) -> Samples:
 
 
 def refit_komi(margins: Sequence[int], size: int) -> float:
-    """The half-integer nearest the median of Black-minus-White `margins`, the one above an
-    integer median, within the valid komi of `size`: a half-integer of magnitude at most size³
-    (`Komi.scala`)."""
+    """The komi at which Black wins the share of the games of Black-minus-White `margins` nearest
+    50%: a half-integer within the valid komi of `size`, of magnitude at most size³ - 0.5
+    (`Komi.scala`). Black wins a game at komi `k` if its margin is above `k`. Among the komis
+    equally near 50%, the one nearest the median margin, and the higher one if still tied, which
+    gives the half-integer nearest the median whenever some komi splits the games 50/50."""
     if not margins:
         raise ValueError("no margins to refit the komi from")
-    komi = math.floor(statistics.median(margins)) + 0.5
-    bound = point_count(size) - 0.5
-    return max(-bound, min(bound, komi))
+    ordered = sorted(margins)
+    median = statistics.median(ordered)
+    points = point_count(size)
+
+    def black_wins(komi: float) -> int:
+        return len(ordered) - bisect.bisect_right(ordered, komi)
+
+    def preference(komi: float) -> tuple[int, float, float]:
+        return abs(2 * black_wins(komi) - len(ordered)), abs(komi - median), -komi
+
+    return min((k + 0.5 for k in range(-points, points)), key=preference)

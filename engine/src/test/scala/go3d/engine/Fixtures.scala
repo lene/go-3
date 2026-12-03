@@ -14,11 +14,16 @@ def fixtureStore: Path = Paths.get(classOf[TestOnnxModel].getResource("/models")
 def fixtureModelPath: Path = OnnxModel.path(fixtureStore, 5, 0)
 
 /** The seed of the run that wrote the committed fixture record: the one game of size 5 that
-  * generation 0, played by a uniform [[FakeEvaluator]], plays with 6 simulations per move, a game
+  * generation 0, played by [[fixtureRecordEvaluator]], plays with 6 simulations per move, a game
   * with a capture and passes that two passes end. The Python tests in `training/` read the
   * record, so it pins the record format that training reads.
   */
-val fixtureRecordSeed: Long = 9L
+val fixtureRecordSeed: Long = 1L
+
+/** The evaluator of the fixture record: uniform but for the pass, which it prefers, so that the
+  * game ends with two passes once the search offers them (most games of size 5 reach 125 moves).
+  */
+val fixtureRecordEvaluator: Evaluator = FakeEvaluator(Map(Encoding.passAction(5) -> 10f), 0.0)
 
 /** The records of the committed fixture: `<size>/<generation>/<game id>.json`. */
 def fixtureRecords: Path = Paths.get(classOf[TestOnnxModel].getResource("/selfplay").toURI)
