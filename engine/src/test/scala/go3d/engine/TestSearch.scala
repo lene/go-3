@@ -44,6 +44,7 @@ class TestSearch:
   private val twoEyes: Game =
     val eyes = Set((1, 1, 1), (3, 3, 3))
     val goban = Goban.tabulate(3)((x, y, z) => if eyes((x, y, z)) then Empty else Black)
+    // a synthetic history: two moves, so Black is to move, and no pass before
     val moves = Array[Move | Pass](Move(2, 2, 2, Black), Move(1, 1, 1, White))
     Game(3, goban.success.value, moves, Map(), 0.5)
 

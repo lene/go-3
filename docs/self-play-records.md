@@ -49,9 +49,9 @@ after two passes in a row or after `s³` moves.
 visits of the search that chose move `i`, for every action in the action order of the model
 contract (point `(x, y, z)` is `((x - 1) · s + (y - 1)) · s + (z - 1)`, a pass is `s³`). The
 values are non-negative and sum to 1, and an illegal action has 0, since the search never
-visits it: training needs no legality information. So has a pass that the search does not offer
-(see How the games are played below). The value target of that position is the
-result at the komi of the model being trained, seen from the player to move there (Black when
+visits it: training needs no legality information. A pass that the search does not offer has 0
+too (see [How the games are played](#how-the-games-are-played)). The value target of that position
+is the result at the komi of the model being trained, seen from the player to move there (Black when
 `i` is even): Black wins if `score.black > score.white + komi`. That komi is refitted for each
 generation, so it may not be the komi of the record and its `winner`.
 

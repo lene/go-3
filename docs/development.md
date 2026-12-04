@@ -142,7 +142,8 @@ The output directory gets:
 - `games-<size>.csv`: one row per game. The same options and seed give the same rows, whatever
   the parallelism.
 - `report.md`: the numbers used, the stop rule and the metrics for each size: Black win rates,
-  ratings with a first-move term, fitted komi, game length, territory, captures and flip rate.
+  ratings with a first-move term, fitted komi (from the median margin, unlike training's refit),
+  game length, territory, captures and flip rate.
 - `archive/`: about three sample games per pairing. `go-server --save-dir <out>` serves them to the
   viewer.
 
@@ -234,7 +235,9 @@ The sbt subproject `engine` (`engine/src/main/scala/go3d/engine/`) plays a model
 loads `<store>/<size>/<generation>/model.onnx` with ONNX Runtime, refuses a model
 whose contract (`contract_version`, `board_size`, `input_planes`, `actions`, `scoring_rule`) does
 not fit the engine and the game, and chooses each move with a PUCT tree search on `Game`. A game
-whose komi differs from the model's is played with a warning.
+whose komi differs from the model's is played with a warning. The root project aggregates
+`engine` for `compile`, `test` and the format check, but never depends on it: `sbt assembly` (the
+Lambda jar) and `Universal / packageBin` are built from root alone, without ONNX Runtime.
 
 The search (in self-play, matches and `BotClient`) offers a pass only in reply to the opponent's
 pass, or when every legal stone move fills one of its own single-point eyes (an empty point whose
@@ -243,9 +246,7 @@ every node of the tree, so the search never models an early pass by either side.
 early pass looked safe, since a two-pass end below the komi margin is a White win: on size 7 the
 candidates passed away their lead as White, and self-play taught that pass to the policy. Games
 are fill-ups that end on a settled board or at size³ moves, so self-play gets slower. `Game`, the
-server and the Lambda still accept a pass from any player at any time. The root project aggregates
-`engine` for `compile`, `test` and the format check, but never depends on it: `sbt assembly` (the
-Lambda jar) and `Universal / packageBin` are built from root alone, without ONNX Runtime.
+server and the Lambda still accept a pass from any player at any time.
 
 `BotClient` plays a model with `--strategy model:<generation>` when it runs from the engine's
 classpath; run from root, that strategy fails with a message. The model is chosen by the size of
