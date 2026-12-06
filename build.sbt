@@ -14,7 +14,7 @@ ThisBuild / scapegoatDisabledInspections := Seq("OptionGet")
 
 /** The settings of every project: version, compiler options, WartRemover and the test libraries. */
 lazy val commonSettings = Seq(
-    version := "0.7.67",
+    version := "0.7.68",
     scalaVersion := scala3Version,
 
     scalacOptions ++= Seq("-deprecation", "-explain", "-feature", "-Wunused:all"),
