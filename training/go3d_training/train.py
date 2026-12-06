@@ -1,11 +1,11 @@
 """Train a candidate for the next generation from the predecessor's weights and its self-play.
 
-Run from `training/`, `train-generation --size 5 --generation 1` trains from the checkpoint of
-the promoted generation 0 (`../models/5/0/model.pt`) on the records of generations
-`1 - window` to 0 (`../selfplay/5/<generation>/`), and writes the candidate to
-`../models/5/candidates/1/`: `model.onnx` with the refitted komi, `model.pt` and
+Run from `training/`, `train-generation --size <size> --generation 1` trains from the
+checkpoint of the promoted generation 0 (`../models/<size>/0/model.pt`) on the records of
+generations `1 - window` to 0 (`../selfplay/<size>/<generation>/`), and writes the candidate to
+`../models/<size>/candidates/1/`: `model.onnx` with the refitted komi, `model.pt` and
 `training.json`. Promotion is not its business: a candidate becomes generation 1 only once it
-beats generation 0 (story 8).
+beats generation 0 in the JVM's `Match`, which `promotion-loop` (`loop.py`) runs.
 """
 
 import argparse
@@ -51,7 +51,7 @@ from go3d_training.store import (
 )
 from go3d_training.symmetry import SYMMETRIES, augment
 
-TRAINING_SIZES = (5,)
+TRAINING_SIZES = (5, 7, 9)
 DEFAULT_MODELS = Path("../models")
 DEFAULT_RECORDS = Path("../selfplay")
 DEFAULT_WINDOW = 2
@@ -381,3 +381,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     except (TrainingError, RecordError) as error:
         parser.exit(ERROR_EXIT_CODE, f"{PROGRAM}: error: {error}\n")
     print(f"wrote {target}")
+
+
+if __name__ == "__main__":
+    main()

@@ -4,10 +4,6 @@ import cats.syntax.all.*
 import go3d.{Black, Game}
 
 import java.nio.file.{Files, Path, Paths}
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
-import scala.concurrent.duration.Duration
-import scala.concurrent.{Await, ExecutionContext, Future}
 import scala.math.BigDecimal.RoundingMode
 import scala.util.{Failure, Success, Try, Using}
 
@@ -20,37 +16,22 @@ import scala.util.{Failure, Success, Try, Using}
   *
   * Every game starts at the komi of the model. The records go to
   * `<out>/<size>/<generation>/<game id>.json`, one when each game ends. At the end, the games and
-  * moves played, the time per simulation in the network and in the engine, and Black's win rate
-  * are printed. Options that are not valid exit with [[BadOptionsExitCode]], a model that does not
-  * load, a record of the run that exists already or a game that fails with [[FailureExitCode]].
+  * moves played, the games per hour, the positions per network call, the time per simulation in
+  * the network and in the engine, and Black's win rate are printed. Options that are not valid
+  * exit with [[Cli.BadOptionsExitCode]], a model that does not load, a record of the run that
+  * exists already (without `--resume`) or a game that fails with [[Cli.FailureExitCode]].
   * `--help` prints the usage.
   */
 object SelfPlay:
-  val FailureExitCode: Int = 1
-  val BadOptionsExitCode: Int = 2
-
-  def main(args: Array[String]): Unit =
-    val exitCode = execute(args.toIndexedSeq)
-    if exitCode != 0 then sys.exit(exitCode)
+  def main(args: Array[String]): Unit = Cli.exit(execute(args.toIndexedSeq))
 
   /** Runs self-play with the options in `args` and returns the exit code. */
   def execute(args: Seq[String]): Int =
-    if SelfPlayOptions.asksForHelp(args) then
-      println(SelfPlayOptions.Usage)
-      0
-    else
-      SelfPlayOptions.parse(args) match
-        case Left(message) =>
-          Console.err.println(s"$message\n${SelfPlayOptions.Usage}")
-          BadOptionsExitCode
-        case Right(options) =>
-          playWithModel(options) match
-            case Success(report) =>
-              println(report)
-              0
-            case Failure(error) =>
-              Console.err.println(error.getMessage)
-              FailureExitCode
+    Cli.execute(
+      SelfPlayOptions.Usage,
+      SelfPlayOptions.asksForHelp(args),
+      SelfPlayOptions.parse(args)
+    )(playWithModel)
 
   /** Plays with the model of `options` and returns the report. */
   private def playWithModel(options: SelfPlayOptions): Try[String] =
@@ -66,51 +47,46 @@ object SelfPlay:
     Paths.get(options.out).resolve(options.size.toString).resolve(options.generation.toString)
 
   /** Plays the games of `options` with `evaluator` from an empty board at `komi`, `parallel` at a
-    * time, and writes a record when each game ends. A run whose records would overwrite one that
-    * exists fails before it plays.
+    * time, and writes a record when each game ends. The games share one [[BatchingEvaluator]], so
+    * their positions reach `evaluator` in batches of up to `parallel`. A run whose records would
+    * overwrite one that exists fails before it plays; with `resume` it plays only the games that
+    * have no record.
     */
   def run(options: SelfPlayOptions, evaluator: Evaluator, komi: Double): Try[SelfPlaySummary] =
     val started = System.nanoTime
-    val finished = AtomicInteger()
-    val printEvery = (options.games / ProgressLines).max(1)
     for
       start <- Game.start(options.size, komi)
-      _ <- noRecordExists(options)
+      numbers <- gamesToPlay(options)
       dir <- Try(Files.createDirectories(recordDir(options)))
-      games <- parallelMap(0 until options.games, options.parallel) { number =>
-        val played = playAndWrite(options, evaluator, start, dir, number)
-        val count = finished.incrementAndGet
-        if count % printEvery == 0 || count == options.games then
-          println(s"$count of ${options.games} games played")
-        played
-      }.sequence
-    yield SelfPlaySummary(games, options.simulations, System.nanoTime - started)
+      (games, meanBatch) <- Using(BatchingEvaluator(evaluator, options.parallel)) { batching =>
+        val games = Parallel.games(numbers, options.parallel)(
+          playAndWrite(options, batching, start, dir, _)
+        ).sequence
+        games.map(_ -> batching.meanBatch)
+      }.flatten
+    yield SelfPlaySummary(games, options.simulations, System.nanoTime - started, meanBatch)
 
-  /** A failure that names the first record of the run in `options` that exists already: the ids
-    * of a run depend only on its seed, size and generation.
+  /** The numbers of the games of `options` to play: those without a record with `resume`, else
+    * all of them, or a failure that names the first record that exists already. The ids of a run
+    * depend only on its seed, size and generation.
     */
-  private def noRecordExists(options: SelfPlayOptions): Try[Unit] =
+  private def gamesToPlay(options: SelfPlayOptions): Try[Seq[Int]] =
     Try(recordDir(options)).flatMap { dir =>
-      (0 until options.games).iterator
-        .map(number =>
-          SelfPlayRecord.path(
-            dir,
-            SelfPlayRecord.gameId(
-              options.seed,
-              options.size,
-              options.generation,
-              number
-            )
+      val numbers = 0 until options.games
+      def recordPath(number: Int): Path = SelfPlayRecord.path(
+        dir,
+        SelfPlayRecord.gameId(options.seed, options.size, options.generation, number)
+      )
+      if options.resume then Success(numbers.filterNot(number => Files.exists(recordPath(number))))
+      else
+        numbers.iterator.map(recordPath).find(Files.exists(_)).fold[Try[Seq[Int]]](
+          Success(numbers)
+        ) { path =>
+          Failure(
+            IllegalStateException(s"$path exists: choose another --seed or --out, or --resume")
           )
-        )
-        .find(Files.exists(_))
-        .fold[Try[Unit]](Success(())) { path =>
-          Failure(IllegalStateException(s"$path exists: choose another --seed or --out"))
         }
     }
-
-  /** About this many progress lines are printed during a run. */
-  private val ProgressLines = 20
 
   private def playAndWrite(
       options: SelfPlayOptions,
@@ -138,30 +114,30 @@ object SelfPlay:
       played.networkNanos
     )
 
-  /** The results of `f` for the `items`, in the order of the items, `parallelism` at a time: in
-    * the calling thread when that is 1.
-    */
-  private def parallelMap[A, B](items: Seq[A], parallelism: Int)(f: A => B): Seq[B] =
-    if parallelism == 1 then items.map(f)
-    else
-      val pool = Executors.newFixedThreadPool(parallelism)
-      try
-        given ExecutionContext = ExecutionContext.fromExecutor(pool)
-        Await.result(Future.traverse(items)(item => Future(f(item))), Duration.Inf)
-      finally pool.shutdownNow()
-
 /** What the report needs of one game: its moves, whether Black won, and the time spent in the
   * search and, of that, in the network.
   */
 final case class GameSummary(moves: Int, blackWon: Boolean, searchNanos: Long, networkNanos: Long)
 
-/** The games of a run with `simulations` per move, and the run's wall-clock time. */
-final case class SelfPlaySummary(games: Seq[GameSummary], simulations: Int, wallNanos: Long):
+/** The games of a run with `simulations` per move, the run's wall-clock time, and the positions
+  * per network call on average.
+  */
+final case class SelfPlaySummary(
+    games: Seq[GameSummary],
+    simulations: Int,
+    wallNanos: Long,
+    meanBatch: Double
+):
   def moves: Int = games.map(_.moves).sum
 
   def blackWins: Int = games.count(_.blackWon)
 
-  /** The network's time per simulation in µs, summed over the games played at the same time. */
+  /** The games per hour of wall-clock time. */
+  def gamesPerHour: Double = SelfPlaySummary.perHour(games.length, wallNanos)
+
+  /** The network's time per simulation in µs, summed over the games played at the same time. With
+    * batching it includes the time a position waits for its batch.
+    */
   def networkMicros: Double = perSimulation(games.map(_.networkNanos).sum)
 
   /** The rest of the time per simulation in µs: the tree search and the rules. */
@@ -175,12 +151,15 @@ final case class SelfPlaySummary(games: Seq[GameSummary], simulations: Int, wall
     val network = SelfPlaySummary.oneDecimal(networkMicros)
     val engine = SelfPlaySummary.oneDecimal(engineMicros)
     val rate = SelfPlaySummary.oneDecimal(100.0 * blackWins / games.length.max(1))
+    val perHour = SelfPlaySummary.oneDecimal(gamesPerHour)
+    val batch = SelfPlaySummary.oneDecimal(meanBatch)
     val run = s"size ${options.size}, generation ${options.generation}, $simulations simulations"
     val time = "time per simulation, summed over the games played at the same time"
     Seq(
       s"$run on ${device.name}: ${games.length} games, $moves moves in $seconds s",
       s"records in ${SelfPlay.recordDir(options)}",
-      s"$time: network $network µs, engine $engine µs",
+      s"$perHour games per hour, $batch positions per network call on average",
+      s"$time: network (waiting for the batch included) $network µs, engine $engine µs",
       s"Black wins $blackWins of ${games.length} games ($rate%)"
     ).mkString("\n")
 
@@ -188,3 +167,9 @@ object SelfPlaySummary:
   /** `value` rounded to one decimal, for the report. */
   def oneDecimal(value: Double): String =
     BigDecimal(value).setScale(1, RoundingMode.HALF_UP).toString
+
+  private val NanosPerHour = 3.6e12
+
+  /** `count` per hour in `nanos` of wall-clock time: 0 in no time. */
+  def perHour(count: Int, nanos: Long): Double =
+    if nanos <= 0 then 0.0 else count * NanosPerHour / nanos

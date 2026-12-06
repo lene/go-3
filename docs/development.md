@@ -142,7 +142,8 @@ The output directory gets:
 - `games-<size>.csv`: one row per game. The same options and seed give the same rows, whatever
   the parallelism.
 - `report.md`: the numbers used, the stop rule and the metrics for each size: Black win rates,
-  ratings with a first-move term, fitted komi, game length, territory, captures and flip rate.
+  ratings with a first-move term, fitted komi (from the median margin, unlike training's refit),
+  game length, territory, captures and flip rate.
 - `archive/`: about three sample games per pairing. `go-server --save-dir <out>` serves them to the
   viewer.
 
@@ -172,6 +173,13 @@ uv run mypy                # type check of go3d_training
 # (models/ is git-ignored)
 uv run export-generation --size 5 --generation 0 --out ../models
 ```
+
+Self-play, training, the match and the promotion loop run on sizes 5, 7 and 9, with one network
+per size: the policy and value heads are dense over the s³ points, so no weights carry across
+sizes. Each size starts from its own generation 0 at komi 4.5 (`--size 7` or `--size 9` above),
+with the same 6 × 64 tower and 200 simulations per move on every size. `SelfPlay`, `Match`,
+`train-generation`, `promotion-loop` and `flip-rate` refuse any other size with code 2, naming
+the three; `export-generation` takes any odd size from 3 to 25.
 
 Options: `--seed N` (default 0, the same seed gives the same network), `--blocks N` (default 6),
 `--channels N` (default 64). An even size, a size below 3 or above 25, a blocks or channels count
@@ -204,24 +212,22 @@ Options: `--models DIR` (default `../models`), `--records DIR` (default `../self
 a sample, trained under a random one of the cube's 48 symmetries; the loss is the policy
 cross-entropy against the search's visit shares plus the value's mean squared error. The same
 seed and records give the same weights on the CPU. The candidate's komi is refitted from the
-records of `g - 1`: the half-integer nearest the median Black-minus-White area margin, the one
-above an integer median, within ±(size³ - 0.5). Every value target is the result at that komi,
-which the candidate's metadata carries, not at the komi the game was played at. The losses of
-each epoch are printed and kept in `training.json` (see [model-contract.md](model-contract.md)).
+records of `g - 1`: the half-integer, within ±(size³ - 0.5), at which Black wins the share of
+those games nearest 50% (Black wins when its area margin over White is above the komi); among
+komis equally near 50%, the one nearest the median margin, and the higher one if still tied. The
+median margin alone gave 5.5 on size 7, where Black won 36% of the games and the value head
+learned the colour; the share gives 4.5 there, at 51.5%. Every value target is the result at
+that komi, which the candidate's metadata carries, not at the komi the game was played at. The
+losses of each epoch are printed and kept in `training.json` (see
+[model-contract.md](model-contract.md)).
 
 A missing checkpoint of `g - 1` (a generation 0 exported before 0.7.56 has none: re-export it with
 the same `--seed`, `--blocks` and `--channels` to another `--out` and copy its `model.pt` next to
 the `model.onnx`), a checkpoint that is not the network of the
 `model.onnx` next to it (board size, blocks, channels or generation), no records in the window or
 none of `g - 1`, a record that is not valid, or an existing candidate or promoted generation `g`
-writes nothing and exits with code 2. The candidate only becomes
-generation `g` in `models/5/g/` once it beats `g - 1` (not built yet); to try it, copy it to a
-model store as generation `g`:
-
-```bash
-mkdir -p /tmp/store/5; cp -r ../models/5/candidates/1 /tmp/store/5/1; cd ..
-sbt "engine/runMain go3d.engine.SelfPlay --size 5 --generation 1 --games 2 --model-store /tmp/store --out /tmp/selfplay"
-```
+writes nothing and exits with code 2. The candidate only becomes generation `g` in
+`models/<size>/g/` once it beats `g - 1` in a promotion match (see Promotion below).
 
 ### Engine
 
@@ -232,6 +238,15 @@ not fit the engine and the game, and chooses each move with a PUCT tree search o
 whose komi differs from the model's is played with a warning. The root project aggregates
 `engine` for `compile`, `test` and the format check, but never depends on it: `sbt assembly` (the
 Lambda jar) and `Universal / packageBin` are built from root alone, without ONNX Runtime.
+
+The search (in self-play, matches and `BotClient`) offers a pass only in reply to the opponent's
+pass, or when every legal stone move fills one of its own single-point eyes (an empty point whose
+neighbours are all its own stones), which includes having no legal stone move. The rule holds at
+every node of the tree, so the search never models an early pass by either side. Without it, an
+early pass looked safe, since a two-pass end below the komi margin is a White win: on size 7 the
+candidates passed away their lead as White, and self-play taught that pass to the policy. Games
+are fill-ups that end on a settled board or at size³ moves, so self-play gets slower. `Game`, the
+server and the Lambda still accept a pass from any player at any time.
 
 `BotClient` plays a model with `--strategy model:<generation>` when it runs from the engine's
 classpath; run from root, that strategy fails with a message. The model is chosen by the size of
@@ -270,22 +285,138 @@ sbt "engine/runMain go3d.engine.SelfPlay --size 5 --generation 0 --games 4 --sim
 
 The records go to `selfplay/5/0/<game id>.json` (`selfplay/` is git-ignored). Each game starts
 at the komi of the model. The search adds Dirichlet noise to the root priors (α = 10 / the
-number of legal actions, ε = 0.25); the first size³ / 8 moves (15 on size 5) are drawn in
+number of actions it offers, ε = 0.25); the first size³ / 8 moves (15 on size 5) are drawn in
 proportion to the root visits, the later ones are the most visited. At the end it prints the
-games and moves played, the time per simulation in the network (`Evaluator.evaluate`) and in
-the engine (the rest of the search and the rules), and Black's win rate. The times are summed
-over the games played at the same time, so with `--parallel` they are thread time, not wall
-time.
+games and moves played, the games per hour, the positions per network call on average, the time
+per simulation in the network (`Evaluator.evaluate`, waiting for the batch included) and in the
+engine (the rest of the search and the rules), and Black's win rate. The times are summed over
+the games played at the same time, so with `--parallel` they are thread time, not wall time.
 
-Options: `--simulations N` (default 200 per move), `--seed N` (default 1), `--parallel N` games
-at the same time sharing one model (default 1), `--model-store DIR` (default `models`), `--out
-DIR` (default `selfplay`) and `--device cuda|cpu` (default `cuda`). Without a usable CUDA
-provider (no GPU, CUDA or cuDNN) `cuda` logs a warning and runs on the CPU; the report names the
-device used. ONNX Runtime loads its native libraries once per JVM, so run one `SelfPlay` per sbt
-invocation: a second `runMain` in the same sbt session cannot load the CUDA provider again and
-falls back to the CPU. The same seed and options give the same records with `--parallel 1` on
-the CPU. Options that are not valid (`--games 0`, a size other than 5, no `--generation`) write
-nothing and exit with code 2, a missing model with code 1.
+The games played at the same time share one `BatchingEvaluator` per model: a thread of its own
+sends the positions their searches wait for to the network together, as one `[n, 5, s, s, s]`
+tensor, at most `--parallel` of them. Each search still waits for its one leaf (no virtual
+loss), so a game plays the same moves at any batch size when the network gives the same
+evaluations. ONNX Runtime may round a batch differently in the last bits of a float, so a run
+is reproducible only with an explicit `--parallel 1` (on the CPU). `BotClient` plays one game and
+does not batch. A game that waits longer than 10 minutes for its batch
+(`BatchingEvaluator.EvaluationTimeout`) fails with "no evaluation within 10 minutes" and the run
+exits 1, so a network call that never returns does not hang an unattended run.
+
+A batch is what waits when the network finishes the last one, plus what arrives within 200 µs
+of its first position (`BatchingEvaluator.LingerNanos`); with `--parallel 1` the game's own thread
+calls the network, as before batching. Size-5 generation 0 (6 × 64), 200 simulations, CUDA on the
+RTX A1000, the JVM pinned to ten logical CPUs (`taskset -c 0-9`), the same seed and games before
+batching (0.7.62) and after (0.7.63):
+
+| `--parallel` | games | before | after | positions per call |
+|---|---|---|---|---|
+| 1 | 8 | 95 s, 302 games/h | 98 s, 294 games/h | 1.0 |
+| 8 | 8 | 159 s, 181 games/h | 51 s, 564 games/h | 5.9 |
+| 16 | 16 | 332 s, 174 games/h | 76 s, 754 games/h | 11.0 |
+| 32 | 32 | 602 s, 191 games/h | 139 s, 827 games/h | 19.3 |
+
+Before, concurrent one-position calls queued on the GPU, so `--parallel` slowed self-play down.
+After, `--parallel 32` uses about 1.4 cores and 150 MB of GPU memory, so it is the default; 64
+games at a time were not faster (618 games/h, on games of another seed), and waiting 1 ms for a
+batch was slower. Runs on the shared machine vary by about 15%: four runs at `--parallel 32` gave
+782 to 893 games/h. The default was measured on CUDA self-play only; it applies, unmeasured, to
+`Match` and to runs on the CPU.
+
+Options: `--simulations N` (default 200 per move), `--seed N` (default 1), `--parallel N` games at
+the same time sharing the model's batches (default 32, the best measured above), `--model-store DIR`
+(default `models`), `--out DIR` (default `selfplay`), `--device cuda|cpu` (default `cuda`) and
+`--resume`. Without a usable CUDA provider (no GPU, CUDA or cuDNN) `cuda` logs a warning and runs on
+the CPU; the report names the device used. ONNX Runtime loads its native libraries once per JVM, so
+run one `SelfPlay` per sbt invocation: a second `runMain` in the same sbt session cannot load the
+CUDA provider again and falls back to the CPU. The same seed and options give the same records with
+`--parallel 1` on the CPU, which must be given, since the default is 32. Options that are not valid
+(`--games 0`, a size other than 5, 7 or 9, no `--generation`) write nothing and exit with code 2, a
+missing model with code 1. A run whose records exist already exits with code 1 before it plays,
+unless `--resume` is given: then it plays only the games of the run that have no record yet, which
+finishes an interrupted run with the games of an uninterrupted one. Each record is written to a
+temporary file and renamed, so an interrupted run leaves no partial record.
+
+#### Promotion
+
+`Match` plays the candidate for generation `g` (`models/<size>/candidates/g/`) against the promoted
+generation `g - 1`, and promotes it if it wins more than the threshold:
+
+```bash
+sbt "engine/runMain go3d.engine.Match --size 5 --generation 1"
+```
+
+Each side is Black in half the games. Every game starts at the candidate's komi (the refitted
+one of its metadata). Each side searches with its own network, with `--simulations` per move
+and no root noise; the first size³ / 8 moves are drawn in proportion to the root visits, so the
+games differ, the later ones are the most visited. The result goes as one line to the match log
+`models/<size>/matches.jsonl` ([model-contract.md](model-contract.md), Storage), promoted or
+not. Then the candidate's directory is renamed: to `models/<size>/g/` if it won, else to
+`models/<size>/rejected/g-<attempt>/`, the attempt counting from 1, which frees `candidates/g/` for
+the next try. The report gives the candidate's wins as Black and as White.
+
+Options: `--games N` (default 100, an even number), `--threshold N` (default 55: promoted with
+56 wins or more), `--simulations N` (default 200), `--seed N` (default 1; the same seed and
+models give the same games with `--parallel 1` on the CPU), `--parallel N` (default 32; each
+model has a batching evaluator of its own), `--model-store DIR` and `--device cuda|cpu` as for
+self-play. The report also gives the games per hour and the positions per network call of each
+model. Options that are not valid exit with code 2. A promoted generation
+`g`, a missing candidate or generation `g - 1`, or a model that does not load plays, logs and
+renames nothing and exits with code 1.
+
+`promotion-loop` chains self-play, training and the match until it has promoted `N`
+candidates. Run it in `training/`; the JVM steps run as `sbt "engine/runMain ..."` in the
+repository root, one JVM each, since ONNX Runtime loads CUDA once per JVM:
+
+```bash
+cd training
+uv run promotion-loop --size 5 --promotions 1
+```
+
+With `p` the latest promoted generation, `g = p + 1` and `attempt` one more than the highest
+rejected attempt of `g` (1 if none), it works out the next step from the store and the records:
+the match if `candidates/g/` exists; else a self-play batch of `p` if `selfplay/<size>/p/` has fewer
+than `attempt` batches of records (batch `k` has seed `k` and `--resume`); else training of `g`.
+After a rejection, `p` thus plays another batch, which adds to its records, and `g` is
+retrained on the larger set; the match's seed is the attempt. A rerun after an interruption
+therefore goes on with the step that was interrupted. It stops after `--promotions N`
+promotions, and exits with code 1 after `--max-rejections K` (default 3) rejections in a row in
+the run, naming the candidate and the last match, or at the first step that fails.
+
+Options: `--selfplay-games N` (default 200 per batch: keep it the same across runs, the batches
+are counted by it), `--match-games N` (default 100), `--threshold N` (default 55),
+`--simulations N` (default 200, for self-play and the match), `--parallel N` (games at the same
+time in the JVM, default 32; 1 to reproduce a run on the CPU), `--device cuda|cpu` (default
+cuda), `--models DIR` (default `../models`), `--records DIR` (default `../selfplay`),
+`--repository DIR` (where sbt runs, default `..`) and `--sbt CMD` (default `sbt`). The paths are
+passed to sbt as absolute paths and may not contain spaces.
+
+One iteration on sizes 7 and 9, measured with 0.7.65 on the RTX A1000, cores 0–9, 200
+simulations and `--parallel 32` (`BotClient`: 800 simulations on the CPU, per model move). Every
+game ran to the size³ move limit without a pass; the spread on size 7 is the shared machine:
+
+| Size | self-play, 200 games | training | match, 100 games | `BotClient` move |
+|---|---|---|---|---|
+| 7 | 2 h 37 min to 3 h 19 min | 31 min (200 games), 63 min (400) | 38 to 89 min | 3.8 s |
+| 9 | 12 h 19 min | 2 h 27 min (200 games) | 2 h 15 min | 6.2 s |
+
+Size 7 promoted at the second attempt: the candidate trained on 200 games won 55 of 100, one
+short, the one on 400 won 70. Size 9 promoted at the first, with 60.
+
+`flip-rate` checks the scoring rule on self-play games: it counts the records of the given
+directories, pooled, whose winner changes when the stones each side captured are added to its
+area, the flip definition of the rules probe. It prints the games, the flips and the flip rate
+twice: at the probe's komi 0.5, with whether the rate reaches the probe's 10% stop rule, and at
+each game's own komi, for information only:
+
+```bash
+cd training
+uv run flip-rate --size 9 ../selfplay/9/0
+```
+
+A directory without records, or a record that is not valid (another size or contract version
+among them), counts nothing and exits with code 2, naming it. Whether a fired rule leads to the
+rules lab is the user's decision. On the 200 size-9 games of generation 0 the rate is 4.0% at
+komi 0.5 (8 flips), below the stop rule.
 
 ### Docker
 ```bash

@@ -5,8 +5,8 @@ A record gives one sample per move `i`: the planes of the position before move `
 trained, else -1. The position is rebuilt from the `moves` and `captures` of the record's game.
 """
 
+import bisect
 import json
-import math
 import statistics
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -63,8 +63,21 @@ class Record:
         return self.black_score - self.white_score
 
     def winner_at(self, komi: float) -> Color:
-        """The winner of the game at `komi`: Black if its area beats White's plus the komi."""
-        return Color.BLACK if self.black_score > self.white_score + komi else Color.WHITE
+        """The winner of the game's areas at `komi`, by `winner` (`Game.winner`): White if its
+        area plus the komi beats Black's."""
+        return winner(self.black_score, self.white_score, komi)
+
+    def captured_by(self, color: Color) -> int:
+        """The stones that `color` captured during the game: those its moves took."""
+        return sum(
+            len(stones) for index, stones in self.captures.items() if player_to_move(index) is color
+        )
+
+
+def winner(black: int, white: int, komi: float) -> Color:
+    """The winner of scores `black` and `white` at `komi`, as `Game.winner`: White if its score
+    plus the komi beats Black's."""
+    return Color.WHITE if white + komi > black else Color.BLACK
 
 
 @dataclass(frozen=True)
@@ -92,9 +105,9 @@ class Position:
         return encode(size, self.black, self.white, self.moves_played, self.previous_pass)
 
 
-def load_record(path: Path, size: int, generation: int) -> Record:
-    """The record at `path`, which generation `generation` of `size` played, or a RecordError
-    that names the path."""
+def load_record(path: Path, size: int, generation: int | None) -> Record:
+    """The record at `path`, which generation `generation` of `size` played (any generation if
+    `generation` is None), or a RecordError that names the path."""
     try:
         record = _parse(json.loads(path.read_text()), path, size, generation)
         _check_winner(record)
@@ -124,11 +137,12 @@ def _expect(condition: bool, message: str) -> None:
         raise RecordError(message)
 
 
-def _parse(data: dict[str, Any], path: Path, size: int, generation: int) -> Record:
+def _parse(data: dict[str, Any], path: Path, size: int, generation: int | None) -> Record:
     version = CONTRACT_VERSION
     _expect(data["contract_version"] == version, f"contract_version is not {version}")
     _expect(data["size"] == size and data["game"]["size"] == size, f"size is not {size}")
-    _expect(data["generation"] == generation, f"generation is not {generation}")
+    if generation is not None:
+        _expect(data["generation"] == generation, f"generation is not {generation}")
     _expect(data["scoring_rule"] == SCORING_RULE, f"scoring_rule is not {SCORING_RULE}")
     komi = float(data["komi"])
     _expect(komi == float(data["game"]["komi"]), "komi differs from the komi of the game")
@@ -143,7 +157,7 @@ def _parse(data: dict[str, Any], path: Path, size: int, generation: int) -> Reco
     return Record(
         path=path,
         size=size,
-        generation=generation,
+        generation=int(data["generation"]),
         komi=komi,
         moves=moves,
         captures=captures,
@@ -258,11 +272,21 @@ def all_samples(records: Sequence[Record], komi: float) -> Samples:
 
 
 def refit_komi(margins: Sequence[int], size: int) -> float:
-    """The half-integer nearest the median of Black-minus-White `margins`, the one above an
-    integer median, within the valid komi of `size`: a half-integer of magnitude at most size³
-    (`Komi.scala`)."""
+    """The komi at which Black wins the share of the games of Black-minus-White `margins` nearest
+    50%: a half-integer within the valid komi of `size`, of magnitude at most size³ - 0.5
+    (`Komi.scala`). Black wins a game at komi `k` if its margin is above `k`. Among the komis
+    equally near 50%, the one nearest the median margin, and the higher one if still tied, which
+    gives the half-integer nearest the median whenever some komi splits the games 50/50."""
     if not margins:
         raise ValueError("no margins to refit the komi from")
-    komi = math.floor(statistics.median(margins)) + 0.5
-    bound = point_count(size) - 0.5
-    return max(-bound, min(bound, komi))
+    ordered = sorted(margins)
+    median = statistics.median(ordered)
+    points = point_count(size)
+
+    def black_wins(komi: float) -> int:
+        return len(ordered) - bisect.bisect_right(ordered, komi)
+
+    def preference(komi: float) -> tuple[int, float, float]:
+        return abs(2 * black_wins(komi) - len(ordered)), abs(komi - median), -komi
+
+    return min((k + 0.5 for k in range(-points, points)), key=preference)

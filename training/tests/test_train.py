@@ -106,6 +106,20 @@ def test_trains_a_candidate_from_the_fixture(store, fixture_records, fixture_rec
     np.testing.assert_allclose(value, expected_value.numpy(), atol=1e-5, rtol=0)
 
 
+@pytest.mark.parametrize("size", [7, 9])
+def test_trains_a_candidate_of_sizes_7_and_9(tmp_path, short_record, size):
+    models, records = tmp_path / "models", tmp_path / "records"
+    export_generation(models, NetworkConfig(size, blocks=1, channels=4), generation=0, seed=0)
+    short_record(records / str(size) / "0", size, 0)
+    args = ["--size", str(size), "--generation", "1", "--models", str(models)]
+    main([*args, "--records", str(records), *FAST])
+    candidate = candidate_dir(models, size, 1)
+    metadata = {p.key: p.value for p in onnx.load(candidate / "model.onnx").metadata_props}
+    assert metadata["board_size"] == str(size)
+    assert metadata["actions"] == str(size**3 + 1)
+    assert json.loads((candidate / "training.json").read_text())["samples"] == 3
+
+
 def test_metrics(store, fixture_records, fixture_record_path):
     train(store, fixture_records, "--learning-rate", "0.002", "--seed", "7")
     metrics = json.loads((candidate_dir(store, SIZE, 1) / "training.json").read_text())
@@ -253,7 +267,7 @@ def test_record_generations(generation, window, generations):
 @pytest.mark.parametrize(
     "args",
     [
-        ["--size", "7", "--generation", "1"],
+        ["--size", "11", "--generation", "1"],
         ["--size", "5", "--generation", "0"],
         ["--size", "5", "--generation", "1", "--window", "0"],
         ["--size", "5", "--generation", "1", "--epochs", "0"],
