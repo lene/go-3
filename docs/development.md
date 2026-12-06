@@ -173,6 +173,13 @@ uv run mypy                # type check of go3d_training
 uv run export-generation --size 5 --generation 0 --out ../models
 ```
 
+Self-play, training, the match and the promotion loop run on sizes 5, 7 and 9, with one network
+per size: the policy and value heads are dense over the s³ points, so no weights carry across
+sizes. Each size starts from its own generation 0 at komi 4.5 (`--size 7` or `--size 9` above),
+with the same 6 × 64 tower and 200 simulations per move on every size. `SelfPlay`, `Match`,
+`train-generation`, `promotion-loop` and `flip-rate` refuse any other size with code 2, naming
+the three; `export-generation` takes any odd size from 3 to 25.
+
 Options: `--seed N` (default 0, the same seed gives the same network), `--blocks N` (default 6),
 `--channels N` (default 64). An even size, a size below 3 or above 25, a blocks or channels count
 below 1, a generation other than 0 (`train-generation` makes the others) or an existing
@@ -214,8 +221,8 @@ the same `--seed`, `--blocks` and `--channels` to another `--out` and copy its `
 the `model.onnx`), a checkpoint that is not the network of the
 `model.onnx` next to it (board size, blocks, channels or generation), no records in the window or
 none of `g - 1`, a record that is not valid, or an existing candidate or promoted generation `g`
-writes nothing and exits with code 2. The candidate only becomes
-generation `g` in `models/5/g/` once it beats `g - 1` in a promotion match (see Promotion below).
+writes nothing and exits with code 2. The candidate only becomes generation `g` in
+`models/<size>/g/` once it beats `g - 1` in a promotion match (see Promotion below).
 
 ### Engine
 
@@ -309,15 +316,15 @@ the CPU; the report names the device used. ONNX Runtime loads its native librari
 run one `SelfPlay` per sbt invocation: a second `runMain` in the same sbt session cannot load the
 CUDA provider again and falls back to the CPU. The same seed and options give the same records with
 `--parallel 1` on the CPU, which must be given, since the default is 32. Options that are not valid
-(`--games 0`, a size other than 5, no `--generation`) write nothing and exit with code 2, a missing
-model with code 1. A run whose records exist already exits with code 1 before it plays, unless
-`--resume` is given: then it plays only the games of the run that have no record yet, which finishes
-an interrupted run with the games of an uninterrupted one. Each record is written to a temporary
-file and renamed, so an interrupted run leaves no partial record.
+(`--games 0`, a size other than 5, 7 or 9, no `--generation`) write nothing and exit with code 2, a
+missing model with code 1. A run whose records exist already exits with code 1 before it plays,
+unless `--resume` is given: then it plays only the games of the run that have no record yet, which
+finishes an interrupted run with the games of an uninterrupted one. Each record is written to a
+temporary file and renamed, so an interrupted run leaves no partial record.
 
 #### Promotion
 
-`Match` plays the candidate for generation `g` (`models/5/candidates/g/`) against the promoted
+`Match` plays the candidate for generation `g` (`models/<size>/candidates/g/`) against the promoted
 generation `g - 1`, and promotes it if it wins more than the threshold:
 
 ```bash
@@ -328,9 +335,9 @@ Each side is Black in half the games. Every game starts at the candidate's komi 
 one of its metadata). Each side searches with its own network, with `--simulations` per move
 and no root noise; the first size³ / 8 moves are drawn in proportion to the root visits, so the
 games differ, the later ones are the most visited. The result goes as one line to the match log
-`models/5/matches.jsonl` ([model-contract.md](model-contract.md), Storage), promoted or not.
-Then the candidate's directory is renamed: to `models/5/g/` if it won, else to
-`models/5/rejected/g-<attempt>/`, the attempt counting from 1, which frees `candidates/g/` for
+`models/<size>/matches.jsonl` ([model-contract.md](model-contract.md), Storage), promoted or
+not. Then the candidate's directory is renamed: to `models/<size>/g/` if it won, else to
+`models/<size>/rejected/g-<attempt>/`, the attempt counting from 1, which frees `candidates/g/` for
 the next try. The report gives the candidate's wins as Black and as White.
 
 Options: `--games N` (default 100, an even number), `--threshold N` (default 55: promoted with
@@ -353,7 +360,7 @@ uv run promotion-loop --size 5 --promotions 1
 
 With `p` the latest promoted generation, `g = p + 1` and `attempt` one more than the highest
 rejected attempt of `g` (1 if none), it works out the next step from the store and the records:
-the match if `candidates/g/` exists; else a self-play batch of `p` if `selfplay/5/p/` has fewer
+the match if `candidates/g/` exists; else a self-play batch of `p` if `selfplay/<size>/p/` has fewer
 than `attempt` batches of records (batch `k` has seed `k` and `--resume`); else training of `g`.
 After a rejection, `p` thus plays another batch, which adds to its records, and `g` is
 retrained on the larger set; the match's seed is the attempt. A rerun after an interruption
@@ -368,6 +375,21 @@ time in the JVM, default 32; 1 to reproduce a run on the CPU), `--device cuda|cp
 cuda), `--models DIR` (default `../models`), `--records DIR` (default `../selfplay`),
 `--repository DIR` (where sbt runs, default `..`) and `--sbt CMD` (default `sbt`). The paths are
 passed to sbt as absolute paths and may not contain spaces.
+
+`flip-rate` checks the scoring rule on self-play games: it counts the records of the given
+directories, pooled, whose winner changes when the stones each side captured are added to its
+area, the flip definition of the rules probe. It prints the games, the flips and the flip rate
+twice: at the probe's komi 0.5, with whether the rate reaches the probe's 10% stop rule, and at
+each game's own komi, for information only:
+
+```bash
+cd training
+uv run flip-rate --size 9 ../selfplay/9/0
+```
+
+A directory without records, or a record that is not valid (another size or contract version
+among them), counts nothing and exits with code 2, naming it. Whether a fired rule leads to the
+rules lab is the user's decision.
 
 ### Docker
 ```bash

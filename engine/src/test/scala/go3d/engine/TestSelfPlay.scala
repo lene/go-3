@@ -304,6 +304,23 @@ class TestSelfPlay:
     Assertions.assertTrue(message.contains(OnnxModel.path(fixtureStore, 5, 1).toString), message)
     Assertions.assertEquals(List(), entries(out))
 
+  @Test def testModelOfAnotherSizeWritesNoRecords(): Unit =
+    // the size-5 fixture, stored where generation 0 of size 7 belongs
+    val store = Files.createTempDirectory("models")
+    val misplaced = OnnxModel.path(store, 7, 0)
+    Files.createDirectories(misplaced.getParent)
+    Files.copy(fixtureModelPath, misplaced)
+    val args = Seq("--size", "7", "--generation", "0", "--games", "1") ++
+      Seq("--model-store", store.toString, "--out", out.toString, "--device", "cpu")
+    try
+      val (code, _, message) = executed(args*)
+      Assertions.assertEquals(Cli.FailureExitCode, code)
+      Assertions.assertTrue(message.contains("board_size is 5, expected 7"), message)
+      Assertions.assertEquals(List(), entries(out))
+    finally
+      Seq(misplaced, misplaced.getParent, misplaced.getParent.getParent, store)
+        .foreach(Files.delete)
+
   @Test def testBadOptionWritesNoRecords(): Unit =
     val args = Seq("--size", "5", "--generation", "0", "--games", "0") ++
       Seq("--model-store", fixtureStore.toString, "--out", out.toString)
