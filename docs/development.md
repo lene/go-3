@@ -390,6 +390,18 @@ cuda), `--models DIR` (default `../models`), `--records DIR` (default `../selfpl
 `--repository DIR` (where sbt runs, default `..`) and `--sbt CMD` (default `sbt`). The paths are
 passed to sbt as absolute paths and may not contain spaces.
 
+One iteration on sizes 7 and 9, measured with 0.7.65 on the RTX A1000, cores 0–9, 200
+simulations and `--parallel 32` (`BotClient`: 800 simulations on the CPU, per model move). Every
+game ran to the size³ move limit without a pass; the spread on size 7 is the shared machine:
+
+| Size | self-play, 200 games | training | match, 100 games | `BotClient` move |
+|---|---|---|---|---|
+| 7 | 2 h 37 min to 3 h 19 min | 31 min (200 games), 63 min (400) | 38 to 89 min | 3.8 s |
+| 9 | 12 h 19 min | 2 h 27 min (200 games) | 2 h 15 min | 6.2 s |
+
+Size 7 promoted at the second attempt: the candidate trained on 200 games won 55 of 100, one
+short, the one on 400 won 70. Size 9 promoted at the first, with 60.
+
 `flip-rate` checks the scoring rule on self-play games: it counts the records of the given
 directories, pooled, whose winner changes when the stones each side captured are added to its
 area, the flip definition of the rules probe. It prints the games, the flips and the flip rate
@@ -403,7 +415,8 @@ uv run flip-rate --size 9 ../selfplay/9/0
 
 A directory without records, or a record that is not valid (another size or contract version
 among them), counts nothing and exits with code 2, naming it. Whether a fired rule leads to the
-rules lab is the user's decision.
+rules lab is the user's decision. On the 200 size-9 games of generation 0 the rate is 4.0% at
+komi 0.5 (8 flips), below the stop rule.
 
 ### Docker
 ```bash
