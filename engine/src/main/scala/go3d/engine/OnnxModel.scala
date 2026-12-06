@@ -36,27 +36,43 @@ final class OnnxModel private (
 ) extends Evaluator
     with AutoCloseable:
 
-  private val shape = Array[Long](1, Encoding.InputPlanes, size, size, size)
+  private val actions = Encoding.actionCount(size)
 
-  def evaluate(game: Game): Try[Evaluation] =
-    Using.Manager { use =>
-      val board = FloatBuffer.wrap(Encoding.encode(game))
-      val input = use(OnnxTensor.createTensor(environment, board, shape))
-      val result = use(session.run(java.util.Map.of(OnnxModel.InputName, input)))
-      for
-        policy <- output(result, OnnxModel.PolicyOutput)
-        value <- output(result, OnnxModel.ValueOutput)
-      yield Evaluation(ArraySeq.unsafeWrapArray(policy), value(0).toDouble)
-    }.flatten
+  def evaluate(game: Game): Try[Evaluation] = evaluateAll(Seq(game)).map(_.head)
+
+  /** The evaluations of `games` in one session run, of a `[n, 5, s, s, s]` tensor for n games
+    * (`docs/model-contract.md`). A failure names the model.
+    */
+  override def evaluateAll(games: Seq[Game]): Try[Seq[Evaluation]] =
+    if games.isEmpty then Success(Seq())
+    else
+      Using.Manager { use =>
+        val count = games.length
+        val board = FloatBuffer.wrap(Array.concat(games.map(Encoding.encode)*))
+        val shape = Array[Long](count, Encoding.InputPlanes, size, size, size)
+        val input = use(OnnxTensor.createTensor(environment, board, shape))
+        val result = use(session.run(java.util.Map.of(OnnxModel.InputName, input)))
+        for
+          policy <- output(result, OnnxModel.PolicyOutput, count * actions)
+          value <- output(result, OnnxModel.ValueOutput, count)
+        yield (0 until count).map { n =>
+          val logits = policy.slice(n * actions, (n + 1) * actions)
+          Evaluation(ArraySeq.unsafeWrapArray(logits), value(n).toDouble)
+        }
+      }.flatten.recoverWith(error =>
+        Failure(MoveEngineError(s"model $path: ${error.getMessage}", error))
+      )
 
   def close(): Unit = session.close()
 
-  private def output(result: OrtSession.Result, name: String): Try[Array[Float]] =
+  /** The output `name` of `result`, if it is a tensor of `length` floats. */
+  private def output(result: OrtSession.Result, name: String, length: Int): Try[Array[Float]] =
     result.get(name).toScala match
       case Some(tensor: OnnxTensor) =>
         val buffer = tensor.getFloatBuffer
-        Success(Array.tabulate(buffer.remaining)(buffer.get))
-      case _ => Failure(MoveEngineError(s"model $path has no tensor output $name"))
+        if buffer.remaining == length then Success(Array.tabulate(length)(buffer.get))
+        else Failure(MoveEngineError(s"output $name has ${buffer.remaining} values, not $length"))
+      case _ => Failure(MoveEngineError(s"no tensor output $name"))
 
 object OnnxModel extends LazyLogging:
   val InputName: String = "board"
@@ -64,9 +80,27 @@ object OnnxModel extends LazyLogging:
   val ValueOutput: String = "value"
   val FileName: String = "model.onnx"
 
-  /** Where generation `generation` of size `size` is in the model store `store`. */
+  val CandidatesDirName: String = "candidates"
+
+  /** The directory of the promoted generation `generation` of size `size` in the model store
+    * `store` (`docs/model-contract.md`, Storage).
+    */
+  def generationDir(store: Path, size: Int, generation: Int): Path =
+    store.resolve(size.toString).resolve(generation.toString)
+
+  /** The directory of the candidate for generation `generation`, until it is promoted or set
+    * aside: `training/go3d_training/store.py` writes it there.
+    */
+  def candidateDir(store: Path, size: Int, generation: Int): Path =
+    store.resolve(size.toString).resolve(CandidatesDirName).resolve(generation.toString)
+
+  /** Where the promoted generation `generation` of size `size` is in the model store `store`. */
   def path(store: Path, size: Int, generation: Int): Path =
-    store.resolve(size.toString).resolve(generation.toString).resolve(FileName)
+    generationDir(store, size, generation).resolve(FileName)
+
+  /** Where the candidate for generation `generation` of size `size` is in the model store. */
+  def candidatePath(store: Path, size: Int, generation: Int): Path =
+    candidateDir(store, size, generation).resolve(FileName)
 
   /** The model at `path` for a game of `size` on the CPU, if its contract is what the engine and
     * the game expect.

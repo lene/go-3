@@ -43,6 +43,7 @@ jobs:
         image: [debian:stable-slim, ubuntu:latest]
     steps:
       - name: Install sbt
+        id: sbt
         run: |
           apt-get -y update
           apt-get -y upgrade
@@ -55,9 +56,20 @@ jobs:
             > /etc/apt/sources.list.d/sbt_old.list
           apt-get -y update
           apt-get -y install sbt
+          echo "version=$(dpkg-query -W -f='${Version}' sbt)" >> "$GITHUB_OUTPUT"
+          # the JVM takes user.home from /etc/passwd (/root), the cache actions take $HOME
+          # (/github/home): without this, sbt fills /root and nothing is ever cached
+          echo "SBT_OPTS=-Duser.home=$HOME" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # one cache per image: the action puts the job and the matrix into its keys
+      # one cache for both images, which resolve the same jars
       - uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
+        with:
+          ignoreMatrix: true
+      # the apt runner ships no launcher jar and downloads it from Maven Central at every start
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/sbt/boot/sbt-launch
+          key: sbt-launch-${{ steps.sbt.outputs.version }}
       - run: ci/sbt-retry.sh test
 
   test:
@@ -151,7 +163,7 @@ jobs:
               "(more than $COVERAGE_TOLERANCE percentage points)"
             exit 1
           fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: coverage-log
@@ -190,7 +202,7 @@ jobs:
             echo "::error::compiler warnings increased from $warnings_old to $warnings"
             exit 1
           fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: warnings-log
@@ -222,7 +234,7 @@ jobs:
           if [ "$(echo "$(<runtime.log) > $TEST_RUN_MAX_RUNNING_TIME" | bc -l)" -eq 1 ]; then
             exit 1
           fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: runtime-log
           path: runtime.log
@@ -251,7 +263,7 @@ jobs:
         working-directory: training
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: training/uv.lock
@@ -340,7 +352,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-jvm
       - run: ci/sbt-retry.sh "Universal / packageBin"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: deployable
           path: target/universal/${{ env.DEPLOYABLE_BASE_NAME }}-${{ needs.version.outputs.version }}.zip
@@ -396,13 +408,29 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # the vulnerability DB (about 1 GB) is cached once a day by master only: the action's own
+      # cache saved a copy on every branch and PR, which filled the repository's cache quota
+      - id: date
+        run: echo "date=$(date +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+      - id: trivy-db
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.cache/trivy
+          key: cache-trivy-${{ steps.date.outputs.date }}
+          restore-keys: cache-trivy-
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ needs.build-docker.outputs.image }}
           format: sarif
           output: trivy-results.sarif
           severity: CRITICAL,HIGH
-      - uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v3
+          cache: false
+      - if: github.ref == 'refs/heads/master' && steps.trivy-db.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.cache/trivy
+          key: cache-trivy-${{ steps.date.outputs.date }}
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v3
         with:
           sarif_file: trivy-results.sarif
           category: container-scan
@@ -431,7 +459,7 @@ jobs:
       - run: apt-get -y update && apt-get -y install jq curl time unzip
       - run: unzip -q "${DEPLOYABLE_BASE_NAME}-${{ needs.version.outputs.version }}.zip"
       - run: ci/test-gameplay.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: gameplay-deployable-${{ strategy.job-index }}
@@ -469,7 +497,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: ci/test-gameplay.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: gameplay-docker-${{ strategy.job-index }}
@@ -490,7 +518,7 @@ jobs:
       - run: |
           ls -l results.*.*.csv
           cat results.*.*.csv >> results.all.csv
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: results-all
           path: results.all.csv

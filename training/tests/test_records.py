@@ -1,4 +1,5 @@
 import json
+import statistics
 from pathlib import Path
 
 import numpy as np
@@ -194,10 +195,36 @@ def test_unreadable_record(tmp_path):
         ([-3, -4], -3.5),
         ([-200], -124.5),
         ([125], 124.5),
+        # a mode at the median: 2.5 to 4.5 give Black 4 of 6, 5.5 only 1 of 6
+        ([1, 2, 5, 5, 5, 9], 4.5),
+        # 0.5 gives Black 2 of 3 and 1.5 to 9.5 give 1 of 3: the nearest the median 1, the higher
+        ([0, 1, 10], 1.5),
     ],
 )
 def test_komi_refit(margins, komi):
     assert refit_komi(margins, SIZE) == komi
+
+
+# The Black-minus-White margins of the 400 size-7 records of generation 0 played by 0.7.64, with
+# their counts: the median is 5, at which a median refit gave 5.5.
+# fmt: off
+SIZE_7_MARGINS = {
+    -19: 1, -16: 1, -14: 1, -13: 1, -12: 2, -11: 2, -10: 2, -9: 1, -8: 6, -7: 1, -6: 4, -5: 7,
+    -4: 8, -3: 17, -2: 16, -1: 21, 0: 32, 1: 27, 2: 17, 3: 16, 4: 11, 5: 62, 6: 32, 7: 19, 8: 20,
+    9: 13, 10: 11, 11: 13, 12: 7, 13: 6, 14: 1, 15: 6, 16: 1, 17: 1, 18: 4, 19: 3, 20: 1, 23: 2,
+    24: 1, 27: 2, 32: 1,
+}
+# fmt: on
+
+
+def test_komi_refit_by_blacks_win_share():
+    margins = [margin for margin, count in SIZE_7_MARGINS.items() for _ in range(count)]
+    assert len(margins) == 400
+    assert statistics.median(margins) == 5
+    # Black wins 51.5% at 4.5 and 36% at 5.5
+    assert sum(margin > 4.5 for margin in margins) == 206
+    assert sum(margin > 5.5 for margin in margins) == 144
+    assert refit_komi(margins, 7) == 4.5
 
 
 def test_komi_refit_needs_margins():

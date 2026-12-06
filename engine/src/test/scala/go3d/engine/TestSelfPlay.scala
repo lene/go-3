@@ -13,7 +13,7 @@ import java.nio.file.{Files, Path}
 import java.util.Comparator
 import java.util.concurrent.atomic.AtomicInteger
 import scala.jdk.CollectionConverters.*
-import scala.util.{Failure, Using}
+import scala.util.{Failure, Try, Using}
 
 class TestSelfPlay:
 
@@ -41,7 +41,8 @@ class TestSelfPlay:
       parallel,
       fixtureStore.toString,
       outDir.toString,
-      Device.Cpu
+      Device.Cpu,
+      resume = false
     )
 
   /** The records of a run, by file name. */
@@ -122,6 +123,41 @@ class TestSelfPlay:
       played(3, 3, 3, out.resolve("parallel"))
     )
 
+  /** [[uniform]], with a pause per network call, so that the positions of other games gather. */
+  private val slowBatches = new Evaluator:
+    def evaluate(game: Game): Try[Evaluation] = uniform.evaluate(game)
+    override def evaluateAll(games: Seq[Game]): Try[Seq[Evaluation]] =
+      Thread.sleep(0, 200_000)
+      uniform.evaluateAll(games)
+
+  private def batchingThreads: Int =
+    Thread.getAllStackTraces.keySet.asScala.count(_.getName == BatchingEvaluator.ThreadName)
+
+  @Test def testManyGamesInBatchesAreTheGamesOfASequentialRun(): Unit =
+    val parallel = options(4, 32, 32, out.resolve("parallel"))
+    val summary = SelfPlay.run(parallel, slowBatches, komi).success.value
+    Assertions.assertTrue(summary.meanBatch > 1, summary.meanBatch.toString)
+    Assertions.assertEquals(played(4, 32, 1, out.resolve("sequential")), records(parallel))
+
+  @Test def testOneGameAtATimeIsABatchOfOne(): Unit =
+    val summary = SelfPlay.run(options(1, 2, 1, out), slowBatches, komi).success.value
+    Assertions.assertEquals(1.0, summary.meanBatch)
+
+  @Test def testFailedBatchFailsTheRunAndLeavesNoThreadWaiting(): Unit =
+    val calls = AtomicInteger()
+    val failing = new Evaluator:
+      def evaluate(game: Game): Try[Evaluation] = uniform.evaluate(game)
+      override def evaluateAll(games: Seq[Game]): Try[Seq[Evaluation]] =
+        if calls.incrementAndGet == 20 then Failure(IllegalStateException("network failed"))
+        else slowBatches.evaluateAll(games)
+    val error = SelfPlay.run(options(1, 8, 8, out), failing, komi).failure.exception
+    Assertions.assertEquals("network failed", error.getMessage)
+    Assertions.assertEquals(0, batchingThreads)
+
+  @Test def testRunLeavesNoThreadWaiting(): Unit =
+    played(1, 4, 4, out)
+    Assertions.assertEquals(0, batchingThreads)
+
   @Test def testOtherSeedsExplore(): Unit =
     def firstMove(seed: Long): Move | Pass =
       recordedGame(played(seed, 1, 1, out.resolve(seed.toString)).values.head).moves.head
@@ -129,7 +165,7 @@ class TestSelfPlay:
 
   @Test def testGameIdOfTheFixtureRecordStaysTheSame(): Unit =
     // training finds the fixture record by this id
-    Assertions.assertEquals("023ENq", SelfPlayRecord.gameId(fixtureRecordSeed, 5, 0, 0))
+    Assertions.assertEquals("1ADMAa", SelfPlayRecord.gameId(fixtureRecordSeed, 5, 0, 0))
 
   @Test def testGameIdsOfARunDiffer(): Unit =
     val ids = (0 until 1000).map(SelfPlayRecord.gameId(1, 5, 0, _))
@@ -140,7 +176,7 @@ class TestSelfPlay:
   @Test def testWriterStillWritesTheFixtureRecord(): Unit =
     // training reads the fixture: a change here is a change of the record format
     val run = options(fixtureRecordSeed, 1, 1, out)
-    SelfPlay.run(run, uniform, komi).success.value
+    SelfPlay.run(run, fixtureRecordEvaluator, komi).success.value
     val id = SelfPlayRecord.gameId(fixtureRecordSeed, 5, 0, 0)
     val written = SelfPlayRecord.path(SelfPlay.recordDir(run), id)
     val fixture = SelfPlayRecord.path(fixtureRecords.resolve("5").resolve("0"), id)
@@ -163,9 +199,11 @@ class TestSelfPlay:
     val lines = report.linesIterator.toList
     val run = "size 5, generation 0, 4 simulations on cpu: 2 games, "
     Assertions.assertTrue(lines.exists(_.startsWith(run)), report)
-    val time = "time per simulation, summed over the games played at the same time: network "
+    val time = "time per simulation, summed over the games played at the same time: network ("
     Assertions.assertTrue(lines.exists(l => l.startsWith(time) && l.contains(" µs, engine ")))
     Assertions.assertTrue(lines.exists(_.matches("""Black wins [0-2] of 2 games \(.*%\)""")))
+    val batching = """[0-9.]+ games per hour, [12]\.[0-9] positions per network call on average"""
+    Assertions.assertTrue(lines.exists(_.matches(batching)), report)
     // the fixture's komi
     written.values.foreach(record =>
       Assertions.assertEquals(4.5, record.hcursor.downField("komi").as[Double].value)
@@ -190,14 +228,39 @@ class TestSelfPlay:
     val first = SelfPlayRecord.path(SelfPlay.recordDir(run), SelfPlayRecord.gameId(1, 5, 0, 0))
     Assertions.assertTrue(error.getMessage.contains(first.toString), error.getMessage)
     Assertions.assertTrue(error.getMessage.contains("--seed"), error.getMessage)
+    Assertions.assertTrue(error.getMessage.contains("--resume"), error.getMessage)
     Assertions.assertEquals(earlier, records(run))
+
+  @Test def testResumeFinishesAnInterruptedRunWithTheGamesOfAFullRun(): Unit =
+    val full = played(3, 3, 1, out.resolve("full"))
+    val interrupted = options(3, 2, 1, out.resolve("interrupted"))
+    SelfPlay.run(interrupted, uniform, komi).success.value
+    val first = SelfPlayRecord.gameId(3, 5, 0, 0)
+    Files.delete(SelfPlayRecord.path(SelfPlay.recordDir(interrupted), first))
+    val resumed = interrupted.copy(games = 3, resume = true)
+    val summary = SelfPlay.run(resumed, uniform, komi).success.value
+    Assertions.assertEquals(2, summary.games.length)
+    Assertions.assertEquals(full, records(resumed))
+
+  @Test def testResumeOfAFinishedRunPlaysNothing(): Unit =
+    val earlier = played(1, 2, 1, out)
+    val resumed = options(1, 2, 1, out).copy(resume = true)
+    Assertions.assertEquals(0, SelfPlay.run(resumed, uniform, komi).success.value.games.length)
+    Assertions.assertEquals(earlier, records(resumed))
+
+  @Test def testRecordsAreWrittenWithoutLeavingTemporaryFiles(): Unit =
+    val run = options(1, 2, 1, out)
+    SelfPlay.run(run, uniform, komi).success.value
+    val names = entries(SelfPlay.recordDir(run)).map(_.getFileName.toString)
+    Assertions.assertEquals(2, names.length)
+    Assertions.assertTrue(names.forall(name => name.endsWith(".json") && !name.startsWith(".")))
 
   @Test def testRerunOfTheCommandFailsWithoutWriting(): Unit =
     val earlier = played(1, 1, 1, out)
     val args = Seq("--size", "5", "--generation", "0", "--games", "2", "--simulations", "1") ++
       Seq("--model-store", fixtureStore.toString, "--out", out.toString, "--device", "cpu")
     val (code, _, message) = executed(args*)
-    Assertions.assertEquals(SelfPlay.FailureExitCode, code)
+    Assertions.assertEquals(Cli.FailureExitCode, code)
     Assertions.assertTrue(message.contains("--out"), message)
     Assertions.assertEquals(earlier, records(options(1, 1, 1, out)))
 
@@ -237,14 +300,31 @@ class TestSelfPlay:
     val args = Seq("--size", "5", "--generation", "1", "--games", "1") ++
       Seq("--model-store", fixtureStore.toString, "--out", out.toString, "--device", "cpu")
     val (code, _, message) = executed(args*)
-    Assertions.assertEquals(SelfPlay.FailureExitCode, code)
+    Assertions.assertEquals(Cli.FailureExitCode, code)
     Assertions.assertTrue(message.contains(OnnxModel.path(fixtureStore, 5, 1).toString), message)
     Assertions.assertEquals(List(), entries(out))
+
+  @Test def testModelOfAnotherSizeWritesNoRecords(): Unit =
+    // the size-5 fixture, stored where generation 0 of size 7 belongs
+    val store = Files.createTempDirectory("models")
+    val misplaced = OnnxModel.path(store, 7, 0)
+    Files.createDirectories(misplaced.getParent)
+    Files.copy(fixtureModelPath, misplaced)
+    val args = Seq("--size", "7", "--generation", "0", "--games", "1") ++
+      Seq("--model-store", store.toString, "--out", out.toString, "--device", "cpu")
+    try
+      val (code, _, message) = executed(args*)
+      Assertions.assertEquals(Cli.FailureExitCode, code)
+      Assertions.assertTrue(message.contains("board_size is 5, expected 7"), message)
+      Assertions.assertEquals(List(), entries(out))
+    finally
+      Seq(misplaced, misplaced.getParent, misplaced.getParent.getParent, store)
+        .foreach(Files.delete)
 
   @Test def testBadOptionWritesNoRecords(): Unit =
     val args = Seq("--size", "5", "--generation", "0", "--games", "0") ++
       Seq("--model-store", fixtureStore.toString, "--out", out.toString)
     val (code, _, message) = executed(args*)
-    Assertions.assertEquals(SelfPlay.BadOptionsExitCode, code)
+    Assertions.assertEquals(Cli.BadOptionsExitCode, code)
     Assertions.assertTrue(message.contains("Usage"), message)
     Assertions.assertEquals(List(), entries(out))
