@@ -43,7 +43,8 @@ The inverse, for an action `a < s³`: `z = a % s + 1`, `y = (a / s) % s + 1`, `x
 ## Outputs
 
 - `policy`, float32 `[batch, s³ + 1]`: logits in the action order above. There is no softmax and
-  no legality mask; the search masks the illegal actions and normalises the rest.
+  no legality mask; the search masks the illegal actions and a pass it does not offer, and
+  normalises the rest.
 - `value`, float32 `[batch, 1]`: in [-1, 1] (tanh), the expected result for the player to move,
   +1 a win and -1 a loss at the komi of the metadata. The search negates it one ply up.
 

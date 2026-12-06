@@ -142,7 +142,8 @@ The output directory gets:
 - `games-<size>.csv`: one row per game. The same options and seed give the same rows, whatever
   the parallelism.
 - `report.md`: the numbers used, the stop rule and the metrics for each size: Black win rates,
-  ratings with a first-move term, fitted komi, game length, territory, captures and flip rate.
+  ratings with a first-move term, fitted komi (from the median margin, unlike training's refit),
+  game length, territory, captures and flip rate.
 - `archive/`: about three sample games per pairing. `go-server --save-dir <out>` serves them to the
   viewer.
 
@@ -211,10 +212,14 @@ Options: `--models DIR` (default `../models`), `--records DIR` (default `../self
 a sample, trained under a random one of the cube's 48 symmetries; the loss is the policy
 cross-entropy against the search's visit shares plus the value's mean squared error. The same
 seed and records give the same weights on the CPU. The candidate's komi is refitted from the
-records of `g - 1`: the half-integer nearest the median Black-minus-White area margin, the one
-above an integer median, within ±(size³ - 0.5). Every value target is the result at that komi,
-which the candidate's metadata carries, not at the komi the game was played at. The losses of
-each epoch are printed and kept in `training.json` (see [model-contract.md](model-contract.md)).
+records of `g - 1`: the half-integer, within ±(size³ - 0.5), at which Black wins the share of
+those games nearest 50% (Black wins when its area margin over White is above the komi); among
+komis equally near 50%, the one nearest the median margin, and the higher one if still tied. The
+median margin alone gave 5.5 on size 7, where Black won 36% of the games and the value head
+learned the colour; the share gives 4.5 there, at 51.5%. Every value target is the result at
+that komi, which the candidate's metadata carries, not at the komi the game was played at. The
+losses of each epoch are printed and kept in `training.json` (see
+[model-contract.md](model-contract.md)).
 
 A missing checkpoint of `g - 1` (a generation 0 exported before 0.7.56 has none: re-export it with
 the same `--seed`, `--blocks` and `--channels` to another `--out` and copy its `model.pt` next to
@@ -233,6 +238,15 @@ not fit the engine and the game, and chooses each move with a PUCT tree search o
 whose komi differs from the model's is played with a warning. The root project aggregates
 `engine` for `compile`, `test` and the format check, but never depends on it: `sbt assembly` (the
 Lambda jar) and `Universal / packageBin` are built from root alone, without ONNX Runtime.
+
+The search (in self-play, matches and `BotClient`) offers a pass only in reply to the opponent's
+pass, or when every legal stone move fills one of its own single-point eyes (an empty point whose
+neighbours are all its own stones), which includes having no legal stone move. The rule holds at
+every node of the tree, so the search never models an early pass by either side. Without it, an
+early pass looked safe, since a two-pass end below the komi margin is a White win: on size 7 the
+candidates passed away their lead as White, and self-play taught that pass to the policy. Games
+are fill-ups that end on a settled board or at size³ moves, so self-play gets slower. `Game`, the
+server and the Lambda still accept a pass from any player at any time.
 
 `BotClient` plays a model with `--strategy model:<generation>` when it runs from the engine's
 classpath; run from root, that strategy fails with a message. The model is chosen by the size of
@@ -271,7 +285,7 @@ sbt "engine/runMain go3d.engine.SelfPlay --size 5 --generation 0 --games 4 --sim
 
 The records go to `selfplay/5/0/<game id>.json` (`selfplay/` is git-ignored). Each game starts
 at the komi of the model. The search adds Dirichlet noise to the root priors (α = 10 / the
-number of legal actions, ε = 0.25); the first size³ / 8 moves (15 on size 5) are drawn in
+number of actions it offers, ε = 0.25); the first size³ / 8 moves (15 on size 5) are drawn in
 proportion to the root visits, the later ones are the most visited. At the end it prints the
 games and moves played, the games per hour, the positions per network call on average, the time
 per simulation in the network (`Evaluator.evaluate`, waiting for the batch included) and in the
@@ -376,6 +390,18 @@ cuda), `--models DIR` (default `../models`), `--records DIR` (default `../selfpl
 `--repository DIR` (where sbt runs, default `..`) and `--sbt CMD` (default `sbt`). The paths are
 passed to sbt as absolute paths and may not contain spaces.
 
+One iteration on sizes 7 and 9, measured with 0.7.65 on the RTX A1000, cores 0–9, 200
+simulations and `--parallel 32` (`BotClient`: 800 simulations on the CPU, per model move). Every
+game ran to the size³ move limit without a pass; the spread on size 7 is the shared machine:
+
+| Size | self-play, 200 games | training | match, 100 games | `BotClient` move |
+|---|---|---|---|---|
+| 7 | 2 h 37 min to 3 h 19 min | 31 min (200 games), 63 min (400) | 38 to 89 min | 3.8 s |
+| 9 | 12 h 19 min | 2 h 27 min (200 games) | 2 h 15 min | 6.2 s |
+
+Size 7 promoted at the second attempt: the candidate trained on 200 games won 55 of 100, one
+short, the one on 400 won 70. Size 9 promoted at the first, with 60.
+
 `flip-rate` checks the scoring rule on self-play games: it counts the records of the given
 directories, pooled, whose winner changes when the stones each side captured are added to its
 area, the flip definition of the rules probe. It prints the games, the flips and the flip rate
@@ -389,7 +415,8 @@ uv run flip-rate --size 9 ../selfplay/9/0
 
 A directory without records, or a record that is not valid (another size or contract version
 among them), counts nothing and exits with code 2, naming it. Whether a fired rule leads to the
-rules lab is the user's decision.
+rules lab is the user's decision. On the 200 size-9 games of generation 0 the rate is 4.0% at
+komi 0.5 (8 flips), below the stop rule.
 
 ### Docker
 ```bash

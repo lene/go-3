@@ -165,7 +165,7 @@ class TestSelfPlay:
 
   @Test def testGameIdOfTheFixtureRecordStaysTheSame(): Unit =
     // training finds the fixture record by this id
-    Assertions.assertEquals("023ENq", SelfPlayRecord.gameId(fixtureRecordSeed, 5, 0, 0))
+    Assertions.assertEquals("1ADMAa", SelfPlayRecord.gameId(fixtureRecordSeed, 5, 0, 0))
 
   @Test def testGameIdsOfARunDiffer(): Unit =
     val ids = (0 until 1000).map(SelfPlayRecord.gameId(1, 5, 0, _))
@@ -176,7 +176,7 @@ class TestSelfPlay:
   @Test def testWriterStillWritesTheFixtureRecord(): Unit =
     // training reads the fixture: a change here is a change of the record format
     val run = options(fixtureRecordSeed, 1, 1, out)
-    SelfPlay.run(run, uniform, komi).success.value
+    SelfPlay.run(run, fixtureRecordEvaluator, komi).success.value
     val id = SelfPlayRecord.gameId(fixtureRecordSeed, 5, 0, 0)
     val written = SelfPlayRecord.path(SelfPlay.recordDir(run), id)
     val fixture = SelfPlayRecord.path(fixtureRecords.resolve("5").resolve("0"), id)

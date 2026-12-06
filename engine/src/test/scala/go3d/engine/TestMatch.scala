@@ -1,6 +1,6 @@
 package go3d.engine
 
-import go3d.{Black, Game, White}
+import go3d.{Black, Game, Position, White}
 import io.circe.Json
 import io.circe.parser.parse
 import org.junit.jupiter.api.{AfterEach, Assertions, Test}
@@ -25,21 +25,29 @@ class TestMatch:
       _.sorted(Comparator.reverseOrder()).iterator.asScala.foreach(Files.delete)
     )
 
-  /** With one simulation the search plays the action of the highest prior: the first legal stone
-    * of the action order for these evaluators, or the pass.
+  /** With one simulation the search plays the action of the highest prior: for these evaluators
+    * the first legal stone of the action order among those of the highest `logit`. The pass has
+    * the lowest logit, and the search offers it only late in a game anyway.
     */
-  private def evaluator(passes: Game => Boolean): Evaluator = game =>
+  private def evaluator(logit: (Game, Position) => Float): Evaluator = game =>
     val logits = IndexedSeq.tabulate(Encoding.actionCount(game.size)) { action =>
-      if action != pass then 0f else if passes(game) then 10f else -10f
+      if action == pass then -10f else logit(game, Encoding.position(action, game.size))
     }
     Success(Evaluation(logits, 0.0))
 
-  /** Fills the board with its stones, so it wins against [[passer]] in either colour. */
-  private val filler = evaluator(_ => false)
-  private val passer = evaluator(_ => true)
+  /** Fills the board in the action order. */
+  private val filler = evaluator((_, _) => 0f)
 
-  /** Fills the board as Black and passes as White: Black wins every game it plays itself. */
-  private val blackFills = evaluator(_.moveColor == White)
+  /** Plays next to the most stones of the opponent, so it wins against [[filler]] in either
+    * colour.
+    */
+  private val attacker = evaluator((game, position) =>
+    game.goban.neighbors(position).count(game.at(_) == !game.moveColor).toFloat
+  )
+
+  /** Attacks as Black and fills as White: Black wins every game it plays itself. */
+  private val blackAttacks: Evaluator = game =>
+    (if game.moveColor == Black then attacker else filler).evaluate(game)
 
   private def candidateDir: Path = OnnxModel.candidateDir(store, 5, 1)
   private def promotedDir: Path = OnnxModel.generationDir(store, 5, 1)
@@ -92,7 +100,7 @@ class TestMatch:
 
   @Test def testCandidateThatWinsMoreThanTheThresholdIsPromoted(): Unit =
     withModels()
-    val outcome = Match.run(options(4, 1), store, blackFills, blackFills, komi).success.value
+    val outcome = Match.run(options(4, 1), store, blackAttacks, blackAttacks, komi).success.value
     val result = outcome.result
     Assertions.assertEquals((2, 2, 0), (result.wins, result.winsAsBlack, result.winsAsWhite))
     Assertions.assertTrue(outcome.promoted)
@@ -104,7 +112,7 @@ class TestMatch:
 
   @Test def testCandidateThatWinsTheThresholdIsSetAside(): Unit =
     withModels()
-    val outcome = Match.run(options(4, 2), store, blackFills, blackFills, komi).success.value
+    val outcome = Match.run(options(4, 2), store, blackAttacks, blackAttacks, komi).success.value
     Assertions.assertFalse(outcome.promoted)
     Assertions.assertFalse(Files.exists(candidateDir))
     Assertions.assertFalse(Files.exists(promotedDir))
@@ -116,7 +124,7 @@ class TestMatch:
 
   @Test def testLogLineCarriesTheMatch(): Unit =
     withModels()
-    Match.run(options(4, 1).copy(seed = 7), store, filler, passer, komi).success.value
+    Match.run(options(4, 1).copy(seed = 7), store, attacker, filler, komi).success.value
     val line = onlyLine(store)
     val expected = Seq(
       "size" -> 5,
@@ -138,16 +146,16 @@ class TestMatch:
 
   @Test def testCandidateThatLosesEveryGameWinsNone(): Unit =
     withModels()
-    val outcome = Match.run(options(4, 0), store, passer, filler, komi).success.value
+    val outcome = Match.run(options(4, 0), store, filler, attacker, komi).success.value
     Assertions.assertEquals(0, outcome.result.wins)
     Assertions.assertFalse(outcome.promoted)
 
   @Test def testEachRejectionIsTheNextAttemptAndKeepsTheLog(): Unit =
     withModels()
-    Match.run(options(4, 2), store, blackFills, blackFills, komi).success.value
+    Match.run(options(4, 2), store, blackAttacks, blackAttacks, komi).success.value
     val first = Files.readString(Match.logPath(store, 5))
     Files.createDirectories(candidateDir)
-    Match.run(options(4, 2), store, blackFills, blackFills, komi).success.value
+    Match.run(options(4, 2), store, blackAttacks, blackAttacks, komi).success.value
     Assertions.assertTrue(Files.isDirectory(Match.rejectedDir(store, 5, 1, 1)))
     Assertions.assertTrue(Files.isDirectory(Match.rejectedDir(store, 5, 1, 2)))
     Assertions.assertTrue(Files.readString(Match.logPath(store, 5)).startsWith(first))
@@ -168,7 +176,7 @@ class TestMatch:
 
   @Test def testMissingCandidateIsNotPlayed(): Unit =
     Files.createDirectories(OnnxModel.generationDir(store, 5, 0))
-    val error = Match.run(options(4, 1), store, filler, passer, komi).failure.exception
+    val error = Match.run(options(4, 1), store, attacker, filler, komi).failure.exception
     Assertions.assertTrue(error.getMessage.contains(candidateDir.toString), error.getMessage)
     Assertions.assertEquals(List(), logLines(store))
 
@@ -176,11 +184,11 @@ class TestMatch:
     val start = Game.start(5, komi).success.value
     Assertions.assertEquals(
       Some(Black),
-      MatchGame.play(filler, passer, start, 1, 1L).success.value.winner
+      MatchGame.play(attacker, filler, start, 1, 1L).success.value.winner
     )
     Assertions.assertEquals(
       Some(White),
-      MatchGame.play(passer, filler, start, 1, 1L).success.value.winner
+      MatchGame.play(filler, attacker, start, 1, 1L).success.value.winner
     )
 
   /** Black prefers the centre, White follows the uniform priors. */
@@ -248,7 +256,7 @@ class TestMatch:
       if calls.incrementAndGet > 20 then scala.util.Failure(IllegalStateException("network failed"))
       else filler.evaluate(game)
     val before = snapshot(store)
-    val error = Match.run(options(4, 1), store, failing, passer, komi).failure.exception
+    val error = Match.run(options(4, 1), store, failing, filler, komi).failure.exception
     Assertions.assertEquals("network failed", error.getMessage)
     Assertions.assertEquals(before, snapshot(store))
     Assertions.assertTrue(Files.isDirectory(candidateDir))
