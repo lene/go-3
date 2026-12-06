@@ -1,7 +1,7 @@
 # docker build -t ghcr.io/lene/go-3/server .
 # docker run [--net=host] -t ghcr.io/lene/go-3/server:latest
 
-FROM sbtscala/scala-sbt:eclipse-temurin-27.0.1.0_2.x AS builder
+FROM sbtscala/scala-sbt:eclipse-temurin-27.0.1.1_4_1.x AS builder
 ARG version=0.7.69
 
 WORKDIR /go-3
@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf
 RUN unzip -oq /go-3/target/universal/go-3d-${version}.zip
 RUN mv go-3d-${version}/??? . && rm -r go-3d-*.*.* target
 
-FROM eclipse-temurin:25-jre@sha256:945247f9d092703e0c6be92243ef3c51640229e23ab34d353c8dcdc73e6cd4e6
+FROM eclipse-temurin:27-jre@sha256:3c6bf5a5c6d9365435904811c1909a6e34a6a10e9244a77443eebc9291d4f0c7
 ARG version=0.7.69
 ENV SAVE_DIR=saves
 ENV PORT=6030
