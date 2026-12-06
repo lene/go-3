@@ -53,19 +53,20 @@ jobs:
           # This will handover control about PR rejection to the GitHub side
           max-allowed-issues: 2147483647
 
-      # The CLI writes one SARIF run per tool (28), all in the same category; upload-sarif takes
-      # at most 20 runs, each in its own category (automationDetails.id), so keep the runs with
-      # results and name each after its tool.
+      # The CLI writes one SARIF run per tool (28, some sharing a driver name), all in the same
+      # category; upload-sarif takes at most 20 runs, each in its own category
+      # (automationDetails.id), so keep the runs with results and name each after its position
+      # in the CLI's run list and its tool.
       # ponytail: a tool whose last finding goes away is no longer uploaded, so its old alerts
       # stay open until dismissed; upload its run empty (in a second upload) if that bites
-      - name: Keep the SARIF runs with results, one category per tool
+      - name: Keep the SARIF runs with results, one category per run
         run: |
-          jq '[.runs[] | select((.results // []) | length > 0)] as $found
-            | .runs = (if $found == [] then .runs[:1] else $found end)
-            | .runs |= map(.automationDetails = {id: "codacy/\(.tool.driver.name)/"})' \
+          jq '[.runs | to_entries[] | select((.value.results // []) | length > 0)] as $found
+            | .runs = [(if $found == [] then (.runs | to_entries)[:1] else $found end)[]
+              | .value + {automationDetails: {id: "codacy/\(.key)-\(.value.tool.driver.name)/"}}]' \
             results.sarif > categorised.sarif
           mv categorised.sarif results.sarif
-          jq -r '"SARIF runs uploaded: \(.runs | length)"' results.sarif
+          jq -r '.runs[].automationDetails.id' results.sarif
 
       # Upload the SARIF file generated in the previous step
       - name: Upload SARIF results file
