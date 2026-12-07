@@ -5,6 +5,11 @@ import go3d.Black
 import org.junit.jupiter.api.{Assertions, Test}
 import org.scalatest.TryValues.*
 
+import scala.concurrent.ExecutionContext.global
+import scala.concurrent.duration.DurationInt
+import scala.concurrent.{Await, Future}
+import scala.util.Try
+
 class TestGames:
 
   @Test def testRegisterEmptyColorFails(): Unit =
@@ -37,3 +42,11 @@ class TestGames:
     Games.registerPlayer(gameId, Black).success.value
     Games.expireStaleGames(Long.MaxValue, shortInactiveMs = Long.MaxValue)
     Assertions.assertTrue(Games.contains(gameId))
+
+  @Test def testExpireStaleGamesSurvivesConcurrentDeletes(): Unit =
+    val deleter = Future((1 to 2000).foreach(_ => Games.deleteGame(registerGame(3))))(using global)
+    val expiry = Try(
+      while !deleter.isCompleted do Games.expireStaleGames(Long.MaxValue, Long.MaxValue)
+    )
+    Await.result(deleter, 1.minute)
+    Assertions.assertTrue(expiry.isSuccess, expiry.failed.map(_.toString).getOrElse(""))

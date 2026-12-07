@@ -71,7 +71,7 @@ def flip_rate(records: Iterable[Record]) -> FlipRates:
 
 def directory_records(directories: Sequence[Path], size: int) -> Iterator[Record]:
     """The records in `directories`, of any generation, one at a time, in name order per
-    directory; a record of another size or contract version, or a directory without records,
+    directory; a record of another size or record version, or a directory without records,
     is a RecordError that names it."""
     for directory in directories:
         if not directory.is_dir():

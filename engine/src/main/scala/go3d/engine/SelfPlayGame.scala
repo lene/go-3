@@ -5,12 +5,12 @@ import go3d.Game
 import scala.annotation.tailrec
 import scala.util.{Failure, Random, Success, Try}
 
-/** A game of self-play: the game as it ended, the policy to learn at each of its moves
-  * ([[SelfPlayMove.policy]]), and the time spent in the search and, of that, in the network.
+/** A game of self-play: the game as it ended, the root visits of the search at each of its moves
+  * ([[SelfPlayMove.visits]]), and the time spent in the search and, of that, in the network.
   */
 final case class SelfPlayGame(
     game: Game,
-    policies: Vector[IndexedSeq[Double]],
+    visits: Vector[Vector[ActionVisits]],
     searchNanos: Long,
     networkNanos: Long
 )
@@ -31,12 +31,12 @@ object SelfPlayGame:
   def play(evaluator: Evaluator, start: Game, simulations: Int, seed: Long): Try[SelfPlayGame] =
     val timed = TimedEvaluator(evaluator)
     playOut(Search(timed, simulations), Random(seed), Progress(start, Vector(), 0L)).map {
-      played => SelfPlayGame(played.game, played.policies, played.searchNanos, timed.nanos)
+      played => SelfPlayGame(played.game, played.visits, played.searchNanos, timed.nanos)
     }
 
   private final case class Progress(
       game: Game,
-      policies: Vector[IndexedSeq[Double]],
+      visits: Vector[Vector[ActionVisits]],
       searchNanos: Long
   )
 
@@ -49,8 +49,8 @@ object SelfPlayGame:
       val opening = game.moves.length < openingMoves(game.size)
       val chosen = search.selfPlayMove(game, random, sample = opening, noise = true)
       val nanos = System.nanoTime - started
-      chosen.flatMap(choice => game.makeMove(choice.move).map(_ -> choice.policy)) match
-        case Success((next, policy)) =>
-          val policies = progress.policies :+ policy
-          playOut(search, random, Progress(next, policies, progress.searchNanos + nanos))
+      chosen.flatMap(choice => game.makeMove(choice.move).map(_ -> choice.visits)) match
+        case Success((next, visits)) =>
+          val allVisits = progress.visits :+ visits
+          playOut(search, random, Progress(next, allVisits, progress.searchNanos + nanos))
         case Failure(error) => Failure(error)

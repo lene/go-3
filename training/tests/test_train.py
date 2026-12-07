@@ -197,6 +197,19 @@ def test_same_seed_and_data_give_the_same_weights(tmp_path, fixture_records):
     assert not all(torch.equal(first[name], other[name]) for name in first)
 
 
+def test_version_1_and_2_records_of_a_game_train_the_same_weights(
+    tmp_path, fixture_records, fixture_v1_records
+):
+    def trained(name: str, records: Path) -> dict[str, torch.Tensor]:
+        models = tmp_path / name
+        export_generation(models, SMALL, generation=0, seed=0)
+        train(models, records, "--seed", "3")
+        return load_checkpoint(candidate_dir(models, SIZE, 1) / "model.pt").state_dict()
+
+    from_visits, from_policies = trained("v2", fixture_records), trained("v1", fixture_v1_records)
+    assert all(torch.equal(from_visits[name], from_policies[name]) for name in from_visits)
+
+
 def test_missing_parent_checkpoint(store, fixture_records, capsys):
     checkpoint = checkpoint_path(store, SIZE, 0)
     checkpoint.unlink()
@@ -228,7 +241,7 @@ def test_invalid_record(store, fixture_record_path, tmp_path, capsys):
     target = records / "5" / "0" / fixture_record_path.name
     target.parent.mkdir(parents=True)
     data = json.loads(fixture_record_path.read_text())
-    data["policies"].pop()
+    data["visits"].pop()
     target.write_text(json.dumps(data))
     shutil.copy(fixture_record_path, target.with_name("000000.json"))
     error = refused(store, records, capsys)
