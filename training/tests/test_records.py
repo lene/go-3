@@ -59,6 +59,15 @@ def test_fixture_has_captures_and_passes(fixture_record_path):
     assert any(move.get("pass", False) for move in game["moves"])
 
 
+def visit_shares(record: dict) -> np.ndarray:
+    """The visits of each move of a version-2 record over its simulations, `[moves, s³ + 1]`."""
+    shares = np.zeros((len(record["visits"]), SIZE**3 + 1))
+    for move, pairs in enumerate(record["visits"]):
+        for action, visits in pairs:
+            shares[move, action] = visits / record["simulations"]
+    return shares
+
+
 def test_one_sample_per_move_from_the_replayed_position(fixture_record_path):
     data = raw(fixture_record_path)
     record = load_record(fixture_record_path, SIZE, 0)
@@ -67,8 +76,32 @@ def test_one_sample_per_move_from_the_replayed_position(fixture_record_path):
     assert len(result) == moves
     assert result.planes.shape == (moves, 5, SIZE, SIZE, SIZE)
     assert result.policies.shape == (moves, 126)
+    assert result.policies.dtype == np.float32
+    np.testing.assert_array_equal(result.planes, np.stack(replayed_planes(data)))
+    np.testing.assert_allclose(result.policies, visit_shares(data), atol=1e-7)
+
+
+def test_version_1_record_gives_its_stored_policies(fixture_v1_record_path):
+    data = raw(fixture_v1_record_path)
+    assert data["contract_version"] == 1
+    result = samples(load_record(fixture_v1_record_path, SIZE, 0), data["komi"])
     np.testing.assert_array_equal(result.planes, np.stack(replayed_planes(data)))
     np.testing.assert_allclose(result.policies, np.array(data["policies"]), atol=1e-7)
+
+
+def test_both_versions_of_a_game_give_the_same_samples(fixture_record_path, fixture_v1_record_path):
+    visits, policies = raw(fixture_record_path), raw(fixture_v1_record_path)
+    assert (visits["contract_version"], policies["contract_version"]) == (2, 1)
+    assert visits["game"] == policies["game"]
+    # lossless: the visits over the simulations are the stored policies, to the last bit
+    np.testing.assert_array_equal(visit_shares(visits), np.array(policies["policies"]))
+    v2 = load_record(fixture_record_path, SIZE, 0)
+    v1 = load_record(fixture_v1_record_path, SIZE, 0)
+    for komi in (v1.komi, v1.margin + 0.5):
+        from_visits, from_policies = samples(v2, komi), samples(v1, komi)
+        np.testing.assert_array_equal(from_visits.planes, from_policies.planes)
+        np.testing.assert_array_equal(from_visits.policies, from_policies.policies)
+        np.testing.assert_array_equal(from_visits.values, from_policies.values)
 
 
 def test_value_alternates_with_the_player_to_move(fixture_record_path):
@@ -122,8 +155,8 @@ def test_all_samples_concatenates(fixture_record_path):
     assert len(both) == 2 * len(record.moves)
 
 
-def _drop_last_policy(record):
-    record["policies"].pop()
+def _drop_last_visits(record):
+    record["visits"].pop()
 
 
 def _flip_winner(record):
@@ -146,6 +179,106 @@ def _capture_of_an_empty_point(record):
 
 def _unfinished_game(record):
     record["game"]["moves"].pop()
+    record["visits"].pop()
+
+
+def _spread_visits(record):
+    """The first move's visits valid but spread, one per action from action 0 up, for a change
+    to break one pair of them."""
+    record["visits"][0] = [[action, 1] for action in range(record["simulations"])]
+
+
+def _action_out_of_range(record):
+    _spread_visits(record)
+    record["visits"][0][-1][0] = SIZE**3 + 1
+
+
+def _negative_action(record):
+    _spread_visits(record)
+    record["visits"][0][0][0] = -1
+
+
+def _duplicate_action(record):
+    _spread_visits(record)
+    record["visits"][0][1][0] = 0
+
+
+def _unsorted_actions(record):
+    _spread_visits(record)
+    pairs = record["visits"][0]
+    pairs[0], pairs[1] = pairs[1], pairs[0]
+
+
+def _no_visits(record):
+    _spread_visits(record)
+    record["visits"][0].append([SIZE**3, 0])
+
+
+def _negative_visits(record):
+    _spread_visits(record)
+    pairs = record["visits"][0]
+    pairs[0][1], pairs[1][1] = -1, 3
+
+
+def _fractional_visits(record):
+    _spread_visits(record)
+    pairs = record["visits"][0]
+    pairs[0][1], pairs[1][1] = 0.5, 1.5
+
+
+def _visits_off_the_simulations(record):
+    record["simulations"] += 1
+
+
+def _no_simulations(record):
+    record["simulations"] = 0
+    record["visits"] = [[] for _ in record["visits"]]
+
+
+def _policies_instead_of_visits(record):
+    record["policies"] = visit_shares(record).tolist()
+    record.pop("visits")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda r: r.update(contract_version=3),
+        lambda r: r.update(contract_version=0),
+        lambda r: r.update(size=7),
+        lambda r: r.update(generation=1),
+        lambda r: r.update(scoring_rule="territory"),
+        lambda r: r.update(komi=0.5),
+        lambda r: r.pop("winner"),
+        _drop_last_visits,
+        _flip_winner,
+        _stone_on_a_stone,
+        _capture_of_an_empty_point,
+        _unfinished_game,
+        _action_out_of_range,
+        _negative_action,
+        _duplicate_action,
+        _unsorted_actions,
+        _no_visits,
+        _negative_visits,
+        _fractional_visits,
+        _visits_off_the_simulations,
+        _no_simulations,
+        _policies_instead_of_visits,
+    ],
+)
+def test_invalid_record_names_its_path(fixture_record_path, tmp_path, change):
+    path = write_changed(fixture_record_path, tmp_path, change)
+    with pytest.raises(RecordError, match=str(path)):
+        load_record(path, SIZE, 0)
+
+
+def _drop_last_policy(record):
+    record["policies"].pop()
+
+
+def _unfinished_v1_game(record):
+    record["game"]["moves"].pop()
     record["policies"].pop()
 
 
@@ -153,25 +286,23 @@ def _negative_share(record):
     record["policies"][0][0] = -1.0
 
 
+def _half_policy(record):
+    record["policies"][0] = [share / 2 for share in record["policies"][0]]
+
+
 @pytest.mark.parametrize(
     "change",
     [
-        lambda r: r.update(contract_version=2),
-        lambda r: r.update(size=7),
-        lambda r: r.update(generation=1),
-        lambda r: r.update(scoring_rule="territory"),
-        lambda r: r.update(komi=0.5),
-        lambda r: r.pop("winner"),
+        lambda r: r.update(contract_version=3),
         _drop_last_policy,
-        _flip_winner,
-        _stone_on_a_stone,
-        _capture_of_an_empty_point,
-        _unfinished_game,
+        _unfinished_v1_game,
         _negative_share,
+        _half_policy,
+        lambda r: r.pop("policies"),
     ],
 )
-def test_invalid_record_names_its_path(fixture_record_path, tmp_path, change):
-    path = write_changed(fixture_record_path, tmp_path, change)
+def test_invalid_version_1_record_names_its_path(fixture_v1_record_path, tmp_path, change):
+    path = write_changed(fixture_v1_record_path, tmp_path, change)
     with pytest.raises(RecordError, match=str(path)):
         load_record(path, SIZE, 0)
 

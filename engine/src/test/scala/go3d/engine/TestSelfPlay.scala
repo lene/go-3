@@ -20,7 +20,6 @@ class TestSelfPlay:
   private val out = Files.createTempDirectory("selfplay")
   private val uniform = FakeEvaluator(Map(), 0.0)
   private val komi = 4.5
-  private val tolerance = 1e-9
 
   @AfterEach def deleteRecords(): Unit =
     Using.resource(Files.walk(out))(
@@ -84,7 +83,7 @@ class TestSelfPlay:
 
   @Test def testRecordCarriesTheRulesOfItsGame(): Unit =
     val record = played(1, 1, 1, out).values.head.hcursor
-    Assertions.assertEquals(1, record.downField("contract_version").as[Int].value)
+    Assertions.assertEquals(2, record.downField("contract_version").as[Int].value)
     Assertions.assertEquals(5, record.downField("size").as[Int].value)
     Assertions.assertEquals(0, record.downField("generation").as[Int].value)
     Assertions.assertEquals(komi, record.downField("komi").as[Double].value)
@@ -94,20 +93,20 @@ class TestSelfPlay:
     val seed = SelfPlayRecord.gameSeed(1, 5, 0, 0)
     Assertions.assertEquals(seed, record.downField("seed").as[Long].value)
 
-  @Test def testPolicyOfEveryMoveIsADistributionOverItsLegalActions(): Unit =
+  @Test def testVisitsOfEveryMoveAreTheSimulationsOverItsLegalActions(): Unit =
     played(2, 1, 1, out).values.foreach { record =>
       val game = recordedGame(record)
-      val policies = record.hcursor.downField("policies").as[Vector[Vector[Double]]].value
-      Assertions.assertEquals(game.moves.length, policies.length)
-      policies.zipWithIndex.foreach { (policy, index) =>
-        Assertions.assertEquals(126, policy.length)
-        Assertions.assertTrue(policy.forall(_ >= 0), policy.toString)
-        Assertions.assertEquals(1.0, policy.sum, tolerance)
-        val legal = legalActions(game.atMove(index).success.value)
-        policy.indices.filterNot(legal).foreach(action =>
-          Assertions.assertEquals(0.0, policy(action), s"move $index, action $action")
-        )
-        Assertions.assertTrue(policy(Encoding.action(game.moves(index), 5)) > 0)
+      Assertions.assertFalse(record.hcursor.downField("policies").succeeded)
+      val visits = record.hcursor.downField("visits").as[Vector[Vector[(Int, Int)]]].value
+      Assertions.assertEquals(game.moves.length, visits.length)
+      visits.zipWithIndex.foreach { (pairs, index) =>
+        val at = s"move $index: $pairs"
+        val actions = pairs.map(_._1)
+        Assertions.assertEquals(6, pairs.map(_._2).sum, at)
+        Assertions.assertTrue(pairs.forall(_._2 > 0), at)
+        Assertions.assertEquals(actions.sorted.distinct, actions, at)
+        Assertions.assertTrue(actions.forall(legalActions(game.atMove(index).success.value)), at)
+        Assertions.assertTrue(actions.contains(Encoding.action(game.moves(index), 5)), at)
       }
     }
 
@@ -282,13 +281,14 @@ class TestSelfPlay:
   @Test def testOpeningMovesAreSampledAndTheRestAreTheMostVisited(): Unit =
     val start = Game.start(5, komi).success.value
     val game = SelfPlayGame.play(uniform, start, 10, 1).success.value
-    val shares = game.game.moves.toVector.zip(game.policies).map { (move, policy) =>
-      (policy(Encoding.action(move, 5)), policy.max)
+    val counts = game.game.moves.toVector.zip(game.visits).map { (move, visits) =>
+      val action = Encoding.action(move, 5)
+      (visits.find(_.action == action).fold(0)(_.visits), visits.map(_.visits).max)
     }
-    val (opening, rest) = shares.splitAt(SelfPlayGame.openingMoves(5))
+    val (opening, rest) = counts.splitAt(SelfPlayGame.openingMoves(5))
     Assertions.assertTrue(rest.nonEmpty)
-    rest.foreach((share, max) => Assertions.assertEquals(max, share, tolerance))
-    Assertions.assertTrue(opening.exists((share, max) => share < max), opening.toString)
+    rest.foreach((played, most) => Assertions.assertEquals(most, played))
+    Assertions.assertTrue(opening.exists((played, most) => played < most), opening.toString)
 
   @Test def testHelpPrintsTheUsage(): Unit =
     val (code, usage, message) = executed("--help")

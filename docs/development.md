@@ -413,9 +413,9 @@ cd training
 uv run flip-rate --size 9 ../selfplay/9/0
 ```
 
-A directory without records, or a record that is not valid (another size or contract version
-among them), counts nothing and exits with code 2, naming it. Whether a fired rule leads to the
-rules lab is the user's decision. On the 200 size-9 games of generation 0 the rate is 4.0% at
+A directory without records, or a record that is not valid (another size, or a record version
+other than 1 and 2, among them), counts nothing and exits with code 2, naming it. Whether a fired
+rule leads to the rules lab is the user's decision. On the 200 size-9 games of generation 0 the rate is 4.0% at
 komi 0.5 (8 flips), below the stop rule.
 
 ### Docker

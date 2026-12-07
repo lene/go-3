@@ -1,8 +1,10 @@
 """The self-play records of `SelfPlay` (docs/self-play-records.md), as training samples.
 
 A record gives one sample per move `i`: the planes of the position before move `i`, the policy
-`policies[i]`, and `z`, +1 if the player to move there wins at the komi of the model being
+of move `i`, and `z`, +1 if the player to move there wins at the komi of the model being
 trained, else -1. The position is rebuilt from the `moves` and `captures` of the record's game.
+The policy is `policies[i]` in a version-1 record, and the root visits `visits[i]` divided by
+their total in a version-2 record, so both versions of a game give the same samples.
 """
 
 import bisect
@@ -10,13 +12,13 @@ import json
 import statistics
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from go3d_training.encoding import (
-    CONTRACT_VERSION,
     SCORING_RULE,
     Color,
     Point,
@@ -28,6 +30,11 @@ from go3d_training.encoding import (
 from go3d_training.store import record_dir
 
 RECORD_SUFFIX = ".json"
+# The record versions, apart from the model's contract_version: version 1 stores each move's
+# policy, version 2 its root visit counts.
+POLICY_RECORD_VERSION = 1
+VISITS_RECORD_VERSION = 2
+RECORD_VERSIONS = (POLICY_RECORD_VERSION, VISITS_RECORD_VERSION)
 POLICY_SUM_TOLERANCE = 1e-6
 COLOR_SYMBOLS = {"@": Color.BLACK, "O": Color.WHITE}
 WINNER_NAMES = {"black": Color.BLACK, "white": Color.WHITE}
@@ -138,8 +145,8 @@ def _expect(condition: bool, message: str) -> None:
 
 
 def _parse(data: dict[str, Any], path: Path, size: int, generation: int | None) -> Record:
-    version = CONTRACT_VERSION
-    _expect(data["contract_version"] == version, f"contract_version is not {version}")
+    versions = " or ".join(str(version) for version in RECORD_VERSIONS)
+    _expect(data["contract_version"] in RECORD_VERSIONS, f"contract_version is not {versions}")
     _expect(data["size"] == size and data["game"]["size"] == size, f"size is not {size}")
     if generation is not None:
         _expect(data["generation"] == generation, f"generation is not {generation}")
@@ -152,8 +159,7 @@ def _parse(data: dict[str, Any], path: Path, size: int, generation: int | None) 
         _move_index(key, len(moves)): tuple(_captured(stones, int(key), size))
         for key, stones in data["game"]["captures"].items()
     }
-    policies = np.array(data["policies"], dtype=np.float64)
-    _check_policies(policies, len(moves), size)
+    policies = _policies(data, len(moves), size)
     return Record(
         path=path,
         size=size,
@@ -207,11 +213,56 @@ def _captured(stones: list[dict[str, Any]], index: int, size: int) -> Iterator[P
         yield _point(stone, size)
 
 
-def _check_policies(policies: np.ndarray, move_count: int, size: int) -> None:
+def _policies(data: dict[str, Any], move_count: int, size: int) -> np.ndarray:
+    """The policy of each move of the record `data`, float64 `[moves, s³ + 1]`."""
+    if data["contract_version"] == POLICY_RECORD_VERSION:
+        return _stored_policies(data["policies"], move_count, size)
+    return _visit_policies(data["visits"], _whole(data["simulations"]), move_count, size)
+
+
+def _stored_policies(stored: list[list[float]], move_count: int, size: int) -> np.ndarray:
+    """The `policies` of a version-1 record."""
+    policies = np.array(stored, dtype=np.float64)
     _expect(policies.shape == (move_count, action_count(size)), "a policy per move is missing")
     _expect(bool((policies >= 0).all()), "a policy has a negative share")
     sums = policies.sum(axis=1)
     _expect(bool(np.allclose(sums, 1.0, atol=POLICY_SUM_TOLERANCE)), "a policy does not sum to 1")
+    return policies
+
+
+def _visit_policies(
+    visits: list[list[list[int]]], simulations: int, move_count: int, size: int
+) -> np.ndarray:
+    """The policies of the `visits` of a version-2 record: per move the visits of each action
+    divided by their total, which is `simulations`. The division is in float64 as the JVM's,
+    so the policies equal those a version-1 record of the game stores."""
+    _expect(simulations > 0, "simulations is not positive")
+    _expect(len(visits) == move_count, "the visits of a move are missing")
+    policies = np.zeros((move_count, action_count(size)), dtype=np.float64)
+    for index, pairs in enumerate(visits):
+        actions, counts = _visit_pairs(pairs, index, size)
+        _expect(sum(counts) == simulations, f"the visits of move {index} are not {simulations}")
+        policies[index, actions] = np.array(counts, dtype=np.float64) / simulations
+    return policies
+
+
+def _visit_pairs(pairs: list[list[int]], index: int, size: int) -> tuple[list[int], list[int]]:
+    """The actions and their visits of the `[action, visits]` pairs of move `index`: actions in
+    ascending order, each of the action space of `size`, with at least one visit."""
+    actions = [_whole(action) for action, _ in pairs]
+    counts = [_whole(count) for _, count in pairs]
+    ascending = all(earlier < later for earlier, later in pairwise(actions))
+    _expect(ascending, f"the actions of move {index} are not in ascending order")
+    actions_of_size = action_count(size)
+    on_board = all(0 <= action < actions_of_size for action in actions)
+    _expect(on_board, f"an action of move {index} is not from 0 to {actions_of_size - 1}")
+    _expect(all(count > 0 for count in counts), f"an action of move {index} has no visits")
+    return actions, counts
+
+
+def _whole(value: Any) -> int:
+    _expect(type(value) is int, f"{value} is not a whole number")
+    return int(value)
 
 
 def _check_winner(record: Record) -> None:

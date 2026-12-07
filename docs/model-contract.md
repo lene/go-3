@@ -67,6 +67,10 @@ The ONNX model's `metadata_props`, all strings:
 The JVM side should refuse a model whose `contract_version`, `board_size`, `input_planes` or
 `actions` is not what it expects.
 
+The `contract_version` of a self-play record is the record format's version, not this one: a
+record of version 2 stores root visits, the model contract stays at version 1
+([self-play-records.md](self-play-records.md#versions)).
+
 The value assumes the `komi` and `scoring_rule` of the metadata. A game with another komi (a
 server game defaults to 0.5) or another scoring rule gets a biased value; whether the JVM engine
 (story 5) refuses such a game or warns is its decision.

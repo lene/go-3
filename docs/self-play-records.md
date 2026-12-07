@@ -11,7 +11,7 @@ One JSON object per file:
 
 | Field | Type | Content |
 |---|---|---|
-| `contract_version` | integer | the model contract version, `1` |
+| `contract_version` | integer | the record version, `2` ([Versions](#versions)) |
 | `size` | integer | the board size `s`, e.g. `5` |
 | `generation` | integer | the model generation that played both sides |
 | `komi` | number | the komi of the game, added to White's score: the komi of the model's metadata |
@@ -19,7 +19,7 @@ One JSON object per file:
 | `simulations` | integer | search simulations per move |
 | `seed` | integer | the 64-bit seed of the game's random generator (it may not fit a double) |
 | `game` | object | the game as the server stores it (see below) |
-| `policies` | array | one array of `s³ + 1` numbers per move (see below) |
+| `visits` | array | the root visits of the search at each move (see below) |
 | `winner` | string | `black` or `white`, at the komi of the game |
 | `score` | object | `{"black": b, "white": w}`: stones plus territory, without the komi |
 
@@ -43,25 +43,53 @@ The position before move `i` is the empty board with moves `0` to `i - 1` played
 place each stone, then remove the stones in `captures[str(j)]` of that move `j`. The game ends
 after two passes in a row or after `s³` moves.
 
-### `policies`
+### `visits`
 
-`policies[i]` is the policy to learn at the position before move `i`: the share of the root
-visits of the search that chose move `i`, for every action in the action order of the model
-contract (point `(x, y, z)` is `((x - 1) · s + (y - 1)) · s + (z - 1)`, a pass is `s³`). The
-values are non-negative and sum to 1, and an illegal action has 0, since the search never
-visits it: training needs no legality information. A pass that the search does not offer has 0
-too (see [How the games are played](#how-the-games-are-played)). The value target of that position
-is the result at the komi of the model being trained, seen from the player to move there (Black when
-`i` is even): Black wins if `score.black > score.white + komi`. That komi is refitted for each
-generation, so it may not be the komi of the record and its `winner`.
+`visits[i]` is the list of `[action, visits]` pairs of the root of the search that chose move
+`i`: every action with at least one visit, by ascending action, in the action order of the model
+contract (point `(x, y, z)` is `((x - 1) · s + (y - 1)) · s + (z - 1)`, a pass is `s³`). Every
+simulation follows one edge of the root, so the visits of a move add up to `simulations`. An
+illegal action is never listed, since the search never visits it: training needs no legality
+information. A pass that the search does not offer is not listed either (see [How the games are
+played](#how-the-games-are-played)).
+
+The policy to learn at the position before move `i` is each action's visits divided by
+`simulations` (computed in float64, then stored as float32), 0 for an action that is not listed.
+Training refuses a record whose action is outside `0` to `s³`, listed twice or out of order,
+whose visits are not a positive integer, whose visits of a move do not add up to `simulations`,
+or which has not one list per move.
+
+The value target of that position is the result at the komi of the model being trained, seen
+from the player to move there (Black when `i` is even): Black wins if `score.black > score.white
++ komi`. That komi is refitted for each generation, so it may not be the komi of the record and
+its `winner`.
 
 The committed record `engine/src/test/resources/selfplay/5/0/<game id>.json` pins this format:
 `TestSelfPlay` checks that the writer still writes it, and the training tests read it. After a
-format change on purpose, delete it and write it again from the repository root:
+format change on purpose, move it to `selfplay-v<old version>/` if training is to keep reading
+the old version, and write it again from the repository root:
 
 ```bash
 echo 'go3d.engine.SelfPlay.run(go3d.engine.SelfPlayOptions(5, 0, 1, 6, go3d.engine.fixtureRecordSeed, 1, "", "engine/src/test/resources/selfplay", go3d.engine.Device.Cpu, resume = false), go3d.engine.fixtureRecordEvaluator, 4.5)' | sbt engine/Test/console
 ```
+
+## Versions
+
+The record version is the record format's own, apart from the model contract's
+`contract_version` in the ONNX metadata, which stays 1, so the generations already exported keep
+loading. Training reads both record versions, so records written before 0.7.70 stay usable
+without conversion; any other version is refused.
+
+| Version | Written by | Per move |
+|---|---|---|
+| 1 | up to 0.7.69 | `policies`: `s³ + 1` numbers, each action's share of the root visits |
+| 2 | from 0.7.70 | `visits`, as above |
+
+For the same game the two give the same samples: `visits / simulations` equals the stored
+policy exactly. Version 2 is the smaller: a size-9 game of generation 0 takes 2,214,989 bytes as
+version 1 and about 376 kB as version 2, with 57.5 visited actions per move on average.
+`engine/src/test/resources/selfplay-v1/5/0/` keeps the fixture game as a version-1 record for the
+training tests.
 
 ## How the games are played
 
@@ -80,12 +108,12 @@ Size 5, shortened:
 
 ```json
 {
-  "contract_version": 1, "size": 5, "generation": 0, "komi": 4.5, "scoring_rule": "area",
+  "contract_version": 2, "size": 5, "generation": 0, "komi": 4.5, "scoring_rule": "area",
   "simulations": 200, "seed": 6506741267517474185,
   "game": {"size": 5, "goban": {"size": 5, "stones": ["..."]},
            "moves": [{"position": {"x": 5, "y": 2, "z": 2}, "color": {"color": "@"}}, "..."],
            "captures": {}, "komi": 4.5},
-  "policies": [[0.0, 0.04, "... 126 values"], "..."],
+  "visits": [[[3, 1], [17, 12], [62, 180], "..."], "..."],
   "winner": "white", "score": {"black": 35, "white": 34}
 }
 ```

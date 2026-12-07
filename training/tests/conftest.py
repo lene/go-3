@@ -4,14 +4,24 @@ from pathlib import Path
 
 import pytest
 
-from go3d_training.encoding import CONTRACT_VERSION, SCORING_RULE
+from go3d_training.encoding import SCORING_RULE
 from go3d_training.export import INITIAL_KOMI
+from go3d_training.records import VISITS_RECORD_VERSION
 
+FIXTURE_RESOURCES = Path(__file__).resolve().parents[2] / "engine/src/test/resources"
 # The committed record that `TestSelfPlay` checks the JVM writer still writes: it pins the
 # record format (docs/self-play-records.md) that training reads.
-FIXTURE_RECORDS = Path(__file__).resolve().parents[2] / "engine/src/test/resources/selfplay"
+FIXTURE_RECORDS = FIXTURE_RESOURCES / "selfplay"
+# The same game as a version-1 record, which stores policies instead of visits: the JVM no
+# longer writes it, training still reads it.
+FIXTURE_V1_RECORDS = FIXTURE_RESOURCES / "selfplay-v1"
 FIXTURE_SIZE = 5
 FIXTURE_GENERATION = 0
+
+
+def _only_record(records: Path) -> Path:
+    [path] = sorted((records / str(FIXTURE_SIZE) / str(FIXTURE_GENERATION)).glob("*.json"))
+    return path
 
 
 @pytest.fixture(scope="session")
@@ -21,8 +31,17 @@ def fixture_records() -> Path:
 
 @pytest.fixture(scope="session")
 def fixture_record_path() -> Path:
-    [path] = sorted((FIXTURE_RECORDS / str(FIXTURE_SIZE) / str(FIXTURE_GENERATION)).glob("*.json"))
-    return path
+    return _only_record(FIXTURE_RECORDS)
+
+
+@pytest.fixture(scope="session")
+def fixture_v1_records() -> Path:
+    return FIXTURE_V1_RECORDS
+
+
+@pytest.fixture(scope="session")
+def fixture_v1_record_path() -> Path:
+    return _only_record(FIXTURE_V1_RECORDS)
 
 
 def write_short_record(directory: Path, size: int, generation: int) -> Path:
@@ -31,10 +50,10 @@ def write_short_record(directory: Path, size: int, generation: int) -> Path:
     stone = {"position": {"x": 1, "y": 1, "z": 1}, "color": {"color": "@"}}
     passes = [{"pass": True, "color": {"color": color}} for color in ("O", "@")]
     points = size**3
-    stone_policy = [1.0] + [0.0] * points
-    pass_policy = [0.0] * points + [1.0]
+    stone_visits = [[0, 1]]
+    pass_visits = [[points, 1]]
     record = {
-        "contract_version": CONTRACT_VERSION,
+        "contract_version": VISITS_RECORD_VERSION,
         "size": size,
         "generation": generation,
         "komi": INITIAL_KOMI,
@@ -42,7 +61,7 @@ def write_short_record(directory: Path, size: int, generation: int) -> Path:
         "simulations": 1,
         "seed": 1,
         "game": {"size": size, "komi": INITIAL_KOMI, "moves": [stone, *passes], "captures": {}},
-        "policies": [stone_policy, pass_policy, pass_policy],
+        "visits": [stone_visits, pass_visits, pass_visits],
         "winner": "black",
         "score": {"black": points, "white": 0},
     }

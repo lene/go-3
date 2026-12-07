@@ -25,7 +25,9 @@ val fixtureRecordSeed: Long = 1L
   */
 val fixtureRecordEvaluator: Evaluator = FakeEvaluator(Map(Encoding.passAction(5) -> 10f), 0.0)
 
-/** The records of the committed fixture: `<size>/<generation>/<game id>.json`. */
+/** The records of the committed fixture: `<size>/<generation>/<game id>.json`. The same game as
+  * a version-1 record, which the writer no longer writes, is in `selfplay-v1` for training's tests.
+  */
 def fixtureRecords: Path = Paths.get(classOf[TestOnnxModel].getResource("/selfplay").toURI)
 
 /** The worked example of `docs/model-contract.md`: size 5, Black at (1,1,1), White at (3,3,3). */

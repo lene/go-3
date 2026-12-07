@@ -12,8 +12,8 @@ import scala.util.{Failure, Random, Success, Try}
   * every legal stone move (`Game.possibleMoves`), and the pass only by the rule of
   * [[Search.offersPass]]. An early pass looks safe to a search, since a two-pass end below the
   * komi margin is a White win, and self-play would teach it to the policy; `Game` still accepts a
-  * pass from any player at any time. An action the search does not offer has no edge and a policy
-  * share of 0, as an illegal action. A node of a game that is over takes its value from
+  * pass from any player at any time. An action the search does not offer has no edge and no
+  * visits, as an illegal action. A node of a game that is over takes its value from
   * `Game.winner` at the game's komi. Values are for the player to move and are negated one ply
   * up. A simulation follows the child that maximises `Q + c · P · √N / (1 + n)`: `Q` is the mean
   * value of the child (0 while unvisited), `P` its prior, `n` its visits and `N` the visits of
@@ -30,12 +30,12 @@ final class Search(evaluator: Evaluator, simulations: Int, exploration: Double)
     if game.isOver then Failure(gameOver)
     else newNode(game).flatMap(search(_, simulations)).map(mostVisited)
 
-  /** The move of self-play, with the root visit distribution as the policy to learn. With
-    * `noise`, the root priors are mixed with Dirichlet noise before the simulations
-    * ([[Search.NoiseWeight]], α = [[Search.NoiseConcentration]] / the number of actions offered),
-    * so that games differ; self-play has it, the opening of a match does not. With `sample` the
-    * move is drawn from `random` in proportion to the root visits (temperature 1), else it is
-    * the most visited one. The search needs at least one simulation.
+  /** The move of self-play, with the root visits of the search, from which training makes the
+    * policy to learn. With `noise`, the root priors are mixed with Dirichlet noise before the
+    * simulations ([[Search.NoiseWeight]], α = [[Search.NoiseConcentration]] / the number of
+    * actions offered), so that games differ; self-play has it, the opening of a match does not.
+    * With `sample` the move is drawn from `random` in proportion to the root visits (temperature
+    * 1), else it is the most visited one. The search needs at least one simulation.
     */
   def selfPlayMove(
       game: Game,
@@ -48,7 +48,7 @@ final class Search(evaluator: Evaluator, simulations: Int, exploration: Double)
       val root = newNode(game).map(node => if noise then withNoise(node, random) else node)
       root.flatMap(search(_, simulations)).map { root =>
         val move = if sample then sampled(root, random) else mostVisited(root)
-        SelfPlayMove(move, visitPolicy(root, game.size))
+        SelfPlayMove(move, rootVisits(root, game.size))
       }
 
   private def gameOver: MoveEngineError =
@@ -73,13 +73,13 @@ final class Search(evaluator: Evaluator, simulations: Int, exploration: Double)
     val total = root.edges.map(_.visits).sum
     if total == 0 then mostVisited(root) else pick(0, random.nextInt(total))
 
-  /** The share of the root visits of every action of a game of `size`: 0 for an illegal action,
-    * which has no edge.
+  /** The visits of the edges of `root` in a game of `size` that have any, by ascending action. An
+    * illegal action has no edge, so it is never among them.
     */
-  private def visitPolicy(root: Node, size: Int): IndexedSeq[Double] =
-    val total = root.edges.map(_.visits).sum.toDouble
-    val visits = root.edges.map(edge => Encoding.action(edge.move, size) -> edge.visits).toMap
-    IndexedSeq.tabulate(Encoding.actionCount(size))(action => visits.getOrElse(action, 0) / total)
+  private def rootVisits(root: Node, size: Int): Vector[ActionVisits] =
+    root.edges.filter(_.visits > 0)
+      .map(edge => ActionVisits(Encoding.action(edge.move, size), edge.visits))
+      .sortBy(_.action)
 
   /** The move of the most visited edge of `root`; a tie goes to the higher mean value. */
   private def mostVisited(root: Node): Move | Pass =
@@ -173,10 +173,14 @@ object Search:
   private def isOwnEye(game: Game, position: Position, color: Color): Boolean =
     game.at(position) == Empty && game.goban.neighbors(position).forall(game.at(_) == color)
 
-/** A move of self-play and the policy to learn there: the share of the root visits of each of the
-  * size³ + 1 actions, in the action order of [[Encoding]].
+/** A move of self-play and the root visits of the search that chose it: every action with a
+  * visit, by ascending action. The visits add up to the simulations of the search, since each
+  * simulation follows one edge of the root; the policy to learn is each action's share of them.
   */
-final case class SelfPlayMove(move: Move | Pass, policy: IndexedSeq[Double])
+final case class SelfPlayMove(move: Move | Pass, visits: Vector[ActionVisits])
+
+/** The `visits` of `action`, in the action order of [[Encoding]], at the root of a search. */
+final case class ActionVisits(action: Int, visits: Int)
 
 /** A position of the search tree. `value` is its evaluation for the player to move: the
   * network's, or the result of a game that is over. A node of a game that is over has no edges.
