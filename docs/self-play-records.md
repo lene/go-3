@@ -86,8 +86,9 @@ without conversion; any other version is refused.
 | 2 | from 0.7.70 | `visits`, as above |
 
 For the same game the two give the same samples: `visits / simulations` equals the stored
-policy exactly. Version 2 is the smaller: a size-9 game of generation 0 takes 2,214,989 bytes as
-version 1 and about 376 kB as version 2, with 57.5 visited actions per move on average.
+policy exactly. Version 2 is the smaller: a size-9 game of generation 0 took 2,214,989 bytes as
+version 1, and one written as version 2 takes 383,518 bytes. The committed fixture game takes
+79,585 bytes as version 1 and 12,052 bytes as version 2.
 `engine/src/test/resources/selfplay-v1/5/0/` keeps the fixture game as a version-1 record for the
 training tests.
 

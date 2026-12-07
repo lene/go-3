@@ -146,7 +146,8 @@ def _expect(condition: bool, message: str) -> None:
 
 def _parse(data: dict[str, Any], path: Path, size: int, generation: int | None) -> Record:
     versions = " or ".join(str(version) for version in RECORD_VERSIONS)
-    _expect(data["contract_version"] in RECORD_VERSIONS, f"contract_version is not {versions}")
+    version = _whole(data["contract_version"])
+    _expect(version in RECORD_VERSIONS, f"contract_version is not {versions}")
     _expect(data["size"] == size and data["game"]["size"] == size, f"size is not {size}")
     if generation is not None:
         _expect(data["generation"] == generation, f"generation is not {generation}")
@@ -237,7 +238,7 @@ def _visit_policies(
     divided by their total, which is `simulations`. The division is in float64 as the JVM's,
     so the policies equal those a version-1 record of the game stores."""
     _expect(simulations > 0, "simulations is not positive")
-    _expect(len(visits) == move_count, "the visits of a move are missing")
+    _expect(len(visits) == move_count, "there is not one visits list per move")
     policies = np.zeros((move_count, action_count(size)), dtype=np.float64)
     for index, pairs in enumerate(visits):
         actions, counts = _visit_pairs(pairs, index, size)

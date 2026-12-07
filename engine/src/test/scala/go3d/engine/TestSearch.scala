@@ -59,13 +59,13 @@ class TestSearch:
 
   @Test def testEarlySelfPlayGivesThePassNoShare(): Unit =
     val start = Game.start(5).success.value
+    val simulations = 30
     (1 to 5).foreach { seed =>
-      val choice =
-        Search(passing(5), 30).selfPlayMove(start, Random(seed), sample = true, noise = true)
-          .success.value
+      val choice = Search(passing(5), simulations)
+        .selfPlayMove(start, Random(seed), sample = true, noise = true).success.value
       Assertions.assertNotEquals(Pass(Black), choice.move)
       Assertions.assertFalse(choice.visits.exists(_.action == Encoding.passAction(5)))
-      Assertions.assertEquals(30, choice.visits.map(_.visits).sum)
+      Assertions.assertEquals(simulations, choice.visits.map(_.visits).sum)
     }
 
   @Test def testOffersThePassWhenEveryStoneMoveFillsAnOwnEye(): Unit =
@@ -106,23 +106,18 @@ class TestSearch:
     val error = Search(uniform, 10).move(over).failure.exception
     Assertions.assertInstanceOf(classOf[MoveEngineError], error)
 
-  /** The visits of `action` at the root of the search of `choice`, 0 if it has none. */
-  private def visitsOf(choice: SelfPlayMove, action: Int): Int =
-    choice.visits.find(_.action == action).fold(0)(_.visits)
-
-  private def mostVisits(choice: SelfPlayMove): Int = choice.visits.map(_.visits).max
-
   @Test def testSelfPlayVisitsAreTheRootVisitsOfLegalActionsByAscendingAction(): Unit =
     val game = played(3, 0.5, Move(1, 1, 1, Black), Move(2, 2, 2, White))
-    val choice =
-      Search(uniform, 30).selfPlayMove(game, Random(1), sample = true, noise = true).success.value
+    val simulations = 30
+    val choice = Search(uniform, simulations)
+      .selfPlayMove(game, Random(1), sample = true, noise = true).success.value
     // every simulation follows one edge of the root
-    Assertions.assertEquals(30, choice.visits.map(_.visits).sum)
+    Assertions.assertEquals(simulations, choice.visits.map(_.visits).sum)
     Assertions.assertTrue(choice.visits.forall(_.visits > 0), choice.visits.toString)
     val actions = choice.visits.map(_.action)
     Assertions.assertEquals(actions.sorted.distinct, actions)
     Assertions.assertTrue(actions.forall(legalActions(game)), actions.toString)
-    Assertions.assertTrue(visitsOf(choice, Encoding.action(choice.move, 3)) > 0)
+    Assertions.assertTrue(visitsOf(choice.visits, Encoding.action(choice.move, 3)) > 0)
 
   @Test def testSelfPlayMoveWithoutSamplingIsTheMostVisited(): Unit =
     val start = Game.start(5).success.value
@@ -130,7 +125,8 @@ class TestSearch:
       val choice =
         Search(uniform, 40).selfPlayMove(start, Random(seed), sample = false, noise = true)
           .success.value
-      Assertions.assertEquals(mostVisits(choice), visitsOf(choice, Encoding.action(choice.move, 5)))
+      val chosen = visitsOf(choice.visits, Encoding.action(choice.move, 5))
+      Assertions.assertEquals(mostVisits(choice.visits), chosen)
     }
 
   @Test def testSelfPlayMoveIsReproducible(): Unit =
@@ -194,10 +190,10 @@ class TestSearch:
         10
       ).selfPlayMove(start, Random(seed), sample = true, noise = true).success.value
     }
-    val visits = choices.map(choice => visitsOf(choice, Encoding.action(choice.move, 5)))
+    val visits = choices.map(choice => visitsOf(choice.visits, Encoding.action(choice.move, 5)))
     Assertions.assertTrue(choices.map(_.move).distinct.length > 1)
     Assertions.assertTrue(visits.forall(_ > 0), visits.toString)
     Assertions.assertTrue(
-      choices.zip(visits).exists((choice, played) => played < mostVisits(choice)),
+      choices.zip(visits).exists((choice, played) => played < mostVisits(choice.visits)),
       "every sampled move was the most visited one"
     )

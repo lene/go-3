@@ -98,11 +98,12 @@ class TestSelfPlay:
       val game = recordedGame(record)
       Assertions.assertFalse(record.hcursor.downField("policies").succeeded)
       val visits = record.hcursor.downField("visits").as[Vector[Vector[(Int, Int)]]].value
+      val simulations = record.hcursor.downField("simulations").as[Int].value
       Assertions.assertEquals(game.moves.length, visits.length)
       visits.zipWithIndex.foreach { (pairs, index) =>
         val at = s"move $index: $pairs"
         val actions = pairs.map(_._1)
-        Assertions.assertEquals(6, pairs.map(_._2).sum, at)
+        Assertions.assertEquals(simulations, pairs.map(_._2).sum, at)
         Assertions.assertTrue(pairs.forall(_._2 > 0), at)
         Assertions.assertEquals(actions.sorted.distinct, actions, at)
         Assertions.assertTrue(actions.forall(legalActions(game.atMove(index).success.value)), at)
@@ -282,8 +283,7 @@ class TestSelfPlay:
     val start = Game.start(5, komi).success.value
     val game = SelfPlayGame.play(uniform, start, 10, 1).success.value
     val counts = game.game.moves.toVector.zip(game.visits).map { (move, visits) =>
-      val action = Encoding.action(move, 5)
-      (visits.find(_.action == action).fold(0)(_.visits), visits.map(_.visits).max)
+      (visitsOf(visits, Encoding.action(move, 5)), mostVisits(visits))
     }
     val (opening, rest) = counts.splitAt(SelfPlayGame.openingMoves(5))
     Assertions.assertTrue(rest.nonEmpty)

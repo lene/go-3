@@ -209,6 +209,11 @@ def _unsorted_actions(record):
     pairs[0], pairs[1] = pairs[1], pairs[0]
 
 
+def _fractional_action(record):
+    _spread_visits(record)
+    record["visits"][0][1][0] = 1.0
+
+
 def _no_visits(record):
     _spread_visits(record)
     record["visits"][0].append([SIZE**3, 0])
@@ -245,6 +250,8 @@ def _policies_instead_of_visits(record):
     [
         lambda r: r.update(contract_version=3),
         lambda r: r.update(contract_version=0),
+        lambda r: r.update(contract_version=True),
+        lambda r: r.update(contract_version=2.0),
         lambda r: r.update(size=7),
         lambda r: r.update(generation=1),
         lambda r: r.update(scoring_rule="territory"),
@@ -259,6 +266,7 @@ def _policies_instead_of_visits(record):
         _negative_action,
         _duplicate_action,
         _unsorted_actions,
+        _fractional_action,
         _no_visits,
         _negative_visits,
         _fractional_visits,
