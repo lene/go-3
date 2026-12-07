@@ -10,6 +10,7 @@ from enum import Enum, auto
 
 import numpy as np
 
+# The model contract's version, in the ONNX metadata; self-play records have their own (records.py).
 CONTRACT_VERSION = 1
 SCORING_RULE = "area"
 INPUT_PLANES = 5

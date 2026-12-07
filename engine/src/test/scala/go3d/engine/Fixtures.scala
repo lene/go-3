@@ -25,7 +25,9 @@ val fixtureRecordSeed: Long = 1L
   */
 val fixtureRecordEvaluator: Evaluator = FakeEvaluator(Map(Encoding.passAction(5) -> 10f), 0.0)
 
-/** The records of the committed fixture: `<size>/<generation>/<game id>.json`. */
+/** The records of the committed fixture: `<size>/<generation>/<game id>.json`. The same game as
+  * a version-1 record, which the writer no longer writes, is in `selfplay-v1` for training's tests.
+  */
 def fixtureRecords: Path = Paths.get(classOf[TestOnnxModel].getResource("/selfplay").toURI)
 
 /** The worked example of `docs/model-contract.md`: size 5, Black at (1,1,1), White at (3,3,3). */
@@ -38,6 +40,13 @@ def workedExample: Game =
 def played(size: Int, komi: Double, moves: (Move | Pass)*): Game =
   moves.foldLeft(Game.start(size, komi))((game, move) => game.flatMap(_.makeMove(move)))
     .success.value
+
+/** The visits of `action` among the root visits `visits`, 0 if it has none. */
+def visitsOf(visits: Seq[ActionVisits], action: Int): Int =
+  visits.find(_.action == action).fold(0)(_.visits)
+
+/** The visits of the most visited action among the root visits `visits`. */
+def mostVisits(visits: Seq[ActionVisits]): Int = visits.map(_.visits).max
 
 /** The actions of the moves that the player to move in `game` may make, the pass included. */
 def legalActions(game: Game): Set[Int] =

@@ -59,13 +59,13 @@ class TestSearch:
 
   @Test def testEarlySelfPlayGivesThePassNoShare(): Unit =
     val start = Game.start(5).success.value
+    val simulations = 30
     (1 to 5).foreach { seed =>
-      val choice =
-        Search(passing(5), 30).selfPlayMove(start, Random(seed), sample = true, noise = true)
-          .success.value
+      val choice = Search(passing(5), simulations)
+        .selfPlayMove(start, Random(seed), sample = true, noise = true).success.value
       Assertions.assertNotEquals(Pass(Black), choice.move)
-      Assertions.assertEquals(0.0, choice.policy(Encoding.passAction(5)))
-      Assertions.assertEquals(1.0, choice.policy.sum, tolerance)
+      Assertions.assertFalse(choice.visits.exists(_.action == Encoding.passAction(5)))
+      Assertions.assertEquals(simulations, choice.visits.map(_.visits).sum)
     }
 
   @Test def testOffersThePassWhenEveryStoneMoveFillsAnOwnEye(): Unit =
@@ -106,21 +106,18 @@ class TestSearch:
     val error = Search(uniform, 10).move(over).failure.exception
     Assertions.assertInstanceOf(classOf[MoveEngineError], error)
 
-  private val tolerance = 1e-9
-
-  @Test def testSelfPlayPolicyIsTheRootVisitShareOfEveryAction(): Unit =
+  @Test def testSelfPlayVisitsAreTheRootVisitsOfLegalActionsByAscendingAction(): Unit =
     val game = played(3, 0.5, Move(1, 1, 1, Black), Move(2, 2, 2, White))
-    val choice =
-      Search(uniform, 30).selfPlayMove(game, Random(1), sample = true, noise = true).success.value
-    Assertions.assertEquals(28, choice.policy.length)
-    Assertions.assertEquals(1.0, choice.policy.sum, tolerance)
-    // 30 simulations: every share is a whole number of visits
-    choice.policy.foreach(share => Assertions.assertEquals(math.rint(share * 30), share * 30, 1e-6))
-    val legal = legalActions(game)
-    choice.policy.indices.filterNot(legal).foreach(action =>
-      Assertions.assertEquals(0.0, choice.policy(action), action.toString)
-    )
-    Assertions.assertTrue(legal.contains(Encoding.action(choice.move, 3)))
+    val simulations = 30
+    val choice = Search(uniform, simulations)
+      .selfPlayMove(game, Random(1), sample = true, noise = true).success.value
+    // every simulation follows one edge of the root
+    Assertions.assertEquals(simulations, choice.visits.map(_.visits).sum)
+    Assertions.assertTrue(choice.visits.forall(_.visits > 0), choice.visits.toString)
+    val actions = choice.visits.map(_.action)
+    Assertions.assertEquals(actions.sorted.distinct, actions)
+    Assertions.assertTrue(actions.forall(legalActions(game)), actions.toString)
+    Assertions.assertTrue(visitsOf(choice.visits, Encoding.action(choice.move, 3)) > 0)
 
   @Test def testSelfPlayMoveWithoutSamplingIsTheMostVisited(): Unit =
     val start = Game.start(5).success.value
@@ -128,8 +125,8 @@ class TestSearch:
       val choice =
         Search(uniform, 40).selfPlayMove(start, Random(seed), sample = false, noise = true)
           .success.value
-      val visits = choice.policy(Encoding.action(choice.move, 5))
-      Assertions.assertEquals(choice.policy.max, visits, tolerance)
+      val chosen = visitsOf(choice.visits, Encoding.action(choice.move, 5))
+      Assertions.assertEquals(mostVisits(choice.visits), chosen)
     }
 
   @Test def testSelfPlayMoveIsReproducible(): Unit =
@@ -193,10 +190,10 @@ class TestSearch:
         10
       ).selfPlayMove(start, Random(seed), sample = true, noise = true).success.value
     }
-    val shares = choices.map(choice => choice.policy(Encoding.action(choice.move, 5)))
+    val visits = choices.map(choice => visitsOf(choice.visits, Encoding.action(choice.move, 5)))
     Assertions.assertTrue(choices.map(_.move).distinct.length > 1)
-    Assertions.assertTrue(shares.forall(_ > 0), shares.toString)
+    Assertions.assertTrue(visits.forall(_ > 0), visits.toString)
     Assertions.assertTrue(
-      choices.zip(shares).exists((choice, share) => share < choice.policy.max),
+      choices.zip(visits).exists((choice, played) => played < mostVisits(choice.visits)),
       "every sampled move was the most visited one"
     )

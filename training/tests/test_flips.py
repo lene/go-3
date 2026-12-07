@@ -123,6 +123,17 @@ def test_flips_are_pooled_over_the_directories(fixture_record_path, tmp_path):
     )
 
 
+def test_records_of_both_versions_are_counted(
+    fixture_record_path, fixture_v1_record_path, tmp_path
+):
+    write_changed(fixture_record_path, tmp_path / "2", _won_by_the_captures)
+    write_changed(fixture_v1_record_path, tmp_path / "1", _won_by_the_captures)
+    directories = [tmp_path / "1", tmp_path / "2"]
+    assert flip_rate(directory_records(directories, SIZE)) == FlipRates(
+        at_probe_komi=FlipRate(games=2, flips=0), at_game_komi=FlipRate(games=2, flips=2)
+    )
+
+
 def test_records_of_any_generation_are_counted(fixture_record_path, tmp_path):
     write_changed(fixture_record_path, tmp_path, lambda record: record.update(generation=4))
     assert [record.generation for record in directory_records([tmp_path], SIZE)] == [4]
@@ -163,7 +174,7 @@ def test_main_reads_size_9_records(tmp_path, capsys, short_record):
     "args, change",
     [
         (["--size", "9"], lambda record: None),
-        (["--size", str(SIZE)], lambda record: record.update(contract_version=2)),
+        (["--size", str(SIZE)], lambda record: record.update(contract_version=3)),
     ],
 )
 def test_record_of_another_size_or_version_is_refused_by_name(

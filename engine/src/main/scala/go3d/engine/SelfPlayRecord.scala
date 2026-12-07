@@ -11,22 +11,31 @@ import scala.util.Try
 import scala.util.hashing.MurmurHash3
 
 /** The record of a self-play game for training (`docs/self-play-records.md`): the game of
-  * generation `generation` with `simulations` per move from the game seed `seed`, and the policy
-  * to learn at each of its moves. Komi, winner and score are those of `game`.
+  * generation `generation` with `simulations` per move from the game seed `seed`, and the root
+  * visits of the search at each of its moves, of which training makes the policy to learn. Komi,
+  * winner and score are those of `game`.
   */
 final case class SelfPlayRecord(
     generation: Int,
     simulations: Int,
     seed: Long,
     game: Game,
-    policies: Vector[IndexedSeq[Double]]
+    visits: Vector[Vector[ActionVisits]]
 )
 
 object SelfPlayRecord:
+  /** The version of the record format, its `contract_version`. It is not the model's
+    * [[ModelContract.Version]]: version 1 stored each move's policy, version 2 its root visits.
+    */
+  val Version: Int = 2
+
+  private given Encoder[ActionVisits] = pair =>
+    Json.arr(Json.fromInt(pair.action), Json.fromInt(pair.visits))
+
   given Encoder[SelfPlayRecord] = record =>
     val game = record.game
     Json.obj(
-      "contract_version" -> Json.fromInt(ModelContract.Version),
+      "contract_version" -> Json.fromInt(Version),
       "size" -> Json.fromInt(game.size),
       "generation" -> Json.fromInt(record.generation),
       "komi" -> Json.fromDoubleOrNull(game.komi),
@@ -34,7 +43,7 @@ object SelfPlayRecord:
       "simulations" -> Json.fromInt(record.simulations),
       "seed" -> Json.fromLong(record.seed),
       "game" -> game.asJson,
-      "policies" -> record.policies.map(_.map(Json.fromDoubleOrNull)).asJson,
+      "visits" -> record.visits.asJson,
       "winner" -> game.winner.fold(Json.Null)(winner => Json.fromString(colorName(winner))),
       "score" -> scoreJson(game.score)
     )

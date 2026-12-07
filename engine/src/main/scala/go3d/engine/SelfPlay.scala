@@ -104,7 +104,7 @@ object SelfPlay:
         options.simulations,
         seed,
         played.game,
-        played.policies
+        played.visits
       )
       _ <- SelfPlayRecord.write(dir, id, record)
     yield GameSummary(
