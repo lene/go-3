@@ -121,10 +121,11 @@ object Games:
   def expireStaleGames(inactiveMs: Long, shortInactiveMs: Long = -1): Unit =
     val zeroMoveMs = if shortInactiveMs >= 0 then shortInactiveMs else inactiveMs / 12
     val now = System.currentTimeMillis()
-    activeGames.keys.foreach { gameId =>
+    // a snapshot of the entries: a game deleted meanwhile is checked with its last state
+    activeGames.foreach { (gameId, state) =>
       val activity = lastActivity.getOrElse(gameId, now)
       val elapsed = now - activity
-      val game = activeGames(gameId).get()
+      val game = state.get()
       if game.moves.isEmpty && elapsed >= zeroMoveMs then
         Logger(Games.getClass).info(s"Expiring zero-move game $gameId after ${elapsed}ms")
         deleteGame(gameId)
