@@ -84,7 +84,7 @@ jobs:
         image: amazon/dynamodb-local:3.3.1@sha256:ff89bd48ff32cd8d9be5fee8873b65b8854dc408f1afe881be6eb00247bc0dab
         ports:
           - 8000:8000
-      # S3GameArchive tests (TestS3GameArchive) run against S3Mock
+      # S3 tests (TestS3GameArchive, TestModelBucket) run against S3Mock
       s3:
         image: adobe/s3mock:5.2.3@sha256:ab01a6946750f451ca215a47e91030695b260e4003b8a5a6201d25029b8fca92
         ports:
@@ -113,7 +113,7 @@ jobs:
         image: amazon/dynamodb-local:3.3.1@sha256:ff89bd48ff32cd8d9be5fee8873b65b8854dc408f1afe881be6eb00247bc0dab
         ports:
           - 8000:8000
-      # S3GameArchive tests (TestS3GameArchive) run against S3Mock
+      # S3 tests (TestS3GameArchive, TestModelBucket) run against S3Mock
       s3:
         image: adobe/s3mock:5.2.3@sha256:ab01a6946750f451ca215a47e91030695b260e4003b8a5a6201d25029b8fca92
         ports:

@@ -40,7 +40,7 @@ variable "archive_bucket_name" {
 }
 
 variable "archive_force_destroy" {
-  description = "Delete the archive bucket with all its objects on destroy. Only for disposable stacks."
+  description = "Delete the archive and model buckets with all their objects on destroy. Only for disposable stacks."
   type        = bool
   default     = false
 }

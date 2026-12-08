@@ -163,6 +163,13 @@ s3://go3d-game-archives/
   └── .metadata/ (optional, for analytics)
 ```
 
+The AlphaZero engine's promoted model generations live in a bucket of their own,
+`go3d-models-<account>-<region>` (Terraform output `model_bucket_name`): `<size>/<g>/model.onnx`,
+`model.pt` and `training.json`, and the match log `<size>/matches.jsonl`, uploaded by
+`go3d.engine.PublishModels`. It is private, versioned and AES256-encrypted like the archive; old
+versions expire after 30 days. [docs/model-contract.md](docs/model-contract.md) (The model
+bucket) describes it.
+
 ### S3 Lifecycle Policy
 
 ```json

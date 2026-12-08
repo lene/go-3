@@ -61,8 +61,11 @@ and the match log) and of the records. `checkpoint.py` saves and loads `model.pt
 config and its weights. `Match` (with `MatchGame`, one search per colour) plays a candidate
 against the generation before it and promotes it or sets it aside; `promotion-loop`
 (`training/go3d_training/loop.py`) chains self-play, training and the match, each a process of
-its own, and works out its next step from the store. `Cli` and `Parallel` hold what `SelfPlay`
-and `Match` share: the command-line handling, and the games played at the same time. Those games
+its own, and works out its next step from the store. `ModelBucket` holds the S3 side of the
+store: `PublishModels` (run by `promotion-loop --bucket` after a promotion) mirrors the promoted
+generations and the match log to the model bucket, and `ModelEngineProvider` downloads a model
+from it for a `--model-store s3://<bucket>`; the SDK comes from root, which already has it for the
+Lambda. `Cli` and `Parallel` hold what `SelfPlay`, `Match` and `PublishModels` share: the command-line handling, and the games played at the same time. Those games
 share a `BatchingEvaluator` per model, which sends the leaves their searches wait for to the
 network in one call (`Evaluator.evaluateAll`); `Search` itself evaluates one leaf at a time.
 
