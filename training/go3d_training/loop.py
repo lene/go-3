@@ -13,12 +13,15 @@ and `attempt` one more than the highest attempt of `g` that a match rejected (1 
 
 The JVM steps run as `sbt "engine/runMain ..."` in the repository root, one JVM per step, since
 ONNX Runtime loads the CUDA provider once per JVM; training runs in a Python process of its own.
+With `--bucket`, each promotion is followed by `go3d.engine.PublishModels`, which publishes the
+promoted generations and the match log to that S3 bucket; without it, nothing leaves the store.
 The loop stops after `--promotions` promotions, and exits with an error after
 `--max-rejections` rejections in a row in this run, or at the first step that fails.
 """
 
 import argparse
 import json
+import re
 import shlex
 import subprocess
 import sys
@@ -51,6 +54,8 @@ DEFAULT_SIMULATIONS = 200
 # (SelfPlayOptions.DefaultParallel), the most games per hour measured within ten cores
 DEFAULT_PARALLEL = 32
 ENGINE_MAIN = "engine/runMain go3d.engine"
+# the name of an S3 bucket without the s3://, as PublishOptions in the JVM checks it
+BUCKET_NAME = re.compile("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 TRAINING_MODULE = "go3d_training.train"
 
 
@@ -73,6 +78,7 @@ class LoopOptions:
     parallel: int = DEFAULT_PARALLEL
     device: str = CUDA
     sbt: str = DEFAULT_SBT
+    bucket: str | None = None
 
 
 @dataclass(frozen=True)
@@ -107,7 +113,18 @@ class MatchStep:
         return f"match of candidate {self.generation}, attempt {self.attempt}"
 
 
-Step = SelfPlayStep | TrainStep | MatchStep
+@dataclass(frozen=True)
+class PublishStep:
+    """Publishing the store, after the promotion of `generation`, to the model bucket `bucket`."""
+
+    generation: int
+    bucket: str
+
+    def describe(self) -> str:
+        return f"publish of generation {self.generation} to s3://{self.bucket}"
+
+
+Step = SelfPlayStep | TrainStep | MatchStep | PublishStep
 
 
 @dataclass(frozen=True)
@@ -168,6 +185,9 @@ def command(step: Step, options: LoopOptions) -> Command:
             games = ["--games", str(options.match_games), "--threshold", str(options.threshold)]
             match_seed = ["--seed", str(attempt)]
             return _engine(step, options, "Match", [*common, *games, *match_seed, *engine])
+        case PublishStep(bucket=bucket):
+            publish = ["--model-store", models, "--bucket", bucket, "--size", str(options.size)]
+            return _engine(step, options, "PublishModels", publish)
 
 
 def _absolute(path: Path) -> str:
@@ -206,6 +226,9 @@ def run_loop(options: LoopOptions, runner: Runner = run_command) -> int:
             match = last_match(options, step)
             if generation_dir(options.models, options.size, step.generation).is_dir():
                 promotions, rejections = promotions + 1, 0
+                if options.bucket is not None:
+                    publish = PublishStep(step.generation, options.bucket)
+                    _run(command(publish, options), runner)
             else:
                 rejections += 1
                 if rejections >= options.max_rejections:
@@ -233,6 +256,12 @@ def _positive_int(text: str) -> int:
     if value < 1:
         raise argparse.ArgumentTypeError(f"{value} is not 1 or more")
     return value
+
+
+def _bucket(text: str) -> str:
+    if not BUCKET_NAME.fullmatch(text):
+        raise argparse.ArgumentTypeError(f"{text} is not the name of an S3 bucket, without s3://")
+    return text
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -281,6 +310,11 @@ def _parser() -> argparse.ArgumentParser:
         "--device", choices=(CUDA, CPU), default=CUDA, help="cuda falls back to the CPU"
     )
     parser.add_argument("--sbt", default=DEFAULT_SBT, help="the sbt command, e.g. 'sbt --client'")
+    parser.add_argument(
+        "--bucket",
+        type=_bucket,
+        help="the S3 model bucket that each promotion is published to (default: none)",
+    )
     return parser
 
 

@@ -4,8 +4,8 @@ import org.rogach.scallop.{ScallopConf, exceptions}
 
 import scala.util.{Failure, Success, Try}
 
-/** What the engine's commands ([[SelfPlay]], [[Match]]) share: the exit codes, `--help`, the
-  * option checks and the report or error of a run.
+/** What the engine's commands ([[SelfPlay]], [[Match]], [[PublishModels]]) share: the exit
+  * codes, `--help`, the option checks and the report or error of a run.
   */
 object Cli:
   val FailureExitCode: Int = 1

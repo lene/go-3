@@ -79,8 +79,8 @@ object BotClient extends Client with LazyLogging:
   ///   closestToCenter|closestToStarPoints|maximizeOwnLiberties|minimizeOpponentLiberties
   /// or a move engine on its own, e.g. model:3 for generation 3 of the AlphaZero engine, which
   /// needs the engine on the classpath: sbt "engine/runMain go3d.client.BotClient ..."
-  /// --model-store is the directory of the model generations (default models), --simulations
-  /// the search simulations per move (default 800)
+  /// --model-store is the directory of the model generations (default models) or s3://<bucket>,
+  /// --simulations the search simulations per move (default 800)
 
   /// A game that ends without an error exits with code 0, as one that ends on a move does.
   override def main(args: Array[String]): Unit =

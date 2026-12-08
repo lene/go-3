@@ -77,8 +77,9 @@ server game defaults to 0.5) or another scoring rule gets a biased value; whethe
 
 ## Storage
 
-Generation `g` of size `s` is `<store>/<s>/<g>/model.onnx`: a local directory for the proof of
-concept (`models/`, git-ignored), an S3 bucket with the same keys later. Generation 0 is written
+Generation `g` of size `s` is `<store>/<s>/<g>/model.onnx`: a local directory (`models/`,
+git-ignored), whose promoted part is mirrored to an S3 bucket with the same keys (see The model
+bucket below). Generation 0 is written
 by `uv run export-generation --size 5 --generation 0 --out ../models` in `training/`
 (`docs/development.md`), which does not overwrite an existing generation; `--seed` (default 0)
 makes it reproducible.
@@ -121,6 +122,24 @@ JSON object; lines are never rewritten:
 | `promoted` | `true` if the candidate was promoted |
 | `moved_to` | the candidate's new directory in the store, e.g. `5/1` or `5/rejected/1-2` |
 | `duration_seconds`, `finished` | the match's wall-clock time, and its end (ISO 8601, UTC) |
+
+### The model bucket
+
+The S3 bucket `go3d-models-<account>-<region>` (`-staging` appended on the staging stack;
+Terraform output `model_bucket_name`) holds the promoted part of the store under the keys of the
+local one: `<s>/<g>/model.onnx`, `model.pt` and `training.json` (when there is one; generation 0
+has none), and `<s>/matches.jsonl`. Nothing under `candidates/` or `rejected/` is uploaded, and
+no self-play record. `go3d.engine.PublishModels` uploads a local store to it
+(`docs/development.md`). A generation is immutable there too: a key the bucket has with the
+content of the local file (its MD5 against the object's ETag) is skipped, and if any key of a
+generation has another content the publish uploads nothing and fails, naming the key. The match
+log is replaced by the local one each time; the bucket is versioned, and the replaced versions
+expire after 30 days. Nothing is ever deleted from the bucket by the engine.
+
+`BotClient` plays a generation from the bucket with `--model-store s3://<bucket>`: it downloads
+`<s>/<g>/model.onnx` to a temporary file, loads it and deletes the file. Self-play, training and
+the match read only the local store. Credentials and region come from the AWS SDK's default
+chain (environment, profile, or the role of the host).
 
 ## Worked example
 

@@ -12,6 +12,7 @@ from go3d_training.loop import (
     LoopError,
     LoopOptions,
     MatchStep,
+    PublishStep,
     SelfPlayStep,
     Step,
     TrainStep,
@@ -211,6 +212,16 @@ def test_match_command_has_the_attempt_as_seed(options):
     assert run.args == ["sbt", expected]
 
 
+def test_publish_command_runs_publish_models_on_the_store(options):
+    run = command(PublishStep(1, "go3d-models"), options)
+    assert run.cwd == options.repository
+    expected = (
+        f"engine/runMain go3d.engine.PublishModels --model-store {options.models.resolve()} "
+        "--bucket go3d-models --size 5"
+    )
+    assert run.args == ["sbt", expected]
+
+
 def test_training_command_runs_train_generation(options):
     run = command(TrainStep(1), options)
     assert run.cwd is None
@@ -261,6 +272,68 @@ def test_loop_goes_on_to_the_next_generation(options):
         TrainStep(2),
         MatchStep(2, 1),
     ]
+
+
+def with_bucket(options: LoopOptions, **changes) -> LoopOptions:
+    return LoopOptions(**{**vars(options), "bucket": "go3d-models", **changes})
+
+
+def test_without_a_bucket_nothing_is_published(options):
+    assert options.bucket is None
+    assert _parser().parse_args(["--size", "5", "--promotions", "1"]).bucket is None
+
+
+@pytest.mark.parametrize("bucket", ["s3://go3d-models", "Models", ""])
+def test_bucket_that_is_not_a_bucket_name_is_refused_at_the_start(bucket, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        _parser().parse_args(["--size", "5", "--promotions", "1", "--bucket", bucket])
+    assert exit_info.value.code == 2
+    assert "not the name of an S3 bucket" in capsys.readouterr().err
+
+
+def test_promotion_with_a_bucket_publishes_the_store(options):
+    add_records(options, 0, GAMES)
+    steps = FakeSteps(options, [True, True])
+    assert run_loop(with_bucket(options, promotions=2), steps) == 2
+    assert steps.steps == [
+        TrainStep(1),
+        MatchStep(1, 1),
+        PublishStep(1, "go3d-models"),
+        SelfPlayStep(1, 1),
+        TrainStep(2),
+        MatchStep(2, 1),
+        PublishStep(2, "go3d-models"),
+    ]
+
+
+def test_rejection_with_a_bucket_publishes_only_after_the_promotion(options):
+    add_records(options, 0, GAMES)
+    steps = FakeSteps(options, [False, True])
+    run_loop(with_bucket(options), steps)
+    assert [step for step in steps.steps if isinstance(step, PublishStep)] == [
+        PublishStep(1, "go3d-models")
+    ]
+    assert steps.steps[-2:] == [MatchStep(1, 2), PublishStep(1, "go3d-models")]
+
+
+def test_failing_publish_stops_the_loop(options):
+    add_records(options, 0, GAMES)
+    steps = FakeSteps(options, [True])
+
+    def failing_publish(command: Command) -> int:
+        return 1 if isinstance(command.step, PublishStep) else steps(command)
+
+    with pytest.raises(LoopError, match="publish of generation 1 to s3://go3d-models failed"):
+        run_loop(with_bucket(options), failing_publish)
+
+
+def test_main_passes_the_bucket_to_the_loop(options, capsys):
+    add_records(options, 0, GAMES)
+    steps = FakeSteps(options, [True])
+    extra = ["--match-games", "4", "--threshold", "2", "--bucket", "go3d-models"]
+    main(args(options, *extra), steps)
+    assert steps.steps[-1] == PublishStep(1, "go3d-models")
+    assert "publish of generation 1 to s3://go3d-models took " in capsys.readouterr().out
 
 
 def test_rejections_in_a_row_stop_the_loop_with_the_last_match(options):

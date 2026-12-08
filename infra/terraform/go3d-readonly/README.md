@@ -6,6 +6,12 @@ Managed resources:
 
 - DynamoDB tables `go3d-active-games` and `go3d-players`
 - S3 archive bucket `go3d-game-archives-<account_id>-eu-central-1`
+- S3 model bucket `go3d-models-<account_id>-eu-central-1` (output `model_bucket_name`): the
+  promoted generations and match logs of the AlphaZero engine, which
+  `go3d.engine.PublishModels` uploads (`docs/model-contract.md`, The model bucket). Private
+  like the archive (public access blocked, `BucketOwnerEnforced`, TLS only, SSE AES256),
+  versioned, and earlier versions of a replaced object expire after 30 days. Nothing in IAM
+  grants access to it: the publish uses the operator's credentials (a local admin profile)
 - IAM role `go3d-lambda-readonly-role`
 - Lambda function `go3d-read`
 - HTTP API routes `GET /health`, `GET /status/{gameId}`, `GET /status/{gameId}/{moveCount}`,
@@ -170,11 +176,12 @@ Run the `Terraform destroy` workflow (`.github/workflows/terraform-destroy.yml`)
 would be deleted; the destroy job then waits for approval in that GitHub environment and applies
 exactly the plan you reviewed. Nothing is deleted before that approval.
 
-- Staging sets `archive_force_destroy = true`, so its bucket goes with its test archives.
+- Staging sets `archive_force_destroy = true`, so its archive and model buckets go with their
+  test objects.
   Terraform destroys with the values stored in state, so apply a change to
   `archive_force_destroy` (run the Terraform workflow) before you destroy.
-- Production does not: if its archive bucket still holds game archives, the destroy stops at the
-  bucket and the archives stay. Export them first and empty the bucket yourself if you really
+- Production does not: if its archive bucket still holds game archives, or its model bucket
+  model generations, the destroy stops at that bucket and the objects stay. Export them first and empty the bucket yourself if you really
   want it gone.
 - The bootstrap stack (state bucket, OIDC provider, plan and apply roles) is not part of this
   and stays until you remove it by hand; its state bucket has `prevent_destroy`.

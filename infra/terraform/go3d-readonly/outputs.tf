@@ -33,6 +33,11 @@ output "archive_bucket_name" {
   value       = aws_s3_bucket.archive.bucket
 }
 
+output "model_bucket_name" {
+  description = "S3 bucket of the promoted model generations and match logs."
+  value       = aws_s3_bucket.models.bucket
+}
+
 output "lambda_log_group_name" {
   description = "CloudWatch log group for the read-only Lambda function."
   value       = aws_cloudwatch_log_group.lambda.name

@@ -259,12 +259,12 @@ sbt "engine/runMain go3d.client.BotClient --server localhost --port 6030 --size 
 sbt "runMain go3d.client.BotClient --server localhost --port 6030 --game-id XXXXX --color w --strategy closestToCenter"
 ```
 
-Options: `--model-store DIR` (default `models`, relative to the directory sbt runs in) and
-`--simulations N` (default 800 per move; a size-5 game then takes several minutes, 100 is
+Options: `--model-store DIR` (default `models`, relative to the directory sbt runs in; or
+`s3://<bucket>` for the model bucket, see Publishing below) and `--simulations N` (default 800 per move; a size-5 game then takes several minutes, 100 is
 enough to check that a model plays). `--max-thinking-time-ms` and `--parallel` apply to the
 heuristics only and are ignored for `model:`. A missing model, a model for another size or
 another contract, and a strategy that combines `model:` with heuristics play nothing and exit
-with code 1. The engine tests use a fake evaluator for the search and a small committed
+with code 1; a generation missing from the bucket names its key, e.g. `s3://<bucket>/5/7/model.onnx`. The engine tests use a fake evaluator for the search and a small committed
 fixture, `engine/src/test/resources/models/5/0/model.onnx` (`export-generation --size 5
 --generation 0 --blocks 1 --channels 4`); `TestOnnxModel` pins its outputs as computed in
 Python.
@@ -387,8 +387,9 @@ are counted by it), `--match-games N` (default 100), `--threshold N` (default 55
 `--simulations N` (default 200, for self-play and the match), `--parallel N` (games at the same
 time in the JVM, default 32; 1 to reproduce a run on the CPU), `--device cuda|cpu` (default
 cuda), `--models DIR` (default `../models`), `--records DIR` (default `../selfplay`),
-`--repository DIR` (where sbt runs, default `..`) and `--sbt CMD` (default `sbt`). The paths are
-passed to sbt as absolute paths and may not contain spaces.
+`--repository DIR` (where sbt runs, default `..`), `--sbt CMD` (default `sbt`) and `--bucket B`
+(publish to the model bucket `B` after each promotion, see Publishing; default none). The paths
+are passed to sbt as absolute paths and may not contain spaces.
 
 One iteration on sizes 7 and 9, measured with 0.7.65 on the RTX A1000, cores 0–9, 200
 simulations and `--parallel 32` (`BotClient`: 800 simulations on the CPU, per model move). Every
@@ -417,6 +418,33 @@ A directory without records, or a record that is not valid (another size, or a r
 other than 1 or 2, among them), counts nothing and exits with code 2, naming it. Whether a fired
 rule leads to the rules lab is the user's decision. On the 200 size-9 games of generation 0 the
 rate is 4.0% at komi 0.5 (8 flips), below the stop rule.
+
+#### Publishing
+
+`PublishModels` publishes the promoted generations of one size and its match log from a local
+store to the model bucket ([model-contract.md](model-contract.md), The model bucket), whose name
+is the Terraform output `model_bucket_name` (`infra/terraform/go3d-readonly`):
+
+```bash
+sbt "engine/runMain go3d.engine.PublishModels --size 5 --bucket go3d-models-<account>-eu-central-1"
+sbt "engine/runMain go3d.client.BotClient --server localhost --port 6030 --size 5 --color b --strategy model:1 --model-store s3://go3d-models-<account>-eu-central-1"
+```
+
+Options: `--model-store DIR` (default `models`). It prints a line per key, uploaded or skipped
+because the bucket has it with the same content already, so a second run uploads no generation
+file and only replaces `matches.jsonl`. A generation key whose content in the bucket differs
+from the local file uploads nothing and exits with code 1, naming the key; options that are not
+valid exit with code 2. Credentials and region come from the AWS SDK's default chain: locally an
+admin profile (`AWS_PROFILE`, `AWS_REGION=eu-central-1`), on a cloud host its role, which needs
+`s3:ListBucket` besides `s3:GetObject` and `s3:PutObject`: without it S3 answers the check of a
+key that is not there yet with 403 instead of 404, and the publish fails. Candidates,
+rejected candidates and self-play records stay local, and nothing reads models from the bucket
+but `BotClient`.
+
+`promotion-loop --bucket <bucket>` runs `PublishModels` for its size after each promotion, as a
+step of its own (`publish of generation g to s3://<bucket>`); a failed publish stops the loop
+like any other step, with the promotion kept, and `PublishModels` by hand then catches up.
+Without `--bucket` the loop publishes nothing.
 
 ### Docker
 ```bash
