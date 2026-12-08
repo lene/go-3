@@ -444,11 +444,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # hseeberger/scala-sbt (Debian bullseye, no longer installable) was replaced by Java 25
+        # the oldest supported JRE, the Lambda runtime (25) and the Docker runtime image (27)
         image:
           - eclipse-temurin:17-jre
           - eclipse-temurin:21-jre
           - eclipse-temurin:25-jre
+          - eclipse-temurin:27-jre
     env:
       INSTALL_DIR: ./go-3d-${{ needs.version.outputs.version }}
     steps:
