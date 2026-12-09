@@ -10,8 +10,26 @@ Managed resources:
   promoted generations and match logs of the AlphaZero engine, which
   `go3d.engine.PublishModels` uploads (`docs/model-contract.md`, The model bucket). Private
   like the archive (public access blocked, `BucketOwnerEnforced`, TLS only, SSE AES256),
-  versioned, and earlier versions of a replaced object expire after 30 days. Nothing in IAM
-  grants access to it: the publish uses the operator's credentials (a local admin profile)
+  versioned, and earlier versions of a replaced object expire after 30 days. A local publish
+  uses the operator's credentials (a local admin profile), a cloud training host its role
+- Cloud GPU training (`training.tf`, `cloud-run` in `docs/development.md`):
+  - the IAM role and instance profile `go3d-training` of the training hosts (output
+    `training_instance_profile_name`): `s3:ListBucket` and `s3:GetObject` on the model bucket,
+    `s3:PutObject` only on `5/*`, `7/*`, `9/*` and `training/logs/*` (not on cloud-run's
+    ledger `training/ledger/*`), and `AmazonSSMManagedInstanceCore` for Session Manager;
+  - the role `go3d-training-terminate` (output `training_terminate_role_arn`), which the
+    one-time EventBridge Scheduler schedule of each host assumes to terminate it 10 minutes
+    after its deadline: `ec2:TerminateInstances` only on instances with the tag
+    `go3d-training-run`;
+  - the cost limits `training_run_limit_usd` (default 10) and `training_month_limit_usd`
+    (default 30) as the SSM parameters `/go3d/training/run-limit-usd` and
+    `/go3d/training/month-limit-usd` (output `training_limit_parameter_names`), which
+    `cloud-run` reads before every launch.
+
+  The hosts, their spot requests, their termination schedules and the per-region security
+  group `go3d-training` (no ingress) are made by `cloud-run`, not by this stack. Creating the
+  instance profile needs the bootstrap's instance-profile rights: re-apply `../bootstrap`
+  before the first apply with it
 - IAM role `go3d-lambda-readonly-role`
 - Lambda function `go3d-read`
 - HTTP API routes `GET /health`, `GET /status/{gameId}`, `GET /status/{gameId}/{moveCount}`,
@@ -30,8 +48,9 @@ All resources receive `Project=go3d`, `Environment=prod`, and `Phase=lambda-migr
    (versioned, encrypted, S3 native locking), the GitHub Actions OIDC provider and two roles:
    - `go3d-github-terraform-plan`: `ReadOnlyAccess` plus state access; assumable from pull
      requests and `master`.
-   - `go3d-github-terraform-apply`: `PowerUserAccess`, IAM rights limited to `go3d-*` roles,
-     and state access; assumable only by jobs in the GitHub `production` environment.
+   - `go3d-github-terraform-apply`: `PowerUserAccess`, IAM rights limited to `go3d-*` roles
+     and instance profiles, and state access; assumable only by jobs in the GitHub
+     `production` environment.
 
    ```bash
    cd infra/terraform/bootstrap

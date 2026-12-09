@@ -1,0 +1,990 @@
+import json
+import os
+import re
+import signal
+import stat
+import subprocess
+import time
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from go3d_training.cloud import (
+    ACTIVE_STATES,
+    OVERHEAD_USD_PER_HOUR,
+    RUN_TAG,
+    TERMINATE_TARGET,
+    CloudError,
+    HostSettings,
+    InstanceSpec,
+    Limits,
+    Offer,
+    Reservation,
+    Survey,
+    aws_cli,
+    check_limits,
+    instance_spec,
+    main,
+    max_price,
+    ranked,
+    reserved_in,
+    survey_region,
+    user_data,
+)
+
+NOW = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+ACCOUNT = "123456789012"
+BUCKET = f"go3d-models-{ACCOUNT}-eu-central-1"
+LEDGER = f"s3://{BUCKET}/training/ledger/2026-12.jsonl"
+COMMIT = "be4b25ed802f53f3eea454563710d0b0bb6a0efc"
+RUN_LIMIT = "/go3d/training/run-limit-usd"
+MONTH_LIMIT = "/go3d/training/month-limit-usd"
+REGIONS = ("eu-central-1", "us-east-1", "us-west-2")
+RUN_ID = "20261209T120000Z-7-be4b25e"
+INSTANCE = "i-0123456789abcdef0"
+# the root volume and the public IPv4 address, per hour
+OVERHEAD = 100 * 0.08 / 730 + 0.005
+# the hours of a run are reserved up to its termination schedule, 10 minutes after the deadline
+GRACE_HOURS = 1 / 6
+
+
+def generation_zero(bucket: str, size: int) -> str:
+    return f"s3://{bucket}/{size}/0/model.onnx"
+
+
+def gpu_type(
+    name: str,
+    vcpus: int = 4,
+    memory_mib: int = 16384,
+    gpu_mib: int = 22888,
+    manufacturer: str = "NVIDIA",
+    architecture: str = "x86_64",
+) -> dict[str, Any]:
+    """An instance type as describe-instance-types describes it."""
+    gpus = [{"Name": "L4", "Manufacturer": manufacturer, "MemoryInfo": {"SizeInMiB": gpu_mib}}]
+    return {
+        "InstanceType": name,
+        "VCpuInfo": {"DefaultVCpus": vcpus},
+        "MemoryInfo": {"SizeInMiB": memory_mib},
+        "ProcessorInfo": {"SupportedArchitectures": [architecture]},
+        "GpuInfo": {"Gpus": gpus},
+    }
+
+
+TYPES = [
+    gpu_type("g6.xlarge"),
+    gpu_type("g4dn.xlarge", gpu_mib=16384),
+    gpu_type("g6.12xlarge", vcpus=48, memory_mib=196608),
+    gpu_type("g6f.large", vcpus=2, memory_mib=8192, gpu_mib=2861),
+]
+
+
+class FakeAws:
+    """The AWS CLI of an account with three enabled regions, each with a default VPC."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+        self.objects: dict[str, str] = {generation_zero(BUCKET, 7): "model"}
+        self.parameters = {RUN_LIMIT: "10", MONTH_LIMIT: "30"}
+        self.default_vpc = dict.fromkeys(REGIONS, True)
+        self.quota = dict.fromkeys(REGIONS, 16.0)
+        self.hosts: dict[str, list[dict[str, Any]]] = {}
+        self.groups: dict[str, str] = {}
+        self.failing: set[tuple[str, str]] = set()
+        # with a failed launch, whether a host with the run's tag is left
+        self.host_after_failure = False
+        # (operation, region) that raise another exception than a failed call
+        self.raising: dict[tuple[str, str], BaseException] = {}
+        # the zones with a default subnet; zone "c" of us-east-1 has none
+        self.subnet_zones = {"eu-central-1": "abc", "us-east-1": "ab", "us-west-2": "abc"}
+        # (type, zone, price); zone "c" of us-east-1 has no default subnet
+        self.prices = {
+            "eu-central-1": [("g6.xlarge", "a", "0.6500"), ("g4dn.xlarge", "b", "0.7000")],
+            "us-east-1": [("g6.xlarge", "a", "0.5500"), ("g4dn.xlarge", "c", "0.2000")],
+            "us-west-2": [("g4dn.xlarge", "a", "0.5600")],
+        }
+
+    def __call__(self, args: Sequence[str], stdin: str | None = None) -> str:
+        args = list(args)
+        self.calls.append(args)
+        if args[:2] == ["s3", "cp"]:
+            return self._copy(args[2], args[3], stdin)
+        region = args[args.index("--region") + 1]
+        operation = args[1]
+        if (operation, region) in self.raising:
+            raise self.raising[operation, region]
+        if (operation, region) in self.failing:
+            if operation == "run-instances" and self.host_after_failure:
+                self.hosts[region] = [launched_host("i-0half", RUN_ID)]
+            raise CloudError(f"aws {operation}: AccessDenied in {region}")
+        handler = getattr(self, operation.replace("-", "_"))
+        return json.dumps(handler(region, args))
+
+    def operations(self, name: str) -> list[list[str]]:
+        return [call for call in self.calls if call[1] == name]
+
+    def _copy(self, source: str, target: str, stdin: str | None) -> str:
+        if source == "-":
+            self.objects[target] = stdin or ""
+            return ""
+        return self.objects[source]
+
+    def get_caller_identity(self, region: str, args: list[str]) -> Any:
+        return {"Account": ACCOUNT}
+
+    def get_parameters(self, region: str, args: list[str]) -> Any:
+        names = args[args.index("--names") + 1 : args.index("--region")]
+        found = [{"Name": n, "Value": self.parameters[n]} for n in names if n in self.parameters]
+        return {"Parameters": found}
+
+    def describe_regions(self, region: str, args: list[str]) -> Any:
+        return {"Regions": [{"RegionName": name} for name in REGIONS]}
+
+    def describe_instances(self, region: str, args: list[str]) -> Any:
+        return {"Reservations": [{"Instances": self.hosts.get(region, [])}]}
+
+    def describe_vpcs(self, region: str, args: list[str]) -> Any:
+        return {"Vpcs": [{"VpcId": f"vpc-{region}"}] if self.default_vpc[region] else []}
+
+    def get_service_quota(self, region: str, args: list[str]) -> Any:
+        return {
+            "Quota": {
+                "QuotaName": "All G and VT Spot Instance Requests",
+                "Value": self.quota[region],
+            }
+        }
+
+    def describe_instance_types(self, region: str, args: list[str]) -> Any:
+        return {"InstanceTypes": TYPES}
+
+    def describe_subnets(self, region: str, args: list[str]) -> Any:
+        subnets = [
+            {"AvailabilityZone": f"{region}{z}", "SubnetId": f"subnet-{region}{z}"}
+            for z in self.subnet_zones[region]
+        ]
+        return {"Subnets": subnets}
+
+    def describe_spot_price_history(self, region: str, args: list[str]) -> Any:
+        history = [
+            {
+                "InstanceType": name,
+                "AvailabilityZone": f"{region}{zone}",
+                "SpotPrice": price,
+                "Timestamp": stamp[0] if stamp else "2026-12-09T08:00:00+00:00",
+            }
+            for name, zone, price, *stamp in self.prices[region]
+        ]
+        return {"SpotPriceHistory": history}
+
+    def list_objects_v2(self, region: str, args: list[str]) -> Any:
+        bucket, key = (args[args.index(option) + 1] for option in ("--bucket", "--prefix"))
+        return {"Contents": [{"Key": key}]} if f"s3://{bucket}/{key}" in self.objects else {}
+
+    def describe_security_groups(self, region: str, args: list[str]) -> Any:
+        group = self.groups.get(region)
+        return {"SecurityGroups": [{"GroupId": group}] if group else []}
+
+    def create_security_group(self, region: str, args: list[str]) -> Any:
+        self.groups[region] = f"sg-{region}"
+        return {"GroupId": self.groups[region]}
+
+    def get_parameter(self, region: str, args: list[str]) -> Any:
+        return {"Parameter": {"Value": f"ami-{region}"}}
+
+    def describe_images(self, region: str, args: list[str]) -> Any:
+        return {"Images": [{"RootDeviceName": "/dev/sda1"}] if region != self.no_image else []}
+
+    no_image = ""
+
+    def run_instances(self, region: str, args: list[str]) -> Any:
+        return {"Instances": [{"InstanceId": INSTANCE}]}
+
+    def create_schedule(self, region: str, args: list[str]) -> Any:
+        return {"ScheduleArn": "arn:aws:scheduler:::schedule/default/x"}
+
+    def terminate_instances(self, region: str, args: list[str]) -> Any:
+        return {"TerminatingInstances": []}
+
+
+def launched_host(instance_id: str, run_id: str, region_type: str = "g4dn.xlarge") -> Any:
+    return {
+        "InstanceId": instance_id,
+        "InstanceType": region_type,
+        "State": {"Name": "running"},
+        "Tags": [{"Key": RUN_TAG, "Value": run_id}],
+    }
+
+
+@pytest.fixture
+def aws() -> FakeAws:
+    return FakeAws()
+
+
+def run(aws: FakeAws, *argv: str) -> None:
+    main(list(argv), aws_factory=lambda profile: aws, clock=lambda: NOW)
+
+
+def run_failing(aws: FakeAws, *argv: str) -> int:
+    with pytest.raises(SystemExit) as exit_info:
+        run(aws, *argv)
+    return int(exit_info.value.code or 0)
+
+
+def launch_args(hours: str = "9", *loop: str) -> list[str]:
+    return [
+        "--commit",
+        COMMIT,
+        "--hours",
+        hours,
+        "--",
+        *(loop or ("--size", "7", "--promotions", "1")),
+    ]
+
+
+def requests(aws: FakeAws) -> list[dict[str, Any]]:
+    calls = aws.operations("run-instances")
+    return [json.loads(call[call.index("--cli-input-json") + 1]) for call in calls]
+
+
+def request(aws: FakeAws) -> dict[str, Any]:
+    [sent] = requests(aws)
+    return sent
+
+
+def spec(name: str = "g6.xlarge") -> InstanceSpec:
+    return InstanceSpec(name, 4, 16384, 22888, "L4")
+
+
+def offer(region: str, zone: str, price: float, name: str = "g6.xlarge") -> Offer:
+    return Offer(region, f"{region}{zone}", "subnet", "vpc", spec(name), price, "ami", "/dev/sda1")
+
+
+def ledger_entries(aws: FakeAws) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in aws.objects[LEDGER].splitlines()]
+
+
+# offers and limits
+
+
+def test_usable_instance_type() -> None:
+    assert instance_spec(gpu_type("g6.xlarge")) == InstanceSpec("g6.xlarge", 4, 16384, 22888, "L4")
+
+
+@pytest.mark.parametrize(
+    ("description", "reason"),
+    [
+        (gpu_type("p4d.24xlarge"), "family p4d"),
+        (gpu_type("g6.xlarge", architecture="arm64"), "not x86_64"),
+        (gpu_type("g4ad.xlarge", manufacturer="AMD"), "family g4ad"),
+        (gpu_type("g6.xlarge", manufacturer="AMD"), "no NVIDIA GPU"),
+        (gpu_type("g6f.xlarge", gpu_mib=2861), "2861 MiB of GPU memory, under 6144"),
+        (gpu_type("g6.large", vcpus=2), "2 vCPUs, under 4"),
+        (gpu_type("g6.xlarge", memory_mib=8192), "8192 MiB of memory, under 16384"),
+    ],
+)
+def test_unusable_instance_type(description: dict[str, Any], reason: str) -> None:
+    result = instance_spec(description)
+    assert isinstance(result, str)
+    assert reason in result
+
+
+def test_offers_are_ranked_by_price_then_region_zone_and_type() -> None:
+    surveys = [
+        Survey("us-west-2", (offer("us-west-2", "a", 0.5),)),
+        Survey("eu-central-1", (offer("eu-central-1", "b", 0.5), offer("eu-central-1", "a", 0.7))),
+        Survey("ap-south-1", (offer("ap-south-1", "a", 0.5, "g6.2xlarge"),)),
+    ]
+    order = [(o.region, o.zone, o.price) for o in ranked(surveys)]
+    assert order == [
+        ("ap-south-1", "ap-south-1a", 0.5),
+        ("eu-central-1", "eu-central-1b", 0.5),
+        ("us-west-2", "us-west-2a", 0.5),
+        ("eu-central-1", "eu-central-1a", 0.7),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("price", "factor", "expected"), [(0.65, 1.2, 0.78), (0.6481, 1.2, 0.7778), (0.5, 1.0, 0.5)]
+)
+def test_max_price_is_rounded_up_to_a_hundredth_of_a_cent(
+    price: float, factor: float, expected: float
+) -> None:
+    assert max_price(price, factor) == pytest.approx(expected)
+
+
+def test_reserved_cost_is_hours_times_max_price_and_overhead() -> None:
+    assert Reservation(9, 0.78, 0.02).usd == pytest.approx(7.2)
+    assert Reservation(0.5, 1.1, 0).usd == pytest.approx(0.55)
+    assert Reservation(2, 0.5).usd == pytest.approx(2 * (0.5 + OVERHEAD))
+
+
+def test_the_overhead_is_the_root_volume_and_the_public_ipv4_address() -> None:
+    assert OVERHEAD_USD_PER_HOUR == pytest.approx(OVERHEAD)
+
+
+def test_a_run_at_the_limits_is_allowed() -> None:
+    check_limits(Reservation(10, 1.0, 0), Limits(10, 30), 20)
+
+
+def test_a_run_over_the_run_limit_is_refused() -> None:
+    with pytest.raises(CloudError, match=r"10\.01 USD .* per-run limit of 10\.00 USD"):
+        check_limits(Reservation(1, 10.01, 0), Limits(10, 30), 0)
+
+
+def test_a_run_over_the_monthly_limit_is_refused() -> None:
+    with pytest.raises(CloudError, match=r"25\.00 USD .*5\.01 USD .*30\.01 USD.*30\.00 USD"):
+        check_limits(Reservation(1, 5.01, 0), Limits(10, 30), 25)
+
+
+def test_reserved_costs_of_the_ledger_are_summed() -> None:
+    ledger = '{"reserved_usd": 7.02}\n{"reserved_usd": 0.5}\n'
+    assert reserved_in(ledger) == pytest.approx(7.52)
+    assert reserved_in("") == 0
+
+
+def test_a_ledger_line_that_is_not_an_entry_fails() -> None:
+    with pytest.raises(CloudError, match="not an entry"):
+        reserved_in('{"reserved_usd": 1}\n{"run_id": "x"}\n')
+
+
+def test_survey_keeps_zones_with_a_default_subnet_and_types_within_the_quota(aws) -> None:
+    survey = survey_region(aws, "us-east-1", NOW)
+    assert [(o.zone, o.spec.name, o.price) for o in survey.offers] == [
+        ("us-east-1a", "g6.xlarge", 0.55)
+    ]
+    assert "us-east-1: g6.12xlarge needs 48 vCPUs, over the spot G quota of 16" in survey.exclusions
+    assert any(reason.startswith("g6f.large:") for reason in survey.exclusions)
+
+
+def test_survey_excludes_a_region_without_default_vpc_or_quota(aws) -> None:
+    aws.default_vpc["us-east-1"] = False
+    aws.quota["us-west-2"] = 0
+    assert survey_region(aws, "us-east-1", NOW).exclusions == ("us-east-1: no default VPC",)
+    assert survey_region(aws, "us-west-2", NOW).exclusions == (
+        "us-west-2: spot G quota of 0 vCPUs",
+    )
+
+
+def test_survey_excludes_a_region_without_default_subnet(aws) -> None:
+    aws.subnet_zones["us-west-2"] = ""
+    survey = survey_region(aws, "us-west-2", NOW)
+    assert survey.offers == ()
+    assert "us-west-2: no default subnet in vpc-us-west-2" in survey.exclusions
+
+
+def test_survey_excludes_a_region_whose_calls_fail(aws) -> None:
+    aws.failing.add(("get-service-quota", "us-west-2"))
+    survey = survey_region(aws, "us-west-2", NOW)
+    assert survey.offers == ()
+    assert "AccessDenied" in survey.exclusions[0]
+    assert survey.errors == survey.exclusions
+
+
+def test_survey_takes_the_newest_price_of_a_type_in_a_zone(aws) -> None:
+    aws.prices["us-west-2"] = [
+        ("g4dn.xlarge", "a", "0.4000", "2026-12-09T09:00:00+00:00"),
+        ("g4dn.xlarge", "a", "0.5600", "2026-12-09T08:00:00+00:00"),
+    ]
+    assert [o.price for o in survey_region(aws, "us-west-2", NOW).offers] == [0.4]
+
+
+def test_survey_resolves_the_ami_of_the_region(aws) -> None:
+    [found] = survey_region(aws, "us-west-2", NOW).offers
+    assert (found.image_id, found.root_device) == ("ami-us-west-2", "/dev/sda1")
+
+
+def test_survey_excludes_a_region_without_the_ami(aws) -> None:
+    aws.failing.add(("get-parameter", "us-west-2"))
+    aws.no_image = "us-east-1"
+    assert survey_region(aws, "us-west-2", NOW).errors
+    survey = survey_region(aws, "us-east-1", NOW)
+    assert survey.offers == ()
+    assert survey.errors == ("us-east-1: no image ami-us-east-1",)
+
+
+# the I/O matrix of cloud-run
+
+
+def test_run_launches_the_cheapest_offer_and_records_it(aws, capsys) -> None:
+    run(aws, *launch_args("9"))
+    sent = request(aws)
+    assert sent["InstanceType"] == "g6.xlarge"
+    assert sent["SubnetId"] == "subnet-us-east-1a"
+    assert sent["ImageId"] == "ami-us-east-1"
+    assert sent["InstanceMarketOptions"] == {
+        "MarketType": "spot",
+        "SpotOptions": {
+            "MaxPrice": "0.6600",
+            "SpotInstanceType": "one-time",
+            "InstanceInterruptionBehavior": "terminate",
+        },
+    }
+    assert sent["InstanceInitiatedShutdownBehavior"] == "terminate"
+    assert sent["BlockDeviceMappings"][0]["Ebs"]["DeleteOnTermination"] is True
+    assert sent["IamInstanceProfile"] == {"Name": "go3d-training"}
+    assert sent["SecurityGroupIds"] == ["sg-us-east-1"]
+    assert "KeyName" not in sent
+    assert sent["ClientToken"] == f"{RUN_ID}-0"
+    tags = {tag["Key"]: tag["Value"] for tag in sent["TagSpecifications"][0]["Tags"]}
+    assert tags[RUN_TAG] == RUN_ID
+    script = sent["UserData"]
+    assert f"set -- --size 7 --promotions 1 --bucket {BUCKET}\n" in script
+    assert f"DEADLINE={int(NOW.timestamp()) + 9 * 3600}\n" in script
+    [entry] = ledger_entries(aws)
+    assert entry["reserved_usd"] == pytest.approx((9 + GRACE_HOURS) * (0.66 + OVERHEAD), abs=1e-4)
+    assert entry["hours"] == pytest.approx(9 + GRACE_HOURS)
+    assert entry["overhead_usd_per_hour"] == pytest.approx(OVERHEAD, abs=1e-6)
+    assert entry["instance_type"] == "g6.xlarge"
+    assert entry["region"] == "us-east-1"
+    output = capsys.readouterr().out
+    assert "cheapest offers" in output
+    assert "choice: g6.xlarge in us-east-1a" in output
+    assert f"launched {INSTANCE} in us-east-1" in output
+
+
+def test_run_schedules_the_termination_after_the_deadline(aws) -> None:
+    run(aws, *launch_args("9"))
+    [call] = aws.operations("create-schedule")
+    option = {name: call[call.index(name) + 1] for name in call if name.startswith("--")}
+    assert option["--region"] == "us-east-1"
+    assert option["--schedule-expression"] == "at(2026-12-09T21:10:00)"
+    assert option["--schedule-expression-timezone"] == "UTC"
+    assert option["--action-after-completion"] == "DELETE"
+    target = json.loads(option["--target"])
+    assert target["Arn"] == TERMINATE_TARGET
+    assert target["RoleArn"] == f"arn:aws:iam::{ACCOUNT}:role/go3d-training-terminate"
+    assert json.loads(target["Input"]) == {"InstanceIds": [INSTANCE]}
+    [launch] = [i for i, c in enumerate(aws.calls) if c[1] == "run-instances"]
+    assert aws.calls.index(call) > launch
+
+
+def test_without_a_schedule_the_host_is_terminated_and_the_next_offer_tried(aws, capsys) -> None:
+    aws.failing.add(("create-schedule", "us-east-1"))
+    run(aws, *launch_args())
+    [call] = aws.operations("terminate-instances")
+    assert call[call.index("--instance-ids") + 1] == INSTANCE
+    assert "us-east-1" in call
+    assert [sent["ClientToken"] for sent in requests(aws)] == [f"{RUN_ID}-0", f"{RUN_ID}-1"]
+    assert [entry["region"] for entry in ledger_entries(aws)] == ["us-west-2"]
+    output = capsys.readouterr().out
+    assert f"so {INSTANCE} was terminated" in output
+    assert f"launched {INSTANCE} in us-west-2" in output
+
+
+def test_when_no_region_can_schedule_every_host_is_terminated(aws, capsys) -> None:
+    aws.failing |= {("create-schedule", region) for region in REGIONS}
+    assert run_failing(aws, *launch_args()) == 1
+    assert "every launch failed" in capsys.readouterr().err
+    assert len(aws.operations("terminate-instances")) == len(requests(aws)) == 4
+    assert aws.objects[LEDGER] == ""
+
+
+def test_an_interruption_before_the_schedule_terminates_the_host(aws) -> None:
+    aws.raising["create-schedule", "us-east-1"] = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        run(aws, *launch_args())
+    [call] = aws.operations("terminate-instances")
+    assert call[call.index("--instance-ids") + 1] == INSTANCE
+    assert len(requests(aws)) == 1
+
+
+def test_a_host_that_cannot_be_terminated_is_named(aws, capsys) -> None:
+    aws.failing |= {("create-schedule", "us-east-1"), ("terminate-instances", "us-east-1")}
+    assert run_failing(aws, *launch_args()) == 1
+    assert f"{INSTANCE} in us-east-1 could not be terminated" in capsys.readouterr().err
+
+
+def test_the_ledger_is_written_before_the_launch(aws) -> None:
+    run(aws, *launch_args())
+    writes = [i for i, call in enumerate(aws.calls) if call[:3] == ["s3", "cp", "-"]]
+    [launch] = [i for i, call in enumerate(aws.calls) if call[1] == "run-instances"]
+    assert writes and writes[0] < launch
+
+
+def test_run_reuses_the_security_group_of_the_region(aws) -> None:
+    aws.groups["us-east-1"] = "sg-existing"
+    run(aws, *launch_args())
+    assert request(aws)["SecurityGroupIds"] == ["sg-existing"]
+    assert not aws.operations("create-security-group")
+
+
+def test_run_appends_to_the_month_ledger(aws) -> None:
+    aws.objects[LEDGER] = '{"reserved_usd": 5.0}\n'
+    run(aws, *launch_args("1"))
+    assert [entry["reserved_usd"] for entry in ledger_entries(aws)] == [
+        5.0,
+        pytest.approx((1 + GRACE_HOURS) * (0.66 + OVERHEAD), abs=1e-4),
+    ]
+
+
+def test_over_run_limit_launches_nothing(aws, capsys) -> None:
+    assert run_failing(aws, *launch_args("16")) == 1
+    error = capsys.readouterr().err
+    assert "10.93 USD (16.17 h at 0.6600 USD/h spot max plus 0.0160 USD/h overhead)" in error
+    assert "per-run limit of 10.00 USD" in error
+    assert not aws.operations("run-instances")
+    assert LEDGER not in aws.objects
+
+
+def test_over_month_launches_nothing(aws, capsys) -> None:
+    aws.objects[LEDGER] = '{"reserved_usd": 25.0}\n'
+    assert run_failing(aws, *launch_args("9")) == 1
+    error = capsys.readouterr().err
+    assert "25.00 USD reserved this month plus 6.20 USD" in error
+    assert "31.20 USD, over the monthly limit of 30.00 USD" in error
+    assert not aws.operations("run-instances")
+    assert aws.objects[LEDGER] == '{"reserved_usd": 25.0}\n'
+
+
+def test_a_running_host_launches_nothing(aws, capsys) -> None:
+    aws.hosts["us-west-2"] = [launched_host("i-0running", "20261208T090000Z-5-abcdef0")]
+    assert run_failing(aws, *launch_args()) == 1
+    error = capsys.readouterr().err
+    assert "training host i-0running (g4dn.xlarge in us-west-2" in error
+    assert "20261208T090000Z-5-abcdef0" in error
+    assert not aws.operations("run-instances")
+    [call] = [c for c in aws.operations("describe-instances") if "us-west-2" in c]
+    assert f"Name=instance-state-name,Values={','.join(ACTIVE_STATES)}" in call
+    assert not aws.operations("describe-vpcs")
+
+
+def test_a_region_whose_hosts_cannot_be_listed_launches_nothing(aws, capsys) -> None:
+    aws.failing.add(("describe-instances", "us-west-2"))
+    assert run_failing(aws, *launch_args()) == 1
+    assert "cannot check for a training host in us-west-2" in capsys.readouterr().err
+    assert not aws.operations("run-instances")
+
+
+def test_no_offer_launches_nothing_and_lists_the_exclusions(aws, capsys) -> None:
+    aws.default_vpc["eu-central-1"] = False
+    aws.quota["us-east-1"] = 0
+    aws.quota["us-west-2"] = 2
+    assert run_failing(aws, *launch_args()) == 1
+    error = capsys.readouterr().err
+    assert "no usable spot offer" in error
+    assert "eu-central-1: no default VPC" in error
+    assert "us-east-1: spot G quota of 0 vCPUs" in error
+    assert "us-west-2: spot G quota of 2 vCPUs" in error
+    assert not aws.operations("run-instances")
+
+
+def test_a_size_without_generation_zero_in_the_bucket_launches_nothing(aws, capsys) -> None:
+    assert run_failing(aws, *launch_args("9", "--size", "9", "--promotions", "1")) == 1
+    assert f"no generation 0 at {generation_zero(BUCKET, 9)}" in capsys.readouterr().err
+    assert not aws.operations("run-instances")
+    assert LEDGER not in aws.objects
+
+
+def test_regions_excluded_by_aws_errors_are_shown_with_the_offers(aws, capsys) -> None:
+    aws.failing.add(("get-service-quota", "us-west-2"))
+    run(aws, "--dry-run", *launch_args())
+    assert "1 regions excluded by AWS errors: us-west-2" in capsys.readouterr().out
+
+
+def test_missing_limits_launch_nothing(aws, capsys) -> None:
+    del aws.parameters[MONTH_LIMIT]
+    assert run_failing(aws, *launch_args()) == 1
+    assert f"no SSM parameter {MONTH_LIMIT}" in capsys.readouterr().err
+    assert not aws.operations("run-instances")
+
+
+def test_a_failed_launch_releases_its_entry_and_tries_the_next_offer(aws, capsys) -> None:
+    aws.objects[LEDGER] = '{"reserved_usd": 5.0}\n'
+    aws.failing.add(("run-instances", "us-east-1"))
+    run(aws, *launch_args())
+    assert [request["InstanceType"] for request in requests(aws)] == ["g6.xlarge", "g4dn.xlarge"]
+    entries = ledger_entries(aws)
+    assert [entry.get("region") for entry in entries] == [None, "us-west-2"]
+    output = capsys.readouterr().out
+    assert "launch failed: g6.xlarge in us-east-1a" in output
+    assert f"launched {INSTANCE} in us-west-2" in output
+
+
+def test_when_every_launch_fails_the_ledger_is_as_before(aws, capsys) -> None:
+    aws.objects[LEDGER] = '{"reserved_usd": 5.0}\n'
+    aws.failing |= {("run-instances", region) for region in REGIONS}
+    assert run_failing(aws, *launch_args()) == 1
+    error = capsys.readouterr().err
+    assert "every launch failed" in error
+    for attempt in ("us-east-1a", "us-west-2a", "eu-central-1a", "eu-central-1b"):
+        assert attempt in error
+    assert aws.objects[LEDGER] == '{"reserved_usd": 5.0}\n'
+    assert not aws.operations("create-schedule")
+
+
+def test_a_later_offer_over_the_limit_is_not_launched(aws, capsys) -> None:
+    # 14.6 h: the first offer reserves 9.98 USD, the others more than 10
+    aws.failing.add(("run-instances", "us-east-1"))
+    assert run_failing(aws, *launch_args("14.6")) == 1
+    error = capsys.readouterr().err
+    assert "every launch failed" in error
+    assert "per-run limit of 10.00 USD" in error
+    assert len(requests(aws)) == 1
+
+
+def test_a_failed_launch_that_left_a_host_keeps_the_reservation(aws, capsys) -> None:
+    aws.failing.add(("run-instances", "us-east-1"))
+    aws.host_after_failure = True
+    assert run_failing(aws, *launch_args()) == 1
+    error = capsys.readouterr().err
+    assert "training host i-0half" in error
+    assert "it was terminated, and the ledger keeps the reservation" in error
+    [call] = aws.operations("terminate-instances")
+    assert call[call.index("--instance-ids") + 1] == "i-0half"
+    assert len(ledger_entries(aws)) == 1
+    assert len(requests(aws)) == 1
+
+
+def test_a_left_host_that_cannot_be_terminated_is_named(aws, capsys) -> None:
+    aws.failing |= {("run-instances", "us-east-1"), ("terminate-instances", "us-east-1")}
+    aws.host_after_failure = True
+    assert run_failing(aws, *launch_args()) == 1
+    assert "i-0half in us-east-1 could not be terminated" in capsys.readouterr().err
+
+
+def test_a_security_group_failure_tries_the_next_offer(aws, capsys) -> None:
+    aws.failing.add(("create-security-group", "us-east-1"))
+    run(aws, *launch_args())
+    assert [sent["SubnetId"] for sent in requests(aws)] == ["subnet-us-west-2a"]
+    assert [entry["region"] for entry in ledger_entries(aws)] == ["us-west-2"]
+    assert "no security group" in capsys.readouterr().out
+
+
+def test_a_dry_run_writes_and_launches_nothing(aws, capsys) -> None:
+    objects = dict(aws.objects)
+    run(aws, "--dry-run", *launch_args())
+    assert "dry run" in capsys.readouterr().out
+    assert not aws.operations("run-instances")
+    assert not aws.operations("create-security-group")
+    assert aws.objects == objects
+
+
+def test_the_staging_stack_has_its_own_names(aws) -> None:
+    aws.parameters = {
+        "/go3d-staging/training/run-limit-usd": "10",
+        "/go3d-staging/training/month-limit-usd": "30",
+    }
+    aws.objects[generation_zero(f"{BUCKET}-staging", 7)] = "model"
+    run(aws, "--environment", "staging", *launch_args())
+    assert request(aws)["IamInstanceProfile"] == {"Name": "go3d-training-staging"}
+    [call] = aws.operations("create-schedule")
+    assert "role/go3d-training-terminate-staging" in call[call.index("--target") + 1]
+    assert f"s3://{BUCKET}-staging/training/ledger/2026-12.jsonl" in aws.objects
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--hours", "9", "--", "--size", "7", "--promotions", "1"],
+        ["--commit", COMMIT, "--hours", "0", "--", "--size", "7", "--promotions", "1"],
+        ["--commit", COMMIT, "--hours", "-1", "--", "--size", "7", "--promotions", "1"],
+        ["--commit", COMMIT, "--hours", "nan", "--", "--size", "7", "--promotions", "1"],
+        ["--commit", "main", "--hours", "9", "--", "--size", "7", "--promotions", "1"],
+        ["--commit", COMMIT, "--hours", "9"],
+        ["--commit", COMMIT, "--hours", "9", "--", "--size", "6", "--promotions", "1"],
+        ["--bucket", BUCKET, *launch_args()],
+        launch_args("9", "--size", "7", "--promotions", "1", "--match-games", "7"),
+        launch_args(
+            "9", "--size", "7", "--promotions", "1", "--match-games", "10", "--threshold", "10"
+        ),
+        [
+            "--commit",
+            COMMIT,
+            "--hours",
+            "9",
+            "--",
+            "--size",
+            "7",
+            "--promotions",
+            "1",
+            "--bucket",
+            BUCKET,
+        ],
+        [
+            "--commit",
+            COMMIT,
+            "--hours",
+            "9",
+            "--price-factor",
+            "0.9",
+            "--",
+            "--size",
+            "7",
+            "--promotions",
+            "1",
+        ],
+    ],
+)
+def test_bad_options_print_the_usage_and_launch_nothing(aws, argv: list[str], capsys) -> None:
+    assert run_failing(aws, *argv) == 2
+    assert "usage:" in capsys.readouterr().err
+    assert aws.calls == []
+
+
+# the user data and the bootstrap script
+
+
+def settings(deadline: int, bucket: str = BUCKET) -> HostSettings:
+    return HostSettings(
+        bucket=bucket,
+        bucket_region="eu-central-1",
+        run_id="20261209T120000Z-5-be4b25e",
+        commit=COMMIT,
+        repository="https://github.com/lene/go-3.git",
+        deadline=deadline,
+        size=5,
+    )
+
+
+def test_user_data_arms_the_deadline_before_anything_else() -> None:
+    script = user_data(settings(1), ["--size", "5", "--promotions", "1", "--bucket", BUCKET])
+    lines = script.splitlines()
+    deadline = next(i for i, line in enumerate(lines) if "shutdown " in line)
+    # before it only comments, settings and the computation of the deadline
+    assert all(not line or re.match(r"#|set -- |[A-Za-z_]+=", line) for line in lines[:deadline])
+    assert lines[deadline].startswith("if ! shutdown -P")
+    assert script.startswith("#!/bin/bash\n")
+    assert script.count("#!/bin/bash") == 1
+
+
+def test_user_data_quotes_the_settings() -> None:
+    script = user_data(settings(1, bucket="b; rm -rf /"), ["--size", "5", "--note", "a b"])
+    assert "BUCKET='b; rm -rf /'\n" in script
+    assert "set -- --size 5 --note 'a b'\n" in script
+
+
+STUBS = {
+    # every stub logs its call; git and uv act as far as the script needs
+    "git": 'if [ "$1" = clone ]; then mkdir -p "$4/project" "$4/training";'
+    ' echo sbt.version=1.13.1 > "$4/project/build.properties"; fi',
+    "uv": 'if [ "$1" = run ]; then trap \'kill "$s"; exit 143\' TERM;'
+    ' sleep "${FAKE_LOOP_SECONDS:-0}" & s=$!; wait "$s"; exit "${FAKE_LOOP_EXIT:-0}"; fi',
+    "ldconfig": 'if [ -z "${FAKE_NO_CUDNN:-}" ]; then echo libcudnn.so.9; fi',
+    "dpkg": 'exit "${FAKE_DPKG_EXIT:-0}"',
+    "shutdown": 'exit "${FAKE_SHUTDOWN_EXIT:-0}"',
+}
+STUBBED = ("aws", "apt-get", "curl", "tar", "poweroff", "nvidia-smi")
+
+
+@pytest.fixture
+def host(tmp_path: Path) -> Path:
+    """A directory with stubs of the commands that the bootstrap script calls."""
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    for name in (*STUBBED, *STUBS):
+        stub = stubs / name
+        stub.write_text(
+            f'#!/bin/bash\necho "{name}${{*:+ $*}}" >> "$CALLS"\n{STUBS.get(name, "")}\n'
+        )
+        stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    return tmp_path
+
+
+def start_bootstrap(host: Path, deadline: int, **env: str) -> subprocess.Popen[bytes]:
+    """Start the user data on the stubbed host."""
+    script = host / "user-data"
+    script.write_text(user_data(settings(deadline), ["--size", "5", "--promotions", "1"]))
+    environment = {
+        "PATH": f"{host / 'stubs'}:/usr/bin:/bin",
+        "HOME": str(host),
+        "CALLS": str(host / "calls"),
+        "GO3D_WORK": str(host / "work"),
+        "GO3D_LOG": str(host / "log" / "training.log"),
+        "GO3D_CUDA_LIBRARIES": str(host / "cuda"),
+        **env,
+    }
+    return subprocess.Popen(["bash", str(script)], env=environment)
+
+
+def outcome(host: Path) -> tuple[list[str], str]:
+    """The calls of the stubbed host and its log."""
+    log = host / "log" / "training.log"
+    return (host / "calls").read_text().splitlines(), log.read_text() if log.is_file() else ""
+
+
+def bootstrap(host: Path, deadline: int, **env: str) -> tuple[list[str], str]:
+    """Run the user data on the stubbed host; return the calls and the log."""
+    start_bootstrap(host, deadline, **env).wait(timeout=60)
+    return outcome(host)
+
+
+def uploads(calls: list[str]) -> list[str]:
+    return [call for call in calls if call.startswith("aws s3 cp --only-show-errors")]
+
+
+def in_an_hour() -> int:
+    return int(time.time()) + 3600
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_runs_the_loop_uploads_the_log_and_powers_off(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour())
+    assert calls[0] in ("shutdown -P +59", "shutdown -P +60")
+    loop = "uv run --no-sync promotion-loop --size 5 --promotions 1"
+    assert loop in calls
+    assert any(
+        call.startswith("aws s3 cp --recursive") and f"s3://{BUCKET}/5/" in call for call in calls
+    )
+    assert calls[-2].startswith("aws s3 cp --only-show-errors --region eu-central-1")
+    assert calls[-2].endswith(f"s3://{BUCKET}/training/logs/20261209T120000Z-5-be4b25e.log")
+    assert calls[-1] == "poweroff"
+    assert "promotion-loop took" in log
+    assert log.rstrip().endswith("done: promotion-loop finished")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_names_a_failed_step_and_powers_off(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), FAKE_LOOP_EXIT="1")
+    assert log.rstrip().endswith("failed: promotion-loop, exit code 1")
+    assert calls[-2].startswith("aws s3 cp --only-show-errors")
+    assert calls[-1] == "poweroff"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_does_not_start_after_the_deadline(host: Path) -> None:
+    calls, log = bootstrap(host, int(time.time()) - 5)
+    assert calls[0] == "shutdown -P +0"
+    assert "deadline: it passed before the run started" in log
+    assert not any(call.startswith(("git", "uv")) for call in calls)
+    assert calls[-1] == "poweroff"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_logs_and_uploads_shortly_before_the_deadline(host: Path) -> None:
+    calls, log = bootstrap(
+        host,
+        int(time.time()) + 120,
+        FAKE_LOOP_SECONDS="3",
+        GO3D_WATCH_SECONDS="1",
+        GO3D_DEADLINE_MARGIN="600",
+    )
+    assert "deadline: the run is still going" in log
+    assert len(uploads(calls)) >= 2
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_uploads_the_log_every_few_watches(host: Path) -> None:
+    # 5 watches of 1 s are due after 5 s; the loop leaves a loaded runner three times that
+    calls, log = bootstrap(host, in_an_hour(), FAKE_LOOP_SECONDS="15", GO3D_WATCH_SECONDS="1")
+    assert len(uploads(calls)) >= 2
+    assert "deadline:" not in log
+    assert log.rstrip().endswith("done: promotion-loop finished")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_powers_off_when_the_deadline_cannot_be_armed(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), FAKE_SHUTDOWN_EXIT="1")
+    assert len(calls) == 2
+    assert calls[0].startswith("shutdown -P +")
+    assert calls[1] == "poweroff"
+    assert log == ""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_logs_and_uploads_an_interruption_at_once(host: Path) -> None:
+    process = start_bootstrap(host, in_an_hour(), FAKE_LOOP_SECONDS="120")
+    log = host / "log" / "training.log"
+    started = time.monotonic()
+    while not (
+        log.is_file() and log.read_text().rstrip().endswith("go3d-training: promotion-loop")
+    ):
+        assert time.monotonic() - started < 60, "the loop did not start"
+        time.sleep(0.1)
+    process.send_signal(signal.SIGTERM)
+    process.wait(timeout=30)
+    calls, text = outcome(host)
+    assert text.rstrip().splitlines()[-1].split(": ", 1)[1].startswith("interrupted:")
+    assert len(uploads(calls)) == 1
+    assert calls[-2] == uploads(calls)[0]
+    assert calls[-1] == "poweroff"
+
+
+# the AWS CLI runner
+
+AWS_STUB = """#!/bin/bash
+printf '%s\\n' "$*" > "$AWS_ARGS"
+case " $* " in *" cp - "*) cat > "$AWS_STDIN" ;; esac
+echo out
+echo "${FAKE_AWS_ERROR:-}" >&2
+exit "${FAKE_AWS_EXIT:-0}"
+"""
+
+
+@pytest.fixture
+def aws_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A stub of the AWS CLI on the PATH, which records its arguments and its input."""
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    stub = stubs / "aws"
+    stub.write_text(AWS_STUB)
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{stubs}:/usr/bin:/bin")
+    monkeypatch.setenv("AWS_ARGS", str(tmp_path / "args"))
+    monkeypatch.setenv("AWS_STDIN", str(tmp_path / "stdin"))
+    return tmp_path
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the stub is a shell script")
+def test_aws_cli_passes_the_profile_and_the_input(aws_on_path: Path) -> None:
+    output = aws_cli("personal")(["s3", "cp", "-", "s3://b/k", "--region", "r"], "ledger\n")
+    assert output == "out\n"
+    assert (aws_on_path / "args").read_text() == "--profile personal s3 cp - s3://b/k --region r\n"
+    assert (aws_on_path / "stdin").read_text() == "ledger\n"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the stub is a shell script")
+def test_aws_cli_without_a_profile_uses_the_default_chain(aws_on_path: Path) -> None:
+    aws_cli(None)(["sts", "get-caller-identity"], None)
+    assert (aws_on_path / "args").read_text() == "sts get-caller-identity\n"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the stub is a shell script")
+def test_aws_cli_maps_a_failure_to_a_cloud_error(
+    aws_on_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_AWS_EXIT", "254")
+    monkeypatch.setenv("FAKE_AWS_ERROR", "AccessDenied")
+    with pytest.raises(CloudError, match="aws ec2 describe-regions: AccessDenied"):
+        aws_cli(None)(["ec2", "describe-regions"], None)
+
+
+def test_aws_cli_that_cannot_start_is_a_cloud_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(CloudError, match="the AWS CLI could not start"):
+        aws_cli(None)(["ec2", "describe-regions"], None)
+
+
+def test_main_hands_the_profile_to_the_runner(aws) -> None:
+    profiles: list[str | None] = []
+
+    def factory(profile: str | None) -> FakeAws:
+        profiles.append(profile)
+        return aws
+
+    main(["--profile", "personal", "--dry-run", *launch_args()], factory, lambda: NOW)
+    main(["--dry-run", *launch_args()], factory, lambda: NOW)
+    assert profiles == ["personal", None]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_installs_a_missing_cudnn(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), FAKE_NO_CUDNN="1")
+    keyring = host / "work" / "cuda-keyring.deb"
+    repository = "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64"
+    assert f"curl -fsSL -o {keyring} {repository}/cuda-keyring_1.1-1_all.deb" in calls
+    assert f"dpkg -i {keyring}" in calls
+    assert "apt-get -q -y -o DPkg::Lock::Timeout=600 install libcudnn9-cuda-13" in calls
+    assert log.rstrip().endswith("done: promotion-loop finished")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_ends_when_cudnn_cannot_be_installed(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), FAKE_NO_CUDNN="1", FAKE_DPKG_EXIT="1")
+    assert log.rstrip().endswith("failed: installing cuDNN 9, exit code 1")
+    assert not any("libcudnn9-cuda-13" in call for call in calls)
+    assert calls[-1] == "poweroff"

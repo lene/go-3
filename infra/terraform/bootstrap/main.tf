@@ -182,8 +182,9 @@ resource "aws_iam_role" "apply" {
   max_session_duration = 3600
 }
 
-# PowerUserAccess covers DynamoDB, S3, Lambda, API Gateway and CloudWatch but no IAM, so IAM
-# rights are granted separately and limited to go3d-* roles and policies.
+# PowerUserAccess covers DynamoDB, S3, Lambda, API Gateway, CloudWatch and SSM parameters but no
+# IAM, so IAM rights are granted separately and limited to go3d-* roles, their policies and
+# instance profiles.
 resource "aws_iam_role_policy_attachment" "apply_power_user" {
   role       = aws_iam_role.apply.name
   policy_arn = "arn:aws:iam::aws:policy/PowerUserAccess"
@@ -199,6 +200,18 @@ data "aws_iam_policy_document" "apply_iam" {
       "iam:AttachRolePolicy", "iam:DetachRolePolicy",
     ]
     resources = ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/go3d-*"]
+  }
+
+  # the instance profile of the cloud-run training hosts (go3d-readonly/training.tf)
+  statement {
+    actions = [
+      "iam:CreateInstanceProfile", "iam:DeleteInstanceProfile", "iam:GetInstanceProfile",
+      "iam:AddRoleToInstanceProfile", "iam:RemoveRoleFromInstanceProfile",
+      "iam:TagInstanceProfile", "iam:UntagInstanceProfile",
+    ]
+    resources = [
+      "arn:aws:iam::${data.aws_caller_identity.current.account_id}:instance-profile/go3d-*"
+    ]
   }
 }
 

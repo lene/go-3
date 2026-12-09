@@ -212,6 +212,28 @@ variable "billing_currency" {
   default     = "USD"
 }
 
+variable "training_run_limit_usd" {
+  description = "Most that one cloud-run training run may reserve (its hours times its spot max price), in USD."
+  type        = number
+  default     = 10
+
+  validation {
+    condition     = var.training_run_limit_usd > 0
+    error_message = "training_run_limit_usd must be more than 0."
+  }
+}
+
+variable "training_month_limit_usd" {
+  description = "Most that the cloud-run training runs launched in one calendar month (UTC) may reserve together, in USD."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.training_month_limit_usd >= var.training_run_limit_usd
+    error_message = "training_month_limit_usd must be at least training_run_limit_usd."
+  }
+}
+
 variable "lambda_insights_init_duration_alarm_enabled" {
   description = "Create a Lambda Insights init_duration p95 alarm. Enable only if Lambda Insights metrics are emitted for this function."
   type        = bool
