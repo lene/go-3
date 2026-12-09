@@ -118,18 +118,23 @@ apt_install() {
     apt-get -q -y -o DPkg::Lock::Timeout="$APT_LOCK_TIMEOUT" install "$@"
 }
 
+# every download: HTTPS only, redirects included
+fetch() {
+  curl --proto '=https' --tlsv1.2 -fsSL "$@"
+}
+
 install_cudnn() {
   if compgen -G "$CUDA_LIBRARIES/libcudnn.so.9*" >/dev/null ||
     ldconfig -p | grep -q 'libcudnn\.so\.9'; then
     log "cuDNN 9 is installed"
     return 0
   fi
-  curl -fsSL -o "$WORK/cuda-keyring.deb" "$NVIDIA_REPOSITORY/cuda-keyring_1.1-1_all.deb" &&
+  fetch -o "$WORK/cuda-keyring.deb" "$NVIDIA_REPOSITORY/cuda-keyring_1.1-1_all.deb" &&
     dpkg -i "$WORK/cuda-keyring.deb" && apt_install "$CUDNN_PACKAGE"
 }
 
 install_uv() {
-  curl -fsSL "https://astral.sh/uv/$UV_VERSION/install.sh" |
+  fetch "https://astral.sh/uv/$UV_VERSION/install.sh" |
     env UV_INSTALL_DIR="$WORK/bin" UV_NO_MODIFY_PATH=1 sh
 }
 
@@ -143,7 +148,7 @@ install_sbt() {
   local version
   version=$(sed -n 's/^sbt\.version=//p' "$CHECKOUT/project/build.properties")
   [ -n "$version" ] &&
-    curl -fsSL "https://github.com/sbt/sbt/releases/download/v$version/sbt-$version.tgz" |
+    fetch "https://github.com/sbt/sbt/releases/download/v$version/sbt-$version.tgz" |
     tar -xz -C "$WORK"
 }
 
@@ -154,7 +159,7 @@ pull_models() {
 
 # a step runs in a subshell of its own, so its cd stays there, and an interruption reaches uv
 sync_training() {
-  cd "$CHECKOUT/training" && uv sync --locked
+  cd "$CHECKOUT/training" && uv sync --locked --no-build
 }
 
 promotion_loop() {

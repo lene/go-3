@@ -976,7 +976,8 @@ def test_bootstrap_installs_a_missing_cudnn(host: Path) -> None:
     calls, log = bootstrap(host, in_an_hour(), FAKE_NO_CUDNN="1")
     keyring = host / "work" / "cuda-keyring.deb"
     repository = "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64"
-    assert f"curl -fsSL -o {keyring} {repository}/cuda-keyring_1.1-1_all.deb" in calls
+    curl = "curl --proto =https --tlsv1.2 -fsSL"
+    assert f"{curl} -o {keyring} {repository}/cuda-keyring_1.1-1_all.deb" in calls
     assert f"dpkg -i {keyring}" in calls
     assert "apt-get -q -y -o DPkg::Lock::Timeout=600 install libcudnn9-cuda-13" in calls
     assert log.rstrip().endswith("done: promotion-loop finished")
