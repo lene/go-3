@@ -258,13 +258,15 @@ def _positive_int(text: str) -> int:
     return value
 
 
-def _bucket(text: str) -> str:
+def bucket_name(text: str) -> str:
+    """`text` if it is the name of an S3 bucket, for an option of a parser."""
     if not BUCKET_NAME.fullmatch(text):
         raise argparse.ArgumentTypeError(f"{text} is not the name of an S3 bucket, without s3://")
     return text
 
 
-def _parser() -> argparse.ArgumentParser:
+def option_parser() -> argparse.ArgumentParser:
+    """The parser of the loop's options, whose names are the fields of LoopOptions."""
     parser = argparse.ArgumentParser(
         prog=PROGRAM,
         description="Run self-play, training and promotion matches until <promotions> "
@@ -312,21 +314,29 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--sbt", default=DEFAULT_SBT, help="the sbt command, e.g. 'sbt --client'")
     parser.add_argument(
         "--bucket",
-        type=_bucket,
+        type=bucket_name,
         help="the S3 model bucket that each promotion is published to (default: none)",
     )
     return parser
 
 
+def invalid_options(options: LoopOptions) -> str | None:
+    """Why the parsed `options` cannot run together, or None if they can."""
+    if options.match_games % 2:
+        return "--match-games must be even: each side is Black in half the games"
+    if not 0 <= options.threshold < options.match_games:
+        return "--threshold must be from 0 to one less than --match-games"
+    return None
+
+
 def main(argv: Sequence[str] | None = None, runner: Runner = run_command) -> None:
-    parser = _parser()
+    parser = option_parser()
     args = parser.parse_args(argv)
     # every option of the parser is a field of LoopOptions under the same name
     options = LoopOptions(**vars(args))
-    if options.match_games % 2:
-        parser.error("--match-games must be even: each side is Black in half the games")
-    if not 0 <= options.threshold < options.match_games:
-        parser.error("--threshold must be from 0 to one less than --match-games")
+    problem = invalid_options(options)
+    if problem is not None:
+        parser.error(problem)
     try:
         latest = run_loop(options, runner)
     except LoopError as error:

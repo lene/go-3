@@ -38,6 +38,24 @@ output "model_bucket_name" {
   value       = aws_s3_bucket.models.bucket
 }
 
+output "training_instance_profile_name" {
+  description = "Instance profile of the cloud-run training hosts."
+  value       = aws_iam_instance_profile.training.name
+}
+
+output "training_terminate_role_arn" {
+  description = "Role that the termination schedule of each cloud-run training host assumes."
+  value       = aws_iam_role.training_terminate.arn
+}
+
+output "training_limit_parameter_names" {
+  description = "SSM parameters of the cloud-run cost limits in USD: per run and per month."
+  value = {
+    run   = aws_ssm_parameter.training_run_limit.name
+    month = aws_ssm_parameter.training_month_limit.name
+  }
+}
+
 output "lambda_log_group_name" {
   description = "CloudWatch log group for the read-only Lambda function."
   value       = aws_cloudwatch_log_group.lambda.name

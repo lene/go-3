@@ -16,10 +16,10 @@ from go3d_training.loop import (
     SelfPlayStep,
     Step,
     TrainStep,
-    _parser,
     command,
     main,
     next_step,
+    option_parser,
     run_loop,
 )
 from go3d_training.store import (
@@ -185,18 +185,18 @@ def test_parallel_games_default_to_those_of_the_jvm():
 
 def test_parallel_games_of_the_command_line_default_to_those_of_the_jvm():
     # main builds LoopOptions from the parsed arguments, so the parser's default applies
-    arguments = _parser().parse_args(["--size", "5", "--promotions", "1"])
+    arguments = option_parser().parse_args(["--size", "5", "--promotions", "1"])
     assert arguments.parallel == DEFAULT_PARALLEL
 
 
 @pytest.mark.parametrize("size", [7, 9])
 def test_loop_runs_on_sizes_7_and_9(size):
-    assert _parser().parse_args(["--size", str(size), "--promotions", "1"]).size == size
+    assert option_parser().parse_args(["--size", str(size), "--promotions", "1"]).size == size
 
 
 def test_other_sizes_are_refused_naming_the_sizes(capsys):
     with pytest.raises(SystemExit) as exit_info:
-        _parser().parse_args(["--size", "11", "--promotions", "1"])
+        option_parser().parse_args(["--size", "11", "--promotions", "1"])
     assert exit_info.value.code == 2
     assert "5, 7, 9" in capsys.readouterr().err
 
@@ -280,13 +280,13 @@ def with_bucket(options: LoopOptions, **changes) -> LoopOptions:
 
 def test_without_a_bucket_nothing_is_published(options):
     assert options.bucket is None
-    assert _parser().parse_args(["--size", "5", "--promotions", "1"]).bucket is None
+    assert option_parser().parse_args(["--size", "5", "--promotions", "1"]).bucket is None
 
 
 @pytest.mark.parametrize("bucket", ["s3://go3d-models", "Models", ""])
 def test_bucket_that_is_not_a_bucket_name_is_refused_at_the_start(bucket, capsys):
     with pytest.raises(SystemExit) as exit_info:
-        _parser().parse_args(["--size", "5", "--promotions", "1", "--bucket", bucket])
+        option_parser().parse_args(["--size", "5", "--promotions", "1", "--bucket", bucket])
     assert exit_info.value.code == 2
     assert "not the name of an S3 bucket" in capsys.readouterr().err
 

@@ -446,6 +446,100 @@ step of its own (`publish of generation g to s3://<bucket>`); a failed publish s
 like any other step, with the promotion kept, and `PublishModels` by hand then catches up.
 Without `--bucket` the loop publishes nothing.
 
+#### Cloud training
+
+`cloud-run` runs one `promotion-loop` on a cloud GPU spot host, under the cost limits of the
+Terraform stack (`infra/terraform/go3d-readonly/training.tf`). It runs locally in `training/`,
+calls the AWS CLI with the operator's profile (no boto3, no static keys) and needs the stack
+applied and the size's promoted generations, generation 0 at least, published to the model
+bucket (it checks for `<size>/0/model.onnx` there). Every launch needs the user's approval,
+given for that run:
+
+```bash
+cd training
+uv run cloud-run --profile <profile> --commit "$(git rev-parse HEAD)" --hours 1 --dry-run \
+  -- --size 5 --promotions 1 --selfplay-games 20 --match-games 10
+uv run cloud-run --profile <profile> --commit <sha> --hours 9 -- --size 7 --promotions 1
+```
+
+The arguments after `--` go to `promotion-loop` unchanged and are checked as `promotion-loop`
+checks them (`option_parser` and `invalid_options`) before anything is launched; the host adds
+`--bucket <model bucket>`, so they may not contain it. The commit must be pushed to the
+repository the host clones.
+
+Before it launches, `cloud-run`
+
+- lists the training hosts (tag `go3d-training-run`) that are not terminated in every enabled
+  region, and stops there while there is one, or while a region cannot be listed;
+- then finds the usable offers in every enabled region: x86_64, an NVIDIA GPU with 6 GiB or more, 4
+  vCPUs and 16 GiB or more, a G family that the Deep Learning Base OSS Nvidia Driver GPU AMI
+  (Ubuntu 24.04) supports (`AMI_FAMILIES`), a region with a default VPC and a spot G quota
+  (`L-3819A6DF`) of at least the type's vCPUs, and an availability zone with a default subnet.
+  The region must also have the AMI. It prints the five cheapest, and how many regions an AWS
+  error excluded, and takes the cheapest current spot price over all (region, zone, type);
+- fixes the spot max price at `--price-factor` (default 1.2) times that price, rounded up, and
+  reserves `--hours` plus the 10 minutes after the deadline until the termination schedule
+  (below), times the max price plus the hourly rates of the 100 GiB gp3 root volume
+  (0.08 USD per GiB-month over 730 h) and the public IPv4 address (0.005 USD per hour), about
+  0.016 USD per hour together. It does not count the transfer between regions, a few tens of MB
+  per run, nor the rates of regions that differ from these by a few percent. It refuses a run
+  whose reservation is over the per-run limit, or that takes this month's reservations over the
+  monthly limit. The limits are the SSM parameters `/go3d/training/run-limit-usd` and
+  `/go3d/training/month-limit-usd` (Terraform variables `training_run_limit_usd`, 10, and
+  `training_month_limit_usd`, 30); the month's reservations are the ledger
+  `training/ledger/<yyyy-mm>.jsonl` in the model bucket, one line per run, counted in full and
+  at once, with no billing lag. The entry is written before the launch. A launch that fails
+  (no capacity, the quota used by other spot hosts) with no instance carrying the run id
+  releases its entry, and `cloud-run` tries the next of the five offers, each checked against
+  the limits again; when all fail, it exits with code 1 naming every attempt. If an instance
+  carries the run id all the same, it is terminated at once, keeps the reservation, and
+  `cloud-run` exits with code 1 naming it. A run that ends before its deadline keeps its full
+  reservation; to correct it, edit `training/ledger/<yyyy-mm>.jsonl` in the model bucket with
+  the admin profile (`aws s3 cp` it down and up again).
+
+`--dry-run` stops after these checks and writes and launches nothing. A refused run exits with
+code 1 and names the numbers, the running host or what it excluded (when no offer is left);
+options that are not valid, among them no `--commit`, `--hours` of 0 or less and loop arguments
+that `promotion-loop` refuses, print the usage and exit with code 2. Other options:
+`--environment staging` (the staging stack's role, parameters and bucket), `--stack-region`
+(default `eu-central-1`) and `--repository` (default `https://github.com/lene/go-3.git`). The
+run always uses the stack's model bucket, the one the host role may reach.
+
+After the launch it creates a one-time EventBridge Scheduler schedule in the host's region,
+`go3d-training-<run id>`, that terminates the host 10 minutes after its deadline and then
+deletes itself, through the Terraform role `go3d-training-terminate` (only
+`ec2:TerminateInstances` on instances with the tag `go3d-training-run`; the operator's profile
+needs `iam:PassRole` on it). This ends a host whose user data never runs or dies before it
+powers off. If the schedule cannot be created, `cloud-run` terminates the host at once,
+releases its reservation and tries the next offer; if it is stopped before the schedule exists
+(Ctrl-C or any error), it terminates the host first. A host that cannot be terminated is named,
+to terminate by hand. Each launch request has the client token `<run id>-<offer index>`, so a
+retried request starts no second host.
+
+The host is a one-time spot instance that terminates when it powers off
+(`InstanceInitiatedShutdownBehavior=terminate`, root volume deleted on termination) or when AWS
+interrupts it. It has the instance profile `go3d-training`, the security group `go3d-training`
+of its region's default VPC (no ingress, created by `cloud-run` if missing) and no SSH key;
+`aws ssm start-session --target <instance>` gives a shell. Its user data
+(`go3d_training/cloud_bootstrap.sh`) first arms the deadline, `--hours` after the launch, with
+`shutdown`, and powers off at once if that fails. Then it installs the JDK, cuDNN 9 if the AMI
+lacks it, uv and sbt, clones the repository at the commit, pulls `s3://<bucket>/<size>/` into
+`models/<size>/`, syncs the training environment and runs
+`promotion-loop ... --bucket <bucket>`. S3 calls go to the bucket's region, whatever the host's.
+The self-play records stay on the host and end with it.
+
+The host log (each step with its duration, the loop's output, the cause of the end) goes to
+`s3://<bucket>/training/logs/<run id>.log` every 5 minutes, 3 minutes before the deadline and
+at the end, also when the host is shut down or interrupted (its steps run in the background, so
+the TERM trap runs at once and ends the step). The host may write only the generations (`5/`,
+`7/`, `9/`) and `training/logs/` in the bucket, not the ledger. The run id is
+`<launch time>-<size>-<commit>`, e.g. `20261209T120000Z-7-be4b25e`, and `cloud-run` prints it
+with the commands to read the log and open a shell:
+
+```bash
+aws s3 cp s3://<bucket>/training/logs/<run id>.log -
+```
+
 ### Docker
 ```bash
 # Build Docker image

@@ -1,0 +1,144 @@
+# Cloud GPU training (training/go3d_training/cloud.py, `cloud-run`): only the global parts live
+# here. The launcher finds the cheapest spot offer in any enabled region and creates the per-region
+# security group `go3d-training` and the host's termination schedule itself; a host gets the
+# training role through its instance profile, the schedule assumes the terminate role, and the
+# launcher reads the two cost limits from SSM before every run.
+
+locals {
+  training_name             = "go3d-training${local.name_suffix}"
+  training_terminate_name   = "go3d-training-terminate${local.name_suffix}"
+  training_parameter_prefix = "/go3d${local.name_suffix}/training"
+  # the tag of every training host, whose value is the run id (RUN_TAG in cloud.py)
+  training_run_tag = "go3d-training-run"
+  # the host writes the promoted generations of the training sizes and its log, never the ledger
+  training_put_prefixes = ["5/*", "7/*", "9/*", "training/logs/*"]
+}
+
+data "aws_iam_policy_document" "training_assume_role" {
+  statement {
+    actions = ["sts:AssumeRole"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["ec2.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "training" {
+  name               = local.training_name
+  assume_role_policy = data.aws_iam_policy_document.training_assume_role.json
+  description        = "cloud-run training hosts: the model bucket and SSM Session Manager"
+
+  tags = {
+    Name = local.training_name
+  }
+}
+
+# The host pulls the promoted generations, publishes new ones (PublishModels, whose check of a
+# missing key needs ListBucket to get 404 instead of 403) and uploads its log. It cannot write the
+# ledger of cloud-run's reservations, whatever commit it runs.
+data "aws_iam_policy_document" "training_models" {
+  statement {
+    sid       = "ListModelBucket"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.models.arn]
+  }
+
+  statement {
+    sid       = "ReadModelObjects"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.models.arn}/*"]
+  }
+
+  statement {
+    sid       = "WriteGenerationsAndLogs"
+    actions   = ["s3:PutObject"]
+    resources = [for prefix in local.training_put_prefixes : "${aws_s3_bucket.models.arn}/${prefix}"]
+  }
+}
+
+resource "aws_iam_role_policy" "training_models" {
+  name   = "go3d-training-models"
+  role   = aws_iam_role.training.id
+  policy = data.aws_iam_policy_document.training_models.json
+}
+
+# a shell on the host without an SSH key or an open port
+resource "aws_iam_role_policy_attachment" "training_ssm" {
+  role       = aws_iam_role.training.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_instance_profile" "training" {
+  name = local.training_name
+  role = aws_iam_role.training.name
+
+  tags = {
+    Name = local.training_name
+  }
+}
+
+resource "aws_ssm_parameter" "training_run_limit" {
+  name        = "${local.training_parameter_prefix}/run-limit-usd"
+  description = "cloud-run refuses a run that reserves more (hours times the spot max price), in USD"
+  type        = "String"
+  value       = tostring(var.training_run_limit_usd)
+}
+
+resource "aws_ssm_parameter" "training_month_limit" {
+  name        = "${local.training_parameter_prefix}/month-limit-usd"
+  description = "cloud-run refuses a run that takes the month's reservations over this, in USD"
+  type        = "String"
+  value       = tostring(var.training_month_limit_usd)
+}
+
+# The one-time EventBridge Scheduler schedule that cloud-run creates with each host terminates it
+# 10 minutes after its deadline, whatever happens on the host: it may terminate training hosts
+# only, those with the run tag.
+data "aws_iam_policy_document" "training_terminate_assume_role" {
+  statement {
+    actions = ["sts:AssumeRole"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["scheduler.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+  }
+}
+
+resource "aws_iam_role" "training_terminate" {
+  name               = local.training_terminate_name
+  assume_role_policy = data.aws_iam_policy_document.training_terminate_assume_role.json
+  description        = "EventBridge Scheduler: terminates cloud-run training hosts after their deadline"
+
+  tags = {
+    Name = local.training_terminate_name
+  }
+}
+
+data "aws_iam_policy_document" "training_terminate" {
+  statement {
+    sid       = "TerminateTrainingHosts"
+    actions   = ["ec2:TerminateInstances"]
+    resources = ["arn:aws:ec2:*:${data.aws_caller_identity.current.account_id}:instance/*"]
+
+    condition {
+      test     = "Null"
+      variable = "aws:ResourceTag/${local.training_run_tag}"
+      values   = ["false"]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "training_terminate" {
+  name   = "go3d-training-terminate"
+  role   = aws_iam_role.training_terminate.id
+  policy = data.aws_iam_policy_document.training_terminate.json
+}

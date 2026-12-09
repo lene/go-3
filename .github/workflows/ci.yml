@@ -281,7 +281,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: shellcheck ci/*.sh
+      # the CI helpers and the user data of the cloud training hosts
+      - run: shellcheck ci/*.sh training/go3d_training/cloud_bootstrap.sh
       # the retry wrapper that every sbt step uses, against a fake sbt
       - run: bash ci/test-sbt-retry.sh
       - name: Every sbt step goes through ci/sbt-retry.sh
