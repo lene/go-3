@@ -121,20 +121,35 @@ JSON object; lines are never rewritten:
 | `candidate_wins_as_black`, `candidate_wins_as_white` | its wins by colour, each of `games / 2` |
 | `promoted` | `true` if the candidate was promoted |
 | `moved_to` | the candidate's new directory in the store, e.g. `5/1` or `5/rejected/1-2` |
-| `duration_seconds`, `finished` | the match's wall-clock time, and its end (ISO 8601, UTC) |
+| `duration_seconds`, `finished` | the match's wall-clock time (of a resumed match, its last run's only), and its end (ISO 8601, UTC) |
+
+While it plays, the match appends one line per finished game to the candidate's progress file
+`candidates/<g>/match-progress.jsonl`, a JSON object, so that `--resume` plays only the other
+games after an interruption. The file moves with the candidate's directory, to `<g>/` or
+`rejected/<g>-<attempt>/`, and is never published. A last line without its line end is
+incomplete and ignored.
+
+| Key | Value |
+|---|---|
+| `game` | the game's number, from 0; the candidate is Black in the even ones |
+| `candidate_is_black`, `candidate_won` | the candidate's colour and whether it won |
+| `seed`, `games`, `simulations` | the match settings, which a resumed match must have too |
 
 ### The model bucket
 
 The S3 bucket `go3d-models-<account>-<region>` (`-staging` appended on the staging stack;
 Terraform output `model_bucket_name`) holds the promoted part of the store under the keys of the
 local one: `<s>/<g>/model.onnx`, `model.pt` and `training.json` (when there is one; generation 0
-has none), and `<s>/matches.jsonl`. Nothing under `candidates/` or `rejected/` is uploaded, and
-no self-play record. `go3d.engine.PublishModels` uploads a local store to it
-(`docs/development.md`). A generation is immutable there too: a key the bucket has with the
-content of the local file (its MD5 against the object's ETag) is skipped, and if any key of a
-generation has another content the publish uploads nothing and fails, naming the key. The match
-log is replaced by the local one each time; the bucket is versioned, and the replaced versions
-expire after 30 days. Nothing is ever deleted from the bucket by the engine.
+has none), and `<s>/matches.jsonl`. Nothing under `candidates/` or `rejected/` is uploaded there,
+and no self-play record: a cloud training host mirrors those, with the match log and the
+generations, also one not published yet, to `training/state/<s>/` only, to resume an
+interrupted run (`docs/development.md`, Cloud training). `go3d.engine.PublishModels` uploads a
+local store to it (`docs/development.md`). A generation is immutable there too: a key the
+bucket has with the content of the local file (its MD5 against the object's ETag) is skipped,
+and if any key of a generation has another content the publish uploads nothing and fails,
+naming the key. The match log is replaced by the local one each time; the bucket is versioned,
+and the replaced versions expire after 30 days. Nothing is ever deleted from the bucket by the
+engine.
 
 `BotClient` plays a generation from the bucket with `--model-store s3://<bucket>`: it downloads
 `<s>/<g>/model.onnx` to a temporary file, loads it and deletes the file. Self-play, training and

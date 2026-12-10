@@ -201,13 +201,13 @@ def test_other_sizes_are_refused_naming_the_sizes(capsys):
     assert "5, 7, 9" in capsys.readouterr().err
 
 
-def test_match_command_has_the_attempt_as_seed(options):
+def test_match_command_has_the_attempt_as_seed_and_resumes_its_games(options):
     run = command(MatchStep(1, 3), options)
     assert run.cwd == options.repository
     expected = (
         "engine/runMain go3d.engine.Match --size 5 --generation 1 --games 4 --threshold 2 "
         f"--seed 3 --simulations 200 --parallel 32 --model-store {options.models.resolve()} "
-        "--device cpu"
+        "--device cpu --resume"
     )
     assert run.args == ["sbt", expected]
 

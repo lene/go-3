@@ -8,7 +8,7 @@ import org.scalatest.EitherValues.*
 import org.scalatest.TryValues.*
 
 import java.io.ByteArrayOutputStream
-import java.nio.file.{Files, Path}
+import java.nio.file.{Files, Path, StandardOpenOption}
 import java.util.Comparator
 import java.util.concurrent.atomic.AtomicInteger
 import scala.jdk.CollectionConverters.*
@@ -66,7 +66,7 @@ class TestMatch:
     }
 
   private def options(games: Int, threshold: Int): MatchOptions =
-    MatchOptions(5, 1, games, 1, threshold, 1L, 1, store.toString, Device.Cpu)
+    MatchOptions(5, 1, games, 1, threshold, 1L, 1, store.toString, Device.Cpu, false)
 
   private def logLines(dir: Path): List[Json] =
     val log = Match.logPath(dir, 5)
@@ -244,7 +244,8 @@ class TestMatch:
     Assertions.assertTrue(parallel.batches.opponent > 1, parallel.batches.toString)
 
   @Test def testReportGivesTheBatchesOfTheCandidateAndOfTheOpponent(): Unit =
-    val outcome = MatchOutcome(MatchResult(Seq()), true, 1, promotedDir, 0L, MeanBatches(1.5, 2.5))
+    val outcome =
+      MatchOutcome(MatchResult(Seq()), 0, true, 1, promotedDir, 0L, MeanBatches(1.5, 2.5))
     val report = outcome.report(options(4, 1), store, Device.Cpu, komi, komi)
     val batching = "positions per network call: 1.5 candidate, 2.5 opponent"
     Assertions.assertTrue(report.linesIterator.exists(_.endsWith(batching)), report)
@@ -274,6 +275,164 @@ class TestMatch:
     val seeds = (0 until 100).map(Match.gameSeed(options(100, 55), _))
     Assertions.assertEquals(seeds.length, seeds.distinct.length)
     Assertions.assertFalse(seeds.contains(SelfPlayRecord.gameSeed(1, 5, 1, 0)))
+
+  private def progressFile: Path = MatchProgress.path(store, options(4, 1))
+
+  /** The game numbers and results of the progress file `file`, with the lines' match options. */
+  private def progressLines(file: Path): List[(Int, Boolean, (Long, Int, Int))] =
+    Files.readAllLines(file).asScala.toList.map(parse(_).value).map(line =>
+      (
+        field[Int](line, "game"),
+        field[Boolean](line, "candidate_won"),
+        (field[Long](line, "seed"), field[Int](line, "games"), field[Int](line, "simulations"))
+      )
+    )
+
+  /** Records the games `numbers` of the match of `matchOptions` as won or lost by the candidate. */
+  private def record(matchOptions: MatchOptions, won: Boolean, numbers: Int*): Unit =
+    val lines = numbers.map(number =>
+      MatchProgress.line(matchOptions, number, GameResult(number % 2 == 0, won)).noSpaces + "\n"
+    )
+    Files.writeString(progressFile, lines.mkString)
+
+  private def counting(evaluator: Evaluator, calls: AtomicInteger): Evaluator = game =>
+    calls.incrementAndGet
+    evaluator.evaluate(game)
+
+  @Test def testEachFinishedGameIsRecordedAndMovesWithTheCandidate(): Unit =
+    withModels()
+    Match.run(options(4, 2), store, filler, attacker, komi).success.value
+    val moved = Match.rejectedDir(store, 5, 1, 1).resolve(MatchProgress.FileName)
+    val lines = progressLines(moved)
+    Assertions.assertEquals(List(0, 1, 2, 3), lines.map(_._1).sorted)
+    Assertions.assertEquals(List(false), lines.map(_._2).distinct)
+    Assertions.assertEquals(List((1L, 4, 1)), lines.map(_._3).distinct)
+
+  @Test def testResumedMatchPlaysOnlyTheUnrecordedGamesAndDecidesOnAll(): Unit =
+    withModels()
+    // the candidate loses every game it plays: its two wins are those recorded
+    val resumed = options(4, 1).copy(resume = true)
+    record(resumed, true, 0, 1)
+    val outcome = Match.run(resumed, store, filler, attacker, komi).success.value
+    val result = outcome.result
+    Assertions.assertEquals((2, 1, 1), (result.wins, result.winsAsBlack, result.winsAsWhite))
+    Assertions.assertEquals((2, 2), (outcome.recorded, outcome.played))
+    Assertions.assertTrue(outcome.promoted)
+    val line = onlyLine(store)
+    Assertions.assertEquals((4, 2), (field[Int](line, "games"), field[Int](line, "candidate_wins")))
+    val moved = promotedDir.resolve(MatchProgress.FileName)
+    Assertions.assertEquals(List(0, 1, 2, 3), progressLines(moved).map(_._1).sorted)
+    val report = outcome.report(resumed, store, Device.Cpu, komi, komi)
+    Assertions.assertTrue(report.contains(": 2 games in "), report)
+    Assertions.assertTrue(report.contains("2 more recorded by an earlier run"), report)
+
+  @Test def testResumedMatchIsTheMatchPlayedInOneRun(): Unit =
+    val match8 = options(8, 4).copy(simulations = 4, resume = true)
+    def lineOf(dir: Path, recorded: Seq[String]): Json =
+      Files.createDirectories(OnnxModel.generationDir(dir, 5, 0))
+      Files.createDirectories(OnnxModel.candidateDir(dir, 5, 1))
+      Files.writeString(MatchProgress.path(dir, match8), recorded.map(_ + "\n").mkString)
+      val centre = FakeEvaluator(Map(62 -> 2f), 0.0)
+      Match.run(match8, dir, centre, FakeEvaluator(Map(), 0.0), komi).success.value
+      onlyLine(dir).mapObject(_.remove("duration_seconds").remove("finished"))
+    val whole = store.resolve("whole")
+    val line = lineOf(whole, Seq())
+    val moved = whole.resolve(field[String](line, "moved_to")).resolve(MatchProgress.FileName)
+    val lines = Files.readAllLines(moved).asScala.toSeq
+    Assertions.assertEquals(line, lineOf(store.resolve("resumed"), lines.take(5)))
+
+  @Test def testPartialLastLineIsCutOffAndItsGamePlayedAgain(): Unit =
+    withModels()
+    val resumed = options(4, 1).copy(resume = true)
+    record(resumed, true, 0)
+    val partial = MatchProgress.line(resumed, 1, GameResult(false, true)).noSpaces.take(20)
+    Files.writeString(progressFile, partial, StandardOpenOption.APPEND)
+    val outcome = Match.run(resumed, store, filler, attacker, komi).success.value
+    Assertions.assertEquals((1, 3), (outcome.recorded, outcome.played))
+    Assertions.assertEquals(1, outcome.result.wins)
+    val moved = Match.rejectedDir(store, 5, 1, 1).resolve(MatchProgress.FileName)
+    Assertions.assertEquals(List(0, 1, 2, 3), progressLines(moved).map(_._1).sorted)
+
+  @Test def testProgressOfAnotherMatchFailsBeforeItPlays(): Unit =
+    val resumed = options(4, 1).copy(resume = true)
+    val others = Seq(resumed.copy(seed = 2), resumed.copy(games = 6), resumed.copy(simulations = 2))
+    others.foreach { other =>
+      withModels()
+      record(other, true, 0)
+      val calls = AtomicInteger()
+      val before = snapshot(store)
+      val error =
+        Match.run(resumed, store, counting(filler, calls), filler, komi).failure.exception
+      Assertions.assertTrue(error.getMessage.contains(progressFile.toString), error.getMessage)
+      Assertions.assertTrue(error.getMessage.contains("another match"), error.getMessage)
+      Assertions.assertEquals(0, calls.get)
+      Assertions.assertEquals(before, snapshot(store))
+    }
+
+  /** Runs a resumed match on a progress file of `text`, which must fail naming the file with
+    * `message`, without a network call or a change to the store.
+    */
+  private def failsBeforeItPlays(text: String, message: String): Unit =
+    withModels()
+    Files.writeString(progressFile, text)
+    val calls = AtomicInteger()
+    val before = snapshot(store)
+    val resumed = options(4, 1).copy(resume = true)
+    val error = Match.run(resumed, store, counting(filler, calls), filler, komi).failure.exception
+    Assertions.assertTrue(error.getMessage.contains(progressFile.toString), error.getMessage)
+    Assertions.assertTrue(error.getMessage.contains(message), error.getMessage)
+    Assertions.assertEquals(0, calls.get)
+    Assertions.assertEquals(before, snapshot(store))
+
+  @Test def testProgressOfAGameOutsideTheMatchFailsBeforeItPlays(): Unit =
+    val resumed = options(4, 1).copy(resume = true)
+    Seq(4, -1).foreach { number =>
+      val line = MatchProgress.line(resumed, number, GameResult(true, true)).noSpaces
+      failsBeforeItPlays(s"$line\n", s"records game $number of 4")
+    }
+
+  @Test def testProgressLineThatIsNotAGameFailsBeforeItPlays(): Unit =
+    failsBeforeItPlays("{\"game\": 0}\n", "is not a game of a match")
+
+  @Test def testParallelGamesEachRecordOneWholeLine(): Unit =
+    withModels()
+    val parallel = options(8, 4).copy(simulations = 4, parallel = 8)
+    val centre = FakeEvaluator(Map(62 -> 2f), 0.0)
+    Match.run(parallel, store, slow(centre), slow(FakeEvaluator(Map(), 0.0)), komi).success.value
+    val moved = store.resolve(field[String](onlyLine(store), "moved_to"))
+      .resolve(MatchProgress.FileName)
+    Assertions.assertEquals((0 until 8).toList, progressLines(moved).map(_._1).sorted)
+
+  @Test def testProgressFileWithoutResumeFailsBeforeItPlays(): Unit =
+    withModels()
+    record(options(4, 1), true, 0)
+    val calls = AtomicInteger()
+    val before = snapshot(store)
+    val error =
+      Match.run(options(4, 1), store, counting(filler, calls), filler, komi).failure.exception
+    Assertions.assertTrue(error.getMessage.contains(progressFile.toString), error.getMessage)
+    Assertions.assertTrue(error.getMessage.contains("--resume"), error.getMessage)
+    Assertions.assertEquals(0, calls.get)
+    Assertions.assertEquals(before, snapshot(store))
+
+  @Test def testResumedMatchWithEveryGameRecordedPlaysNone(): Unit =
+    withModels()
+    val resumed = options(4, 1).copy(resume = true)
+    record(resumed, false, 0, 1, 2, 3)
+    val calls = AtomicInteger()
+    val outcome = Match.run(resumed, store, counting(filler, calls), filler, komi).success.value
+    Assertions.assertEquals(0, calls.get)
+    Assertions.assertEquals((4, 0, 0), (outcome.recorded, outcome.played, outcome.result.wins))
+    Assertions.assertTrue(Files.isDirectory(Match.rejectedDir(store, 5, 1, 1)))
+
+  @Test def testProgressOfAnotherMatchExitsWithoutPlaying(): Unit =
+    withFixtureModels(store)
+    record(options(2, 1), true, 0)
+    val (code, _, error) =
+      executed(args(store, "--games", "4", "--simulations", "2", "--threshold", "1", "--resume")*)
+    Assertions.assertEquals(Cli.FailureExitCode, code)
+    Assertions.assertTrue(error.contains(progressFile.toString), error)
+    Assertions.assertEquals(List(), logLines(store))
 
   @Test def testFixtureModelsPlayAMatchAndReportIt(): Unit =
     withFixtureModels(store)

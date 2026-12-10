@@ -15,8 +15,10 @@ Managed resources:
 - Cloud GPU training (`training.tf`, `cloud-run` in `docs/development.md`):
   - the IAM role and instance profile `go3d-training` of the training hosts (output
     `training_instance_profile_name`): `s3:ListBucket` and `s3:GetObject` on the model bucket,
-    `s3:PutObject` only on `5/*`, `7/*`, `9/*` and `training/logs/*` (not on cloud-run's
-    ledger `training/ledger/*`), and `AmazonSSMManagedInstanceCore` for Session Manager;
+    `s3:PutObject` only on `5/*`, `7/*`, `9/*`, `training/logs/*` and `training/state/*`
+    (not on cloud-run's ledger `training/ledger/*`), `s3:DeleteObject` only on
+    `training/state/*` (the loop's state that a host mirrors, to resume a run), and
+    `AmazonSSMManagedInstanceCore` for Session Manager;
   - the role `go3d-training-terminate` (output `training_terminate_role_arn`), which the
     one-time EventBridge Scheduler schedule of each host assumes to terminate it 10 minutes
     after its deadline: `ec2:TerminateInstances` only on instances with the tag

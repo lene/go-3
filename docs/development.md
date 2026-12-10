@@ -354,14 +354,25 @@ not. Then the candidate's directory is renamed: to `models/<size>/g/` if it won,
 `models/<size>/rejected/g-<attempt>/`, the attempt counting from 1, which frees `candidates/g/` for
 the next try. The report gives the candidate's wins as Black and as White.
 
+Each game that finishes goes as one line to `candidates/g/match-progress.jsonl`
+([model-contract.md](model-contract.md), Storage), which moves with the candidate's directory.
+`--resume` finishes an interrupted match: it plays only the games that the file does not record
+(a game's seed comes from the match's seed and its number, so with `--parallel 1` on the CPU it
+is the same game whichever run plays it), then decides, logs and renames as a fresh match does,
+on all the games. The report gives the games played in this run and those recorded before, and
+the match log's `duration_seconds` is the time of this run only. A last line without its line end
+is cut off and its game played again; lines of a match with another seed, games or simulations
+fail before anything is played. Without `--resume` an existing progress file fails the match in
+the same way, as an existing record fails self-play.
+
 Options: `--games N` (default 100, an even number), `--threshold N` (default 55: promoted with
 56 wins or more), `--simulations N` (default 200), `--seed N` (default 1; the same seed and
 models give the same games with `--parallel 1` on the CPU), `--parallel N` (default 32; each
 model has a batching evaluator of its own), `--model-store DIR` and `--device cuda|cpu` as for
 self-play. The report also gives the games per hour and the positions per network call of each
 model. Options that are not valid exit with code 2. A promoted generation
-`g`, a missing candidate or generation `g - 1`, or a model that does not load plays, logs and
-renames nothing and exits with code 1.
+`g`, a missing candidate or generation `g - 1`, a model that does not load, or a progress file
+of another match or without `--resume` plays, logs and renames nothing and exits with code 1.
 
 `promotion-loop` chains self-play, training and the match until it has promoted `N`
 candidates. Run it in `training/`; the JVM steps run as `sbt "engine/runMain ..."` in the
@@ -374,13 +385,15 @@ uv run promotion-loop --size 5 --promotions 1
 
 With `p` the latest promoted generation, `g = p + 1` and `attempt` one more than the highest
 rejected attempt of `g` (1 if none), it works out the next step from the store and the records:
-the match if `candidates/g/` exists; else a self-play batch of `p` if `selfplay/<size>/p/` has fewer
-than `attempt` batches of records (batch `k` has seed `k` and `--resume`); else training of `g`.
-After a rejection, `p` thus plays another batch, which adds to its records, and `g` is
-retrained on the larger set; the match's seed is the attempt. A rerun after an interruption
-therefore goes on with the step that was interrupted. It stops after `--promotions N`
-promotions, and exits with code 1 after `--max-rejections K` (default 3) rejections in a row in
-the run, naming the candidate and the last match, or at the first step that fails.
+the match if `candidates/g/` exists (with `--resume`, which plays only the games an interrupted
+match left); else a self-play batch of `p` if `selfplay/<size>/p/` has fewer than `attempt`
+batches of records (batch `k` has seed `k` and `--resume`); else training of `g`. After a
+rejection, `p` thus plays another batch, which adds to its records, and `g` is retrained on the
+larger set; the match's seed is the attempt. A rerun after an interruption therefore goes on
+with the step that was interrupted; only an interrupted training starts over. It stops after
+`--promotions N` promotions, and exits with code 1 after `--max-rejections K` (default 3)
+rejections in a row in the run, naming the candidate and the last match, or at the first step
+that fails.
 
 Options: `--selfplay-games N` (default 200 per batch: keep it the same across runs, the batches
 are counted by it), `--match-games N` (default 100), `--threshold N` (default 55),
@@ -524,21 +537,49 @@ of its region's default VPC (no ingress, created by `cloud-run` if missing) and 
 (`go3d_training/cloud_bootstrap.sh`) first arms the deadline, `--hours` after the launch, with
 `shutdown`, and powers off at once if that fails. Then it installs the JDK, cuDNN 9 if the AMI
 lacks it, uv and sbt, clones the repository at the commit, pulls `s3://<bucket>/<size>/` into
-`models/<size>/`, syncs the training environment and runs
-`promotion-loop ... --bucket <bucket>`. S3 calls go to the bucket's region, whatever the host's.
-The self-play records stay on the host and end with it.
+`models/<size>/`, pulls the state of an earlier run of the size (below), syncs the training
+environment and runs `promotion-loop ... --bucket <bucket>`. S3 calls go to the bucket's region,
+whatever the host's.
 
 The host log (each step with its duration, the loop's output, the cause of the end) goes to
 `s3://<bucket>/training/logs/<run id>.log` every 5 minutes, 3 minutes before the deadline and
 at the end, also when the host is shut down or interrupted (its steps run in the background, so
 the TERM trap runs at once and ends the step). The host may write only the generations (`5/`,
-`7/`, `9/`) and `training/logs/` in the bucket, not the ledger. The run id is
+`7/`, `9/`), `training/logs/` and `training/state/` in the bucket, not the ledger. The run id is
 `<launch time>-<size>-<commit>`, e.g. `20261209T120000Z-7-be4b25e`, and `cloud-run` prints it
 with the commands to read the log and open a shell:
 
 ```bash
 aws s3 cp s3://<bucket>/training/logs/<run id>.log -
 ```
+
+A spot host can be reclaimed at any time, so the host mirrors the loop's unpublished state to
+`s3://<bucket>/training/state/<size>/`: `selfplay/` holds the size's self-play records of every
+generation (training reads those of the parent and the grandparent), `models/` the generations
+(among them one promoted but not published yet, which the next publish of the size uploads), the
+candidates, the rejected candidates and the match log; `<size>/` keeps only the published
+generations and match log. The push is two `aws s3 sync --delete` calls, the store first, then
+the larger records, each limited to 60 s, so a candidate that moved to `rejected/` or was
+promoted leaves `candidates/` in the state too; hidden files and directories (a record being
+written, training's staging directory) stay on the host. It runs with every log upload, 3
+minutes before the deadline and at every end of the run, but only once the state is pulled, so a
+run that ends earlier cannot empty it. A push that fails or times out is logged and the run goes
+on. At the end the host first stops the step and everything under it (TERM, and KILL after
+30 s), and the watcher's own push or upload, so that nothing writes the store or the bucket
+during the last push.
+
+Every 10 seconds the host also asks the instance metadata service (IMDSv2) for a spot
+interruption notice, which AWS gives 2 minutes ahead. On a notice it logs the action and its
+time, stops the loop step, pushes the state, uploads the log and powers off; a metadata service
+that does not answer counts as no notice, and the log says so once. A later `cloud-run` of the
+same size pulls the state after the promoted generations. Of the two match logs, which only
+grow, it keeps the longer if the shorter is its start; if they diverge (say, a promotion
+published from another store after the interrupted run), the pull fails, naming both, and the
+run ends without a push. Then `promotion-loop` goes on where the interrupted run stopped:
+self-play and the match with `--resume`, an interrupted training from the start (about 30 min
+on size 9). The relaunch is a manual `cloud-run`, approved like any other; nothing relaunches a
+host by itself. The state is never cleaned up, and a reservation of an interrupted run stays in
+the ledger in full.
 
 ### Docker
 ```bash

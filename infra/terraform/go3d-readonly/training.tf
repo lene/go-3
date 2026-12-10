@@ -10,8 +10,11 @@ locals {
   training_parameter_prefix = "/go3d${local.name_suffix}/training"
   # the tag of every training host, whose value is the run id (RUN_TAG in cloud.py)
   training_run_tag = "go3d-training-run"
-  # the host writes the promoted generations of the training sizes and its log, never the ledger
-  training_put_prefixes = ["5/*", "7/*", "9/*", "training/logs/*"]
+  # the host mirrors the loop's unpublished state there, to resume an interrupted run
+  training_state_prefix = "training/state/*"
+  # the host writes the promoted generations of the training sizes, its log and the loop's state,
+  # never the ledger
+  training_put_prefixes = ["5/*", "7/*", "9/*", "training/logs/*", local.training_state_prefix]
 }
 
 data "aws_iam_policy_document" "training_assume_role" {
@@ -36,8 +39,9 @@ resource "aws_iam_role" "training" {
 }
 
 # The host pulls the promoted generations, publishes new ones (PublishModels, whose check of a
-# missing key needs ListBucket to get 404 instead of 403) and uploads its log. It cannot write the
-# ledger of cloud-run's reservations, whatever commit it runs.
+# missing key needs ListBucket to get 404 instead of 403), uploads its log and mirrors the loop's
+# state, deleting there what the loop moved away, such as a rejected candidate. It cannot write
+# the ledger of cloud-run's reservations, whatever commit it runs.
 data "aws_iam_policy_document" "training_models" {
   statement {
     sid       = "ListModelBucket"
@@ -55,6 +59,12 @@ data "aws_iam_policy_document" "training_models" {
     sid       = "WriteGenerationsAndLogs"
     actions   = ["s3:PutObject"]
     resources = [for prefix in local.training_put_prefixes : "${aws_s3_bucket.models.arn}/${prefix}"]
+  }
+
+  statement {
+    sid       = "DeleteTrainingState"
+    actions   = ["s3:DeleteObject"]
+    resources = ["${aws_s3_bucket.models.arn}/${local.training_state_prefix}"]
   }
 }
 

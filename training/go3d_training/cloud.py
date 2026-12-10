@@ -16,9 +16,11 @@ Run from `training/` with the operator's AWS profile, e.g.
   `training/ledger/<yyyy-mm>.jsonl`, written before the launch and released if it fails, when
   the next offers are tried;
 - starts one host whose user data (`cloud_bootstrap.sh`) arms the deadline first, then clones
-  the repository at the commit, pulls the size's promoted generations from the model bucket,
-  runs the loop with the arguments after `--` and `--bucket <model bucket>`, uploads its log to
-  `training/logs/<run id>.log` and powers off, which terminates the host;
+  the repository at the commit, pulls the size's promoted generations from the model bucket
+  and the loop's state that an earlier run left in `training/state/<size>/`, runs the loop with
+  the arguments after `--` and `--bucket <model bucket>`, mirrors that state back and uploads
+  its log to `training/logs/<run id>.log` (also on a spot interruption notice) and powers off,
+  which terminates the host;
 - schedules, outside the host, its termination shortly after the deadline (EventBridge
   Scheduler), for a host whose user data never gets as far as the power-off.
 

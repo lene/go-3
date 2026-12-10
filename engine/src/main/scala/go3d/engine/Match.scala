@@ -18,12 +18,15 @@ import scala.util.{Failure, Success, Try, Using}
   * }}}
   *
   * The colours alternate, so each side is Black in half the games. Every game starts at the komi
-  * of the candidate, the komi refitted by training. The result is appended as a line to the match
-  * log `<store>/<size>/matches.jsonl`; then the candidate's directory `candidates/<g>/` is renamed
-  * to `<g>/` if it won, else to `rejected/<g>-<attempt>/`. Options that are not valid exit with
-  * [[Cli.BadOptionsExitCode]]; a promoted generation `g`, a missing candidate or generation
-  * `g - 1`, a model that does not load or a game that fails exit with [[Cli.FailureExitCode]]
-  * and play, log and rename nothing.
+  * of the candidate, the komi refitted by training. Each game that finishes is recorded in the
+  * candidate's [[MatchProgress]] file, which `--resume` reads to play only the other games. The
+  * result of all games is appended as a line to the match log `<store>/<size>/matches.jsonl`;
+  * then the candidate's directory `candidates/<g>/` is renamed to `<g>/` if it won, else to
+  * `rejected/<g>-<attempt>/`. Options that are not valid exit with [[Cli.BadOptionsExitCode]]; a
+  * promoted generation `g`, a missing candidate or generation `g - 1`, a model that does not load,
+  * a progress file without `--resume` or of another match, or a game that fails exit with
+  * [[Cli.FailureExitCode]] and log and rename nothing, keeping the games that finished in the
+  * progress file.
   */
 object Match:
   val RejectedDirName: String = "rejected"
@@ -65,8 +68,10 @@ object Match:
   /** Plays the match of `options` in the model store `store` with `candidate` and `opponent` at
     * `komi`, `parallel` games at a time, sharing one [[BatchingEvaluator]] per model, appends its
     * line to the match log, and promotes or sets aside the candidate's directory. The candidate's
-    * directory must exist and the generation must not be promoted yet: otherwise nothing is
-    * played, logged or renamed.
+    * directory must exist, the generation must not be promoted yet, and its [[MatchProgress]] file
+    * must be absent, or with `resume` of this match: otherwise nothing is played, logged or
+    * renamed. With `resume`, only the games that the file does not record are played, and the
+    * result counts every game.
     */
   def run(
       options: MatchOptions,
@@ -80,15 +85,19 @@ object Match:
     for
       _ <- notPromoted(store, options)
       _ <- if Files.isDirectory(source) then Success(()) else Failure(missing(source))
+      (progress, recorded) <- MatchProgress.open(store, options)
       start <- Game.start(options.size, komi)
-      (games, batches) <- playGames(options, candidate, opponent, start)
+      numbers = (0 until options.games).filterNot(recorded.contains)
+      (played, batches) <- playGames(options, candidate, opponent, start, numbers, progress)
       attempt <- nextAttempt(store, options)
+      games = (recorded ++ numbers.zip(played)).toSeq.sortBy(_._1).map(_._2)
       result = MatchResult(games)
       promoted = result.wins > options.threshold
       target =
         if promoted then OnnxModel.generationDir(store, options.size, options.generation)
         else rejectedDir(store, options.size, options.generation, attempt)
-      outcome = MatchOutcome(result, promoted, attempt, target, System.nanoTime - started, batches)
+      nanos = System.nanoTime - started
+      outcome = MatchOutcome(result, recorded.size, promoted, attempt, target, nanos, batches)
       _ <- if Files.exists(target) then Failure(exists(target)) else Success(())
       _ <- appendToLog(store, options, komi, outcome)
       _ <- Try(Files.createDirectories(target.getParent))
@@ -99,21 +108,24 @@ object Match:
   def gameSeed(options: MatchOptions, number: Int): Long =
     Parallel.seed(s"match/${options.seed}/${options.size}/${options.generation}/$number")
 
-  /** The games of `options` from `start`, `parallel` at a time, with each model behind a
-    * [[BatchingEvaluator]] of its own, and the positions per network call of each.
+  /** The games `numbers` of `options` from `start`, in their order, `parallel` at a time, with
+    * each model behind a [[BatchingEvaluator]] of its own, and the positions per network call of
+    * each. Each game is recorded in `progress` when it finishes.
     */
   private def playGames(
       options: MatchOptions,
       candidate: Evaluator,
       opponent: Evaluator,
-      start: Game
+      start: Game,
+      numbers: Seq[Int],
+      progress: MatchProgress
   ): Try[(Seq[GameResult], MeanBatches)] =
     Using.Manager { use =>
       val candidates = use(BatchingEvaluator(candidate, options.parallel))
       val opponents = use(BatchingEvaluator(opponent, options.parallel))
-      val games = Parallel.games(0 until options.games, options.parallel)(
-        playGame(options, candidates, opponents, start, _)
-      ).sequence
+      val games = Parallel.games(numbers, options.parallel) { number =>
+        playGame(options, candidates, opponents, start, number).flatTap(progress.append(number, _))
+      }.sequence
       games.map(_ -> MeanBatches(candidates.meanBatch, opponents.meanBatch))
     }.flatten
 
@@ -186,12 +198,13 @@ final case class MatchResult(games: Seq[GameResult]):
 /** The positions per network call on average of the candidate and of its opponent. */
 final case class MeanBatches(candidate: Double, opponent: Double)
 
-/** A match that was played: its result, whether the candidate was promoted, the attempt it was
-  * for that generation, the directory the candidate went to, the match's wall-clock time, and the
-  * batches its models evaluated.
+/** A match that was played: its result, the games of it that an earlier run recorded, whether the
+  * candidate was promoted, the attempt it was for that generation, the directory the candidate
+  * went to, the wall-clock time of this run, and the batches its models evaluated.
   */
 final case class MatchOutcome(
     result: MatchResult,
+    recorded: Int,
     promoted: Boolean,
     attempt: Int,
     target: Path,
@@ -199,6 +212,9 @@ final case class MatchOutcome(
     batches: MeanBatches
 ):
   private def seconds: Double = nanos / 1e9
+
+  /** The games that this run played, without those recorded before. */
+  def played: Int = result.games.length - recorded
 
   /** The line of the match log (`docs/model-contract.md`, Storage), finished at `finished`. */
   def logLine(options: MatchOptions, store: Path, komi: Double, finished: Instant): Json =
@@ -233,8 +249,9 @@ final case class MatchOutcome(
     val time = SelfPlaySummary.oneDecimal(seconds)
     val run =
       s"candidate ${options.generation} against generation $opponent of size ${options.size}"
-    val played = s"${options.simulations} simulations: ${options.games} games in $time s"
-    val perHour = SelfPlaySummary.oneDecimal(SelfPlaySummary.perHour(options.games, nanos))
+    val earlier = if recorded > 0 then s", $recorded more recorded by an earlier run" else ""
+    val games = s"${options.simulations} simulations: $played games in $time s$earlier"
+    val perHour = SelfPlaySummary.oneDecimal(SelfPlaySummary.perHour(played, nanos))
     val candidateBatch = SelfPlaySummary.oneDecimal(batches.candidate)
     val opponentBatch = SelfPlaySummary.oneDecimal(batches.opponent)
     val batching = s"positions per network call: $candidateBatch candidate, $opponentBatch opponent"
@@ -244,7 +261,7 @@ final case class MatchOutcome(
       if promoted then s"promoted with more than ${options.threshold} wins: $target"
       else s"rejected with ${options.threshold} wins or fewer: set aside to $target"
     Seq(
-      s"$run on ${device.name}, $played",
+      s"$run on ${device.name}, $games",
       s"$perHour games per hour, $batching",
       s"komi $komi, the candidate's; generation $opponent was made at komi $opponentKomi",
       s"candidate won ${result.wins} of ${options.games} games: $black, $white",

@@ -172,13 +172,16 @@ bucket) describes it.
 
 Cloud GPU training (`cloud-run`, [docs/development.md](docs/development.md), Cloud training)
 uses the same bucket: `training/ledger/<yyyy-mm>.jsonl` holds the cost reservation of every run
-launched in a month, `training/logs/<run-id>.log` the log of each host. The stack holds only the
-global parts of it (`infra/terraform/go3d-readonly/training.tf`): the instance role and profile
-`go3d-training` (the model bucket and SSM Session Manager), the role `go3d-training-terminate`
-that each host's one-time EventBridge Scheduler schedule assumes to terminate it after its
-deadline, and the per-run and monthly cost limits as SSM parameters. The hosts and their
-schedules are one-off, in whatever region is cheapest, made by the operator's `cloud-run`, not
-by Terraform.
+launched in a month, `training/logs/<run-id>.log` the log of each host, and
+`training/state/<size>/` the promotion loop's unpublished state (self-play records, candidates,
+rejected candidates, generations not published yet, match log), which a host mirrors every
+few minutes and on a spot interruption notice, so that the next run of the size resumes it. The
+stack holds only the global parts of it (`infra/terraform/go3d-readonly/training.tf`): the
+instance role and profile `go3d-training` (the model bucket and SSM Session Manager), the role
+`go3d-training-terminate` that each host's one-time EventBridge Scheduler schedule assumes to
+terminate it after its deadline, and the per-run and monthly cost limits as SSM parameters. The
+hosts and their schedules are one-off, in whatever region is cheapest, made by the operator's
+`cloud-run`, not by Terraform.
 
 ### S3 Lifecycle Policy
 

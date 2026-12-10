@@ -756,17 +756,36 @@ def test_user_data_quotes_the_settings() -> None:
     assert "set -- --size 5 --note 'a b'\n" in script
 
 
+IMDS = "http://imds.test"
+STATE = f"s3://{BUCKET}/training/state/5"
 STUBS = {
-    # every stub logs its call; git and uv act as far as the script needs
+    # every stub logs its call; git, uv, aws and curl act as far as the script needs
     "git": 'if [ "$1" = clone ]; then mkdir -p "$4/project" "$4/training";'
     ' echo sbt.version=1.13.1 > "$4/project/build.properties"; fi',
-    "uv": 'if [ "$1" = run ]; then trap \'kill "$s"; exit 143\' TERM;'
+    # FAKE_LOOP_DEAF: the loop and the process under it ignore TERM
+    "uv": 'if [ "$1" = run ]; then if [ -n "${FAKE_LOOP_DEAF:-}" ]; then trap "" TERM;'
+    " else trap 'kill \"$s\"; exit 143' TERM; fi;"
     ' sleep "${FAKE_LOOP_SECONDS:-0}" & s=$!; wait "$s"; exit "${FAKE_LOOP_EXIT:-0}"; fi',
     "ldconfig": 'if [ -z "${FAKE_NO_CUDNN:-}" ]; then echo libcudnn.so.9; fi',
     "dpkg": 'exit "${FAKE_DPKG_EXIT:-0}"',
     "shutdown": 'exit "${FAKE_SHUTDOWN_EXIT:-0}"',
+    # the pushes fail with FAKE_PUSH_EXIT, the pulls of the state with FAKE_PULL_EXIT; the pulls
+    # of the match logs write those of FAKE_*_LOG
+    "aws": 'case "$*" in "s3 sync --delete "*) exit "${FAKE_PUSH_EXIT:-0}" ;;'
+    ' "s3 sync "*) [ -z "${FAKE_PULL_EXIT:-}" ] || exit "$FAKE_PULL_EXIT" ;; esac;'
+    ' case "$*" in'
+    ' "s3 cp --recursive "*) [ -z "${FAKE_PUBLISHED_LOG:-}" ] || { mkdir -p "${@: -1}";'
+    ' printf %s "$FAKE_PUBLISHED_LOG" > "${@: -1}matches.jsonl"; } ;;'
+    ' "s3 sync "*"--include matches.jsonl "*) [ -z "${FAKE_STATE_LOG:-}" ] ||'
+    ' { mkdir -p "${@: -1}"; printf %s "$FAKE_STATE_LOG" > "${@: -1}matches.jsonl"; } ;; esac',
+    # the metadata service: a token, and the spot notice in the file FAKE_SPOT_NOTICE once it
+    # exists, else 404; FAKE_IMDS_DOWN: no answer
+    "curl": 'case "$*" in *"$GO3D_IMDS"/*) [ -z "${FAKE_IMDS_DOWN:-}" ] || exit 28 ;; esac;'
+    ' case "$*" in *"$GO3D_IMDS/latest/api/token") echo token ;;'
+    ' *"$GO3D_IMDS/latest/meta-data/spot/instance-action")'
+    ' cat "${FAKE_SPOT_NOTICE:-/nonexistent}" 2>/dev/null || exit 22 ;; esac',
 }
-STUBBED = ("aws", "apt-get", "curl", "tar", "poweroff", "nvidia-smi")
+STUBBED = ("apt-get", "tar", "poweroff", "nvidia-smi")
 
 
 @pytest.fixture
@@ -794,6 +813,7 @@ def start_bootstrap(host: Path, deadline: int, **env: str) -> subprocess.Popen[b
         "GO3D_WORK": str(host / "work"),
         "GO3D_LOG": str(host / "log" / "training.log"),
         "GO3D_CUDA_LIBRARIES": str(host / "cuda"),
+        "GO3D_IMDS": IMDS,
         **env,
     }
     return subprocess.Popen(["bash", str(script)], env=environment)
@@ -815,8 +835,23 @@ def uploads(calls: list[str]) -> list[str]:
     return [call for call in calls if call.startswith("aws s3 cp --only-show-errors")]
 
 
+def pushes(calls: list[str]) -> list[str]:
+    return [call for call in calls if call.startswith("aws s3 sync --delete")]
+
+
 def in_an_hour() -> int:
     return int(time.time()) + 3600
+
+
+def wait_for_the_loop(host: Path) -> None:
+    """Wait until the stubbed host runs the loop."""
+    log = host / "log" / "training.log"
+    started = time.monotonic()
+    while not (
+        log.is_file() and log.read_text().rstrip().endswith("go3d-training: promotion-loop")
+    ):
+        assert time.monotonic() - started < 60, "the loop did not start"
+        time.sleep(0.1)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
@@ -868,8 +903,12 @@ def test_bootstrap_logs_and_uploads_shortly_before_the_deadline(host: Path) -> N
 @pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
 def test_bootstrap_uploads_the_log_every_few_watches(host: Path) -> None:
     # 5 watches of 1 s are due after 5 s; the loop leaves a loaded runner three times that
-    calls, log = bootstrap(host, in_an_hour(), FAKE_LOOP_SECONDS="15", GO3D_WATCH_SECONDS="1")
+    calls, log = bootstrap(
+        host, in_an_hour(), FAKE_LOOP_SECONDS="15", GO3D_WATCH_SECONDS="1", GO3D_UPLOAD_TICKS="5"
+    )
     assert len(uploads(calls)) >= 2
+    # the state goes up with the log, and at the end
+    assert len(pushes(calls)) >= 4
     assert "deadline:" not in log
     assert log.rstrip().endswith("done: promotion-loop finished")
 
@@ -886,13 +925,7 @@ def test_bootstrap_powers_off_when_the_deadline_cannot_be_armed(host: Path) -> N
 @pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
 def test_bootstrap_logs_and_uploads_an_interruption_at_once(host: Path) -> None:
     process = start_bootstrap(host, in_an_hour(), FAKE_LOOP_SECONDS="120")
-    log = host / "log" / "training.log"
-    started = time.monotonic()
-    while not (
-        log.is_file() and log.read_text().rstrip().endswith("go3d-training: promotion-loop")
-    ):
-        assert time.monotonic() - started < 60, "the loop did not start"
-        time.sleep(0.1)
+    wait_for_the_loop(host)
     process.send_signal(signal.SIGTERM)
     process.wait(timeout=30)
     calls, text = outcome(host)
@@ -900,6 +933,167 @@ def test_bootstrap_logs_and_uploads_an_interruption_at_once(host: Path) -> None:
     assert len(uploads(calls)) == 1
     assert calls[-2] == uploads(calls)[0]
     assert calls[-1] == "poweroff"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_pulls_the_state_after_the_generations_and_pushes_it_at_the_end(
+    host: Path,
+) -> None:
+    calls, log = bootstrap(host, in_an_hour())
+    work = host / "work" / "go-3"
+    region = "--only-show-errors --region eu-central-1"
+    pulls = [
+        f"aws s3 sync {region} {STATE}/selfplay/ {work}/selfplay/5/",
+        f"aws s3 sync {region} --exclude matches.jsonl {STATE}/models/ {work}/models/5/",
+        f"aws s3 sync {region} --exclude * --include matches.jsonl {STATE}/models/ "
+        f"{host / 'work' / 'state'}/",
+    ]
+    generations = next(i for i, call in enumerate(calls) if call.startswith("aws s3 cp --rec"))
+    assert calls[generations + 1 : generations + 4] == pulls
+    hidden = "--exclude .* --exclude */.*"
+    # the small store first, the generations promoted but not published yet included
+    assert pushes(calls) == [
+        f"aws s3 sync --delete {region} --exclude * --include [0-9]*/* --include candidates/* "
+        f"--include rejected/* --include matches.jsonl {hidden} {work}/models/5/ {STATE}/models/",
+        f"aws s3 sync --delete {region} {hidden} {work}/selfplay/5/ {STATE}/selfplay/",
+    ]
+    # the state goes up before the last line of the log
+    assert calls[-4:-2] == pushes(calls)
+    assert "state: 0 self-play records, 0 interrupted matches" in log
+    assert log.rstrip().endswith("done: promotion-loop finished")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_ended_before_the_pull_does_not_push_the_state(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), FAKE_NO_CUDNN="1", FAKE_DPKG_EXIT="1")
+    assert "failed: installing cuDNN 9" in log
+    assert pushes(calls) == []
+
+
+@pytest.mark.parametrize(
+    ("published", "state", "kept"),
+    [
+        ("a\n", "a\nb\n", "a\nb\n"),
+        ("a\nb\n", "a\n", "a\nb\n"),
+        ("", "a\n", "a\n"),
+        ("a\n", "", "a\n"),
+    ],
+)
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_keeps_the_longer_match_log(
+    host: Path, published: str, state: str, kept: str
+) -> None:
+    bootstrap(host, in_an_hour(), FAKE_PUBLISHED_LOG=published, FAKE_STATE_LOG=state)
+    assert (host / "work" / "go-3" / "models" / "5" / "matches.jsonl").read_text() == kept
+
+
+@pytest.mark.parametrize(("published", "state"), [("a\nb\n", "a\nc\nd\n"), ("a\nb\n", "a\nc\n")])
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_fails_on_match_logs_that_diverge(host: Path, published: str, state: str) -> None:
+    calls, log = bootstrap(host, in_an_hour(), FAKE_PUBLISHED_LOG=published, FAKE_STATE_LOG=state)
+    names = f"s3://{BUCKET}/5/matches.jsonl and {STATE}/models/matches.jsonl differ"
+    assert f"the match logs {names}: neither continues the other" in log
+    assert f"failed: pulling the state {STATE}/, exit code 1" in log
+    assert (host / "work" / "go-3" / "models" / "5" / "matches.jsonl").read_text() == published
+    assert pushes(calls) == []
+    assert calls[-1] == "poweroff"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_ends_when_the_state_cannot_be_pulled(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), FAKE_PULL_EXIT="1")
+    assert log.rstrip().endswith(f"failed: pulling the state {STATE}/, exit code 1")
+    assert not any(call.startswith("uv run") for call in calls)
+    assert pushes(calls) == []
+    assert calls[-1] == "poweroff"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_kills_a_loop_that_ignores_the_interruption(host: Path) -> None:
+    process = start_bootstrap(
+        host, in_an_hour(), FAKE_LOOP_SECONDS="113", FAKE_LOOP_DEAF="1", GO3D_STOP_SECONDS="2"
+    )
+    wait_for_the_loop(host)
+    process.send_signal(signal.SIGTERM)
+    assert process.wait(timeout=30) == 1
+    # the sleep under the loop's process got the KILL too
+    left = subprocess.run(["pgrep", "-f", "^sleep 113$"], capture_output=True, text=True)
+    assert left.stdout == ""
+    calls, log = outcome(host)
+    assert log.rstrip().splitlines()[-1].split(": ", 1)[1].startswith("interrupted:")
+    assert calls[-4:-2] == pushes(calls)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_pushes_the_state_shortly_before_the_deadline(host: Path) -> None:
+    # the warning is due 3 s after the start, the loop ends after 8 s
+    calls, log = bootstrap(
+        host,
+        int(time.time()) + 120,
+        FAKE_LOOP_SECONDS="8",
+        GO3D_WATCH_SECONDS="1",
+        GO3D_DEADLINE_MARGIN="117",
+    )
+    assert "deadline: the run is still going" in log
+    # once with the warning, once at the end
+    assert len(pushes(calls)) == 4
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_goes_on_when_a_push_fails(host: Path) -> None:
+    calls, log = bootstrap(
+        host,
+        in_an_hour(),
+        FAKE_LOOP_SECONDS="6",
+        FAKE_PUSH_EXIT="1",
+        GO3D_WATCH_SECONDS="1",
+        GO3D_UPLOAD_TICKS="2",
+    )
+    assert f"the push of the records to {STATE}/selfplay/ failed" in log
+    assert f"the push of the store to {STATE}/models/ failed" in log
+    assert len(pushes(calls)) >= 4
+    assert log.rstrip().endswith("done: promotion-loop finished")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_ends_the_run_on_a_spot_interruption_notice(host: Path) -> None:
+    notice = host / "spot-notice"
+    process = start_bootstrap(
+        host,
+        in_an_hour(),
+        FAKE_LOOP_SECONDS="120",
+        GO3D_WATCH_SECONDS="1",
+        FAKE_SPOT_NOTICE=str(notice),
+    )
+    wait_for_the_loop(host)
+    started = time.monotonic()
+    notice.write_text('{"action": "terminate", "time": "2026-12-10T10:02:00Z"}')
+    assert process.wait(timeout=30) == 1
+    assert time.monotonic() - started < 30
+    calls, log = outcome(host)
+    lines = [line.split(": ", 1)[1] for line in log.rstrip().splitlines() if ": " in line]
+    assert any(
+        line.startswith("spot interruption: AWS reclaims the host at 2026-12-10T10:02:00Z")
+        for line in lines
+    )
+    assert lines[-1].startswith("interrupted:")
+    # the loop step stops, the state goes up, then the log, then the power-off
+    assert calls[-4:-2] == pushes(calls)
+    assert calls[-2] == uploads(calls)[-1]
+    assert calls[-1] == "poweroff"
+    token = f"curl -fs --max-time 2 -X PUT -H X-aws-ec2-metadata-token-ttl-seconds: 60 {IMDS}"
+    assert f"{token}/latest/api/token" in calls
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_without_a_metadata_service_sees_no_notice(host: Path) -> None:
+    calls, log = bootstrap(
+        host, in_an_hour(), FAKE_LOOP_SECONDS="3", GO3D_WATCH_SECONDS="1", FAKE_IMDS_DOWN="1"
+    )
+    assert sum(call.endswith(f"{IMDS}/latest/api/token") for call in calls) >= 2
+    assert log.count(f"the instance metadata service {IMDS} does not answer") == 1
+    assert "spot interruption" not in log
+    assert log.rstrip().endswith("done: promotion-loop finished")
 
 
 # the AWS CLI runner
