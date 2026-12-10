@@ -5,9 +5,12 @@
 # --bucket included, as the positional parameters.
 #
 # It arms the deadline first, then installs the JDK, sbt and uv, clones the repository at the
-# commit, pulls the size's promoted generations from the model bucket, runs the loop and powers
-# off, which terminates the host. The log goes to s3://$BUCKET/training/logs/$RUN_ID.log every
-# few minutes, shortly before the deadline and at the end, with the cause of the end.
+# commit, pulls the size's promoted generations from the model bucket and the loop's state that an
+# earlier run left, runs the loop and powers off, which terminates the host. The log goes to
+# s3://$BUCKET/training/logs/$RUN_ID.log, and the loop's unpublished state (self-play records,
+# candidates, rejected candidates, match log) to s3://$BUCKET/training/state/$SIZE/, every few
+# minutes, shortly before the deadline and at the end, with the cause of the end in the log. A
+# spot interruption notice ends the run at once, so that its state reaches the bucket.
 #
 # The deadline first, from DEADLINE alone (unset, it is now): the power-off terminates the host,
 # whatever happens after this line. A host whose deadline cannot be armed does not run.
@@ -26,10 +29,19 @@ set -uo pipefail
 # GO3D_*: the tests run the script in a directory of their own, with stubs of the commands
 WORK=${GO3D_WORK:-/opt/go3d}
 LOG=${GO3D_LOG:-/var/log/go3d-training.log}
-WATCH_SECONDS=${GO3D_WATCH_SECONDS:-60}
-# the log goes up this many seconds before the deadline, and every UPLOAD_TICKS watches
+# a watch looks for a spot interruption notice, which comes 2 minutes before the interruption
+WATCH_SECONDS=${GO3D_WATCH_SECONDS:-10}
+# the log and the state go up this many seconds before the deadline, and every UPLOAD_TICKS
+# watches: 5 minutes
 DEADLINE_MARGIN=${GO3D_DEADLINE_MARGIN:-180}
-UPLOAD_TICKS=5
+UPLOAD_TICKS=${GO3D_UPLOAD_TICKS:-30}
+# the instance metadata service, over HTTP on the link-local address
+IMDS=${GO3D_IMDS:-http://169.254.169.254}
+IMDS_TIMEOUT=2
+# a stopped step gets this long after TERM to end, before KILL
+STOP_SECONDS=${GO3D_STOP_SECONDS:-30}
+# the time limit of one sync of a push, so that a hung one leaves time for the next
+PUSH_SECONDS=60
 UV_VERSION=0.13.7
 JDK_PACKAGE=openjdk-21-jdk-headless
 # ONNX Runtime GPU 1.32 (build.sbt) loads CUDA 13, which the AMI has, and cuDNN 9
@@ -39,6 +51,17 @@ CUDA_LIBRARIES=${GO3D_CUDA_LIBRARIES:-/usr/local/cuda/lib64}
 APT_LOCK_TIMEOUT=600
 CHECKOUT=$WORK/go-3
 LOG_URI=s3://$BUCKET/training/logs/$RUN_ID.log
+# the loop's store and records of the size, as promotion-loop finds them from training/
+MODELS=$CHECKOUT/models/$SIZE
+RECORDS=$CHECKOUT/selfplay/$SIZE
+MATCH_LOG=matches.jsonl
+STATE_URI=s3://$BUCKET/training/state/$SIZE
+# there once the state is pulled: before that, a push with --delete would empty the state
+STATE_PULLED=$WORK/state-pulled
+# where the pull puts the state's match log, to compare it with the published one
+STATE_COPY=$WORK/state
+# a candidate's record of the games of its match that finished (go3d.engine.MatchProgress)
+PROGRESS_FILE=match-progress.jsonl
 
 export HOME=${HOME:-/root}
 # S3 calls go to the bucket's region, whatever the host's region
@@ -59,6 +82,63 @@ upload_log() {
     log "the upload of the log to $LOG_URI failed"
 }
 
+# mirror <source> <destination> [<filter>...]: the files that differ, from the source to the
+# destination, which loses the files that the source does not have; a sync that takes more than
+# PUSH_SECONDS fails
+mirror() {
+  local source=$1 destination=$2
+  shift 2
+  timeout -k 5 "$PUSH_SECONDS" aws s3 sync --delete --only-show-errors --region "$BUCKET_REGION" \
+    "$@" "$source" "$destination"
+}
+
+# mirrors the store's part that is not published yet (the generations, also one promoted but not
+# published yet, candidates, rejected candidates, the match log), then the larger records, to the
+# state. Hidden files and directories are partial: a record being written, the staging directory
+# of training. A failed push is logged, and the next one catches up.
+push_state() {
+  local hidden=(--exclude '.*' --exclude '*/.*')
+  if [ ! -e "$STATE_PULLED" ]; then return 0; fi
+  mirror "$MODELS/" "$STATE_URI/models/" --exclude '*' --include '[0-9]*/*' \
+    --include 'candidates/*' --include 'rejected/*' --include "$MATCH_LOG" "${hidden[@]}" ||
+    log "the push of the store to $STATE_URI/models/ failed"
+  mirror "$RECORDS/" "$STATE_URI/selfplay/" "${hidden[@]}" ||
+    log "the push of the records to $STATE_URI/selfplay/ failed"
+}
+
+# descendants <pid>: every process under it
+descendants() {
+  local pid
+  for pid in $(pgrep -P "$1"); do
+    echo "$pid"
+    descendants "$pid"
+  done
+}
+
+# running <pid>...: whether one of the processes runs (a zombie has ended)
+running() {
+  local pid state
+  for pid in "$@"; do
+    state=$(ps -o stat= -p "$pid" 2>/dev/null) && [ "${state:0:1}" != Z ] && return 0
+  done
+  return 1
+}
+
+# stop <pid>: TERM to the process and everything under it, then KILL to those that still run
+# after STOP_SECONDS
+stop() {
+  local pids waited=0 pid
+  mapfile -t pids < <(echo "$1"; descendants "$1")
+  kill -TERM "${pids[@]}" 2>/dev/null
+  while running "${pids[@]}" && [ "$waited" -lt "$STOP_SECONDS" ]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  for pid in "${pids[@]}"; do
+    if running "$pid"; then kill -KILL "$pid" 2>/dev/null; fi
+  done
+}
+
 finished=
 watcher=
 child=
@@ -66,33 +146,60 @@ child=
 finish() {
   if [ -n "$finished" ]; then return; fi
   finished=1
+  # the watcher's own push or upload would race the last ones
+  if [ -n "$watcher" ]; then stop "$watcher"; fi
+  push_state
   log "$1"
-  if [ -n "$watcher" ]; then kill "$watcher" 2>/dev/null; fi
   upload_log
   poweroff
   exit "${2:-0}"
 }
 # bash runs a trap only once the foreground command ends, so the steps run in the background,
-# and an interruption ends the step's command and its children before the last line of the log
+# and an interruption ends the step's command and everything under it (the loop's sbt and JVM
+# among them, which write the store) before the state is pushed
 interrupted() {
-  if [ -n "$child" ]; then
-    pkill -TERM -P "$child"
-    kill -TERM "$child" 2>/dev/null
-  fi
+  if [ -n "$child" ]; then stop "$child"; fi
   finish "interrupted: the host shuts down (deadline or spot interruption)" 1
 }
 trap interrupted TERM
 
-# uploads the log every few minutes, and with a last line shortly before the deadline
+# a token of the instance metadata service (IMDSv2)
+imds_token() {
+  curl -fs --max-time "$IMDS_TIMEOUT" -X PUT \
+    -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' "$IMDS/latest/api/token"
+}
+
+# spot_notice <token>: the spot interruption notice, {"action": ..., "time": ...}, if AWS sent
+# one; the metadata service answers 404 without it
+spot_notice() {
+  curl -fs --max-time "$IMDS_TIMEOUT" -H "X-aws-ec2-metadata-token: $1" \
+    "$IMDS/latest/meta-data/spot/instance-action"
+}
+
+# pushes the state and uploads the log every few minutes, and with a last line shortly before the
+# deadline; on a spot interruption notice, it ends the run through the TERM trap of the main shell
 watch_deadline() {
-  local ticks=0 warned=
+  local ticks=0 warned='' silent='' token notice at
   while sleep "$WATCH_SECONDS"; do
     ticks=$((ticks + 1))
+    if ! token=$(imds_token); then
+      if [ -z "$silent" ]; then
+        silent=1
+        log "the instance metadata service $IMDS does not answer: no spot notice can be seen"
+      fi
+    elif notice=$(spot_notice "$token") && [ -n "$notice" ]; then
+      at=$(printf '%s' "$notice" | sed -n 's/.*"time" *: *"\([^"]*\)".*/\1/p')
+      log "spot interruption: AWS reclaims the host at ${at:-an unknown time} ($notice)"
+      kill -TERM $$
+      return
+    fi
     if [ -z "$warned" ] && [ "$(date +%s)" -ge $((DEADLINE - DEADLINE_MARGIN)) ]; then
       warned=1
       log "deadline: the run is still going, the host powers off at $(date -u -d "@$DEADLINE")"
+      push_state
       upload_log
     elif [ $((ticks % UPLOAD_TICKS)) -eq 0 ]; then
+      push_state
       upload_log
     fi
   done
@@ -154,7 +261,41 @@ install_sbt() {
 
 pull_models() {
   aws s3 cp --recursive --only-show-errors --region "$BUCKET_REGION" \
-    "s3://$BUCKET/$SIZE/" "$CHECKOUT/models/$SIZE/"
+    "s3://$BUCKET/$SIZE/" "$MODELS/"
+}
+
+# merge_match_logs <published> <mirrored>: the match log only grows, so of the published one and
+# that of the state the longer is the later, if the shorter is its start; else the pull fails
+merge_match_logs() {
+  local published=$1 mirrored=$2 longer shorter
+  if [ ! -f "$mirrored" ]; then return 0; fi
+  if [ ! -f "$published" ]; then cp "$mirrored" "$published"; return; fi
+  if [ "$(wc -c <"$mirrored")" -gt "$(wc -c <"$published")" ]; then
+    longer=$mirrored shorter=$published
+  else
+    longer=$published shorter=$mirrored
+  fi
+  if ! head -c "$(wc -c <"$shorter")" "$longer" | cmp -s - "$shorter"; then
+    log "the match logs s3://$BUCKET/$SIZE/$MATCH_LOG and $STATE_URI/models/$MATCH_LOG differ:" \
+      "neither continues the other"
+    return 1
+  fi
+  if [ "$longer" = "$mirrored" ]; then cp "$mirrored" "$published"; fi
+}
+
+# the state that an earlier run of the size pushed, none for a fresh size
+pull_state() {
+  mkdir -p "$RECORDS" "$MODELS" &&
+    aws s3 sync --only-show-errors --region "$BUCKET_REGION" \
+      "$STATE_URI/selfplay/" "$RECORDS/" &&
+    aws s3 sync --only-show-errors --region "$BUCKET_REGION" --exclude "$MATCH_LOG" \
+      "$STATE_URI/models/" "$MODELS/" &&
+    aws s3 sync --only-show-errors --region "$BUCKET_REGION" --exclude '*' \
+      --include "$MATCH_LOG" "$STATE_URI/models/" "$STATE_COPY/" &&
+    merge_match_logs "$MODELS/$MATCH_LOG" "$STATE_COPY/$MATCH_LOG" || return
+  log "state: $(find "$RECORDS" -name '*.json' | wc -l) self-play records," \
+    "$(find "$MODELS" -path "*/candidates/*/$PROGRESS_FILE" | wc -l) interrupted matches"
+  touch "$STATE_PULLED"
 }
 
 # a step runs in a subshell of its own, so its cd stays there, and an interruption reaches uv
@@ -180,6 +321,7 @@ step "installing uv $UV_VERSION" install_uv
 step "cloning $REPOSITORY at $COMMIT" clone
 step "installing sbt" install_sbt
 step "pulling s3://$BUCKET/$SIZE/" pull_models
+step "pulling the state $STATE_URI/" pull_state
 step "syncing the training environment" sync_training
 step "promotion-loop" promotion_loop "$@"
 finish "done: promotion-loop finished"

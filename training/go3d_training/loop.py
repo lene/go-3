@@ -5,8 +5,8 @@ model store, the self-play records and the match log, so that a loop that was in
 where it stopped when it is started again. With `p` the latest promoted generation, `g = p + 1`
 and `attempt` one more than the highest attempt of `g` that a match rejected (1 if none):
 
-- a candidate for `g` exists: its match against `p` (`go3d.engine.Match`), which promotes it or
-  sets it aside;
+- a candidate for `g` exists: its match against `p` (`go3d.engine.Match --resume`, which plays
+  only the games that an interrupted match left unplayed), which promotes it or sets it aside;
 - `p` has fewer than `attempt` batches of self-play records: the next batch, whose seed is its
   number (`go3d.engine.SelfPlay --resume`, which finishes an interrupted batch);
 - else: training of the candidate for `g` on the larger record set (`train-generation`).
@@ -199,7 +199,8 @@ def _absolute(path: Path) -> str:
 
 
 def _engine(step: Step, options: LoopOptions, main: str, args: list[str]) -> Command:
-    resume = ["--resume"] if isinstance(step, SelfPlayStep) else []
+    # self-play and the match go on where an interrupted run of the same step stopped
+    resume = ["--resume"] if isinstance(step, SelfPlayStep | MatchStep) else []
     arguments = " ".join([f"{ENGINE_MAIN}.{main}", *args, *resume])
     return Command(step, [*shlex.split(options.sbt), arguments], options.repository)
 

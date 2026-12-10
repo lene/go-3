@@ -9,7 +9,8 @@ import scala.util.Try
   * of size `size` and the promoted generation before it, with `simulations` per move, from the
   * model store `modelStore` on `device`. The candidate is promoted when it wins more than
   * `threshold` games. `seed` and the game number make each game; `parallel` games are played at
-  * the same time.
+  * the same time. With `resume`, the games that the candidate's progress file records already are
+  * not played again, which finishes an interrupted match.
   */
 final case class MatchOptions(
     size: Int,
@@ -20,7 +21,8 @@ final case class MatchOptions(
     seed: Long,
     parallel: Int,
     modelStore: String,
-    device: Device
+    device: Device,
+    resume: Boolean
 ):
   /** The promoted generation that the candidate plays. */
   def opponent: Int = generation - 1
@@ -43,7 +45,9 @@ object MatchOptions:
       |                       (default ${SelfPlayOptions.DefaultParallel}; 1 to reproduce a match)
       |  --model-store DIR    directory of the model generations (default models)
       |  --device cuda|cpu    where the networks run; cuda falls back to the CPU with a warning
-      |                       when the CUDA provider cannot load (default cuda)""".stripMargin
+      |                       when the CUDA provider cannot load (default cuda)
+      |  --resume             play only the games that the candidate's progress file does not
+      |                       record yet, to finish an interrupted match""".stripMargin
 
   /** Whether `args` ask for the usage, as scallop's `--help` does. */
   def asksForHelp(args: Seq[String]): Boolean = Cli.asksForHelp(Arguments(args))
@@ -80,7 +84,8 @@ object MatchOptions:
         arguments.seed(),
         parallel,
         arguments.modelStore(),
-        device
+        device,
+        arguments.resume()
       )
     }
 
@@ -95,6 +100,7 @@ object MatchOptions:
     val parallel = opt[Int](default = Some(SelfPlayOptions.DefaultParallel))
     val modelStore = opt[String](default = Some(SelfPlayOptions.DefaultModelStore))
     val device = opt[String](default = Some(SelfPlayOptions.DefaultDevice.name))
+    val resume = opt[Boolean](default = Some(false))
     verify()
 
     @SuppressWarnings(Array("org.wartremover.warts.Throw"))
