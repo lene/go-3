@@ -60,6 +60,8 @@ STATE_URI=s3://$BUCKET/training/state/$SIZE
 STATE_PULLED=$WORK/state-pulled
 # where the pull puts the state's match log, to compare it with the published one
 STATE_COPY=$WORK/state
+# the generations pulled from the bucket, one per line: the push leaves them out
+PUBLISHED=$WORK/published
 # a candidate's record of the games of its match that finished (go3d.engine.MatchProgress)
 PROGRESS_FILE=match-progress.jsonl
 
@@ -92,15 +94,17 @@ mirror() {
     "$@" "$source" "$destination"
 }
 
-# mirrors the store's part that is not published yet (the generations, also one promoted but not
-# published yet, candidates, rejected candidates, the match log), then the larger records, to the
-# state. Hidden files and directories are partial: a record being written, the staging directory
-# of training. A failed push is logged, and the next one catches up.
+# mirrors the store's part that is not published yet (a generation promoted but not published,
+# candidates, rejected candidates, the match log), then the larger records, to the state. Hidden
+# files and directories are partial: a record being written, the staging directory of training.
+# A failed push is logged, and the next one catches up.
 push_state() {
-  local hidden=(--exclude '.*' --exclude '*/.*')
+  local hidden=(--exclude '.*' --exclude '*/.*') bucket_copies=() generation
   if [ ! -e "$STATE_PULLED" ]; then return 0; fi
+  while read -r generation; do bucket_copies+=(--exclude "$generation/*"); done <"$PUBLISHED"
   mirror "$MODELS/" "$STATE_URI/models/" --exclude '*' --include '[0-9]*/*' \
-    --include 'candidates/*' --include 'rejected/*' --include "$MATCH_LOG" "${hidden[@]}" ||
+    --include 'candidates/*' --include 'rejected/*' --include "$MATCH_LOG" "${bucket_copies[@]}" \
+    "${hidden[@]}" ||
     log "the push of the store to $STATE_URI/models/ failed"
   mirror "$RECORDS/" "$STATE_URI/selfplay/" "${hidden[@]}" ||
     log "the push of the records to $STATE_URI/selfplay/ failed"
@@ -260,8 +264,11 @@ install_sbt() {
 }
 
 pull_models() {
-  aws s3 cp --recursive --only-show-errors --region "$BUCKET_REGION" \
-    "s3://$BUCKET/$SIZE/" "$MODELS/"
+  mkdir -p "$MODELS" &&
+    aws s3 cp --recursive --only-show-errors --region "$BUCKET_REGION" \
+      "s3://$BUCKET/$SIZE/" "$MODELS/" &&
+    find "$MODELS" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -printf '%f\n' |
+    sort -n >"$PUBLISHED"
 }
 
 # merge_match_logs <published> <mirrored>: the match log only grows, so of the published one and

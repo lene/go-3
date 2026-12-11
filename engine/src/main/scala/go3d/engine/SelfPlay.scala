@@ -50,13 +50,16 @@ object SelfPlay:
     * time, and writes a record when each game ends. The games share one [[BatchingEvaluator]], so
     * their positions reach `evaluator` in batches of up to `parallel`. A run whose records would
     * overwrite one that exists fails before it plays; with `resume` it plays only the games that
-    * have no record.
+    * have no record, and says how many those are.
     */
   def run(options: SelfPlayOptions, evaluator: Evaluator, komi: Double): Try[SelfPlaySummary] =
     val started = System.nanoTime
     for
       start <- Game.start(options.size, komi)
       numbers <- gamesToPlay(options)
+      recorded = options.games - numbers.length
+      _ = if options.resume then
+        println(s"playing ${numbers.length} of ${options.games} games, $recorded recorded already")
       dir <- Try(Files.createDirectories(recordDir(options)))
       (games, meanBatch) <- Using(BatchingEvaluator(evaluator, options.parallel)) { batching =>
         val games = Parallel.games(numbers, options.parallel)(

@@ -770,11 +770,13 @@ STUBS = {
     "dpkg": 'exit "${FAKE_DPKG_EXIT:-0}"',
     "shutdown": 'exit "${FAKE_SHUTDOWN_EXIT:-0}"',
     # the pushes fail with FAKE_PUSH_EXIT, the pulls of the state with FAKE_PULL_EXIT; the pulls
-    # of the match logs write those of FAKE_*_LOG
+    # of the match logs write those of FAKE_*_LOG; the pull of the published generations creates
+    # those of FAKE_PUBLISHED
     "aws": 'case "$*" in "s3 sync --delete "*) exit "${FAKE_PUSH_EXIT:-0}" ;;'
     ' "s3 sync "*) [ -z "${FAKE_PULL_EXIT:-}" ] || exit "$FAKE_PULL_EXIT" ;; esac;'
     ' case "$*" in'
-    ' "s3 cp --recursive "*) [ -z "${FAKE_PUBLISHED_LOG:-}" ] || { mkdir -p "${@: -1}";'
+    ' "s3 cp --recursive "*) for g in ${FAKE_PUBLISHED:-}; do mkdir -p "${@: -1}$g"; done;'
+    ' [ -z "${FAKE_PUBLISHED_LOG:-}" ] || { mkdir -p "${@: -1}";'
     ' printf %s "$FAKE_PUBLISHED_LOG" > "${@: -1}matches.jsonl"; } ;;'
     ' "s3 sync "*"--include matches.jsonl "*) [ -z "${FAKE_STATE_LOG:-}" ] ||'
     ' { mkdir -p "${@: -1}"; printf %s "$FAKE_STATE_LOG" > "${@: -1}matches.jsonl"; } ;; esac',
@@ -961,6 +963,15 @@ def test_bootstrap_pulls_the_state_after_the_generations_and_pushes_it_at_the_en
     assert calls[-4:-2] == pushes(calls)
     assert "state: 0 self-play records, 0 interrupted matches" in log
     assert log.rstrip().endswith("done: promotion-loop finished")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_does_not_push_the_published_generations(host: Path) -> None:
+    calls, _ = bootstrap(host, in_an_hour(), FAKE_PUBLISHED="0 1")
+    store = pushes(calls)[-2]
+    # later filters win: the published generations stay out, one promoted on the host goes up
+    assert "--include [0-9]*/* --include candidates/*" in store
+    assert store.index("--exclude 0/* --exclude 1/*") > store.index("--include matches.jsonl")
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the host runs bash")

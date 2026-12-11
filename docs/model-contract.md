@@ -141,8 +141,8 @@ The S3 bucket `go3d-models-<account>-<region>` (`-staging` appended on the stagi
 Terraform output `model_bucket_name`) holds the promoted part of the store under the keys of the
 local one: `<s>/<g>/model.onnx`, `model.pt` and `training.json` (when there is one; generation 0
 has none), and `<s>/matches.jsonl`. Nothing under `candidates/` or `rejected/` is uploaded there,
-and no self-play record: a cloud training host mirrors those, with the match log and the
-generations, also one not published yet, to `training/state/<s>/` only, to resume an
+and no self-play record: a cloud training host mirrors those, with the match log and a
+generation not published yet, to `training/state/<s>/` only, to resume an
 interrupted run (`docs/development.md`, Cloud training). `go3d.engine.PublishModels` uploads a
 local store to it (`docs/development.md`). A generation is immutable there too: a key the
 bucket has with the content of the local file (its MD5 against the object's ETag) is skipped,

@@ -242,6 +242,14 @@ class TestSelfPlay:
     Assertions.assertEquals(2, summary.games.length)
     Assertions.assertEquals(full, records(resumed))
 
+  @Test def testResumeNamesTheGamesItSkips(): Unit =
+    played(1, 1, 1, out)
+    val stdout = ByteArrayOutputStream()
+    val resumed = options(1, 3, 1, out).copy(resume = true)
+    Console.withOut(stdout)(SelfPlay.run(resumed, uniform, komi)).success.value
+    val lines = stdout.toString.linesIterator.toList
+    Assertions.assertEquals("playing 2 of 3 games, 1 recorded already", lines.head)
+
   @Test def testResumeOfAFinishedRunPlaysNothing(): Unit =
     val earlier = played(1, 2, 1, out)
     val resumed = options(1, 2, 1, out).copy(resume = true)
