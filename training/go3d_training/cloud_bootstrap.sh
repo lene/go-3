@@ -267,7 +267,8 @@ pull_models() {
   mkdir -p "$MODELS" &&
     aws s3 cp --recursive --only-show-errors --region "$BUCKET_REGION" \
       "s3://$BUCKET/$SIZE/" "$MODELS/" &&
-    find "$MODELS" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -printf '%f\n' >"$PUBLISHED"
+    find "$MODELS" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -printf '%f\n' |
+    sort -n >"$PUBLISHED"
 }
 
 # merge_match_logs <published> <mirrored>: the match log only grows, so of the published one and
