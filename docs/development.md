@@ -555,10 +555,11 @@ aws s3 cp s3://<bucket>/training/logs/<run id>.log -
 
 A spot host can be reclaimed at any time, so the host mirrors the loop's unpublished state to
 `s3://<bucket>/training/state/<size>/`: `selfplay/` holds the size's self-play records of every
-generation (training reads those of the parent and the grandparent), `models/` the generations
-(among them one promoted but not published yet, which the next publish of the size uploads), the
-candidates, the rejected candidates and the match log; `<size>/` keeps only the published
-generations and match log. The push is two `aws s3 sync --delete` calls, the store first, then
+generation (training reads those of the parent and the grandparent), `models/` a generation
+promoted but not published yet (which the next publish of the size uploads; those the host pulled
+from `<size>/` stay out), the candidates, the rejected candidates and the match log. A resumed
+self-play prints `playing N of M games, K recorded already` first. `<size>/` keeps only the
+published generations and match log. The push is two `aws s3 sync --delete` calls, the store first, then
 the larger records, each limited to 60 s, so a candidate that moved to `rejected/` or was
 promoted leaves `candidates/` in the state too; hidden files and directories (a record being
 written, training's staging directory) stay on the host. It runs with every log upload, 3
