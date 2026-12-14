@@ -1,0 +1,189 @@
+:root {
+  --bg: #fafafa;
+  --fg: #1d1d1f;
+  --muted: #6b6b70;
+  --line: #d8d8dc;
+  --panel: #ffffff;
+  --accent: #2459c7;
+  --danger: #b3261e;
+  --ok: #1f7a3a;
+  --warn: #9a5b00;
+  color-scheme: light dark;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 15px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161618;
+    --fg: #e8e8ea;
+    --muted: #9a9aa2;
+    --line: #34343a;
+    --panel: #1f1f22;
+    --accent: #7aa2ff;
+    --danger: #ff8a80;
+    --ok: #7bd389;
+    --warn: #f0b45a;
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+main {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+section {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  overflow-x: auto;
+}
+
+h1 {
+  font-size: 1.4rem;
+  margin: 0 0 4px;
+}
+
+h2 {
+  font-size: 1.1rem;
+  margin: 0 0 8px;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+  vertical-align: top;
+}
+
+td.wrap {
+  white-space: normal;
+}
+
+tr.selected {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+tbody tr {
+  cursor: pointer;
+}
+
+pre {
+  max-height: 480px;
+  overflow: auto;
+  font-size: 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  padding: 8px;
+}
+
+button {
+  font: inherit;
+  padding: 3px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+button.primary {
+  background: var(--accent);
+  color: var(--bg);
+  border-color: var(--accent);
+}
+
+button.danger {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+input,
+select {
+  font: inherit;
+  padding: 2px 4px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+input.args {
+  width: 22em;
+}
+
+input.commit {
+  width: 26em;
+  font-family: ui-monospace, monospace;
+}
+
+input.number {
+  width: 5em;
+}
+
+label {
+  margin-right: 12px;
+  white-space: nowrap;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.error {
+  color: var(--danger);
+}
+
+.note {
+  color: var(--warn);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.row > section {
+  flex: 1 1 320px;
+}
+
+.outcome-running,
+.outcome-booting {
+  color: var(--accent);
+}
+
+.outcome-done {
+  color: var(--ok);
+}
+
+.outcome-failed,
+.outcome-reclaimed,
+.outcome-deadline {
+  color: var(--danger);
+}
+
+.outcome-stopped {
+  color: var(--warn);
+}

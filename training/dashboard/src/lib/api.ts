@@ -1,0 +1,115 @@
+// The calls of the training dashboard's API. A request that changes something carries the
+// dashboard's header, which the server requires of every POST.
+
+import type {
+  Defaults,
+  Job,
+  LaunchForm,
+  LocalForm,
+  Month,
+  Plan,
+  Prices,
+  RunDetail,
+  RunsView,
+} from "./types";
+
+export const REQUEST_HEADER = "X-Training-Dashboard";
+
+export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+/** An answer of the API that is not a success, with the text the dashboard gave. */
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function answer<T>(response: Response): Promise<T> {
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    body = undefined;
+  }
+  if (!response.ok) {
+    const error =
+      typeof body === "object" && body !== null && "error" in body
+        ? String((body as { error: unknown }).error)
+        : `${response.status} ${response.statusText}`;
+    throw new ApiError(response.status, error);
+  }
+  return body as T;
+}
+
+export class Api {
+  private readonly fetcher: Fetch;
+
+  constructor(fetcher: Fetch = (input, init) => fetch(input, init)) {
+    this.fetcher = fetcher;
+  }
+
+  async get<T>(path: string): Promise<T> {
+    return answer<T>(await this.fetcher(path, { headers: { Accept: "application/json" } }));
+  }
+
+  async post<T>(path: string, body: object = {}): Promise<T> {
+    const response = await this.fetcher(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", [REQUEST_HEADER]: "1" },
+      body: JSON.stringify(body),
+    });
+    return answer<T>(response);
+  }
+
+  runs(): Promise<RunsView> {
+    return this.get("/api/runs");
+  }
+
+  run(runId: string): Promise<RunDetail> {
+    return this.get(`/api/runs/${encodeURIComponent(runId)}`);
+  }
+
+  prices(refresh = false): Promise<Prices> {
+    return refresh ? this.post("/api/prices") : this.get("/api/prices");
+  }
+
+  month(): Promise<Month> {
+    return this.get("/api/month");
+  }
+
+  defaults(): Promise<Defaults> {
+    return this.get("/api/defaults");
+  }
+
+  jobs(): Promise<{ jobs: Job[] }> {
+    return this.get("/api/jobs");
+  }
+
+  plan(form: LaunchForm): Promise<Plan> {
+    return this.post("/api/launch/plan", form);
+  }
+
+  confirm(planId: string): Promise<Job> {
+    return this.post("/api/launch/confirm", { plan_id: planId });
+  }
+
+  stop(runId: string): Promise<{ run_id: string; stop_requested_at: string }> {
+    return this.post(`/api/runs/${encodeURIComponent(runId)}/stop`);
+  }
+
+  setRelaunches(runId: string, count: number): Promise<Record<string, unknown>> {
+    return this.post(`/api/runs/${encodeURIComponent(runId)}/relaunches`, { count });
+  }
+
+  startLocal(form: LocalForm): Promise<{ run_id: string; pid: number }> {
+    return this.post("/api/local", form);
+  }
+}
+
+/** The text of an error for the page. */
+export function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

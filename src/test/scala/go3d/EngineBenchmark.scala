@@ -62,7 +62,8 @@ object EngineBenchmark:
   private def perCall(millis: Long, units: Int)(operation: Int => Unit): Double =
     @tailrec
     def loop(until: Long, calls: Int): Int =
-      if System.nanoTime >= until then calls
+      // at least one call: on a slow host one call can outlast `millis`, and 0 calls has no mean
+      if calls > 0 && System.nanoTime >= until then calls
       else
         operation(calls)
         loop(until, calls + 1)

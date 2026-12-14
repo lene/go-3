@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import { Api, ApiError, REQUEST_HEADER, errorText } from "./api";
+
+interface Call {
+  input: string;
+  init?: RequestInit;
+}
+
+function fakeFetch(status: number, body: unknown, calls: Call[] = []) {
+  return async (input: string, init?: RequestInit) => {
+    calls.push({ input, init });
+    const text = typeof body === "string" ? body : JSON.stringify(body);
+    return new Response(text, { status, statusText: status === 200 ? "OK" : "Bad" });
+  };
+}
+
+describe("api", () => {
+  it("gets the runs", async () => {
+    const calls: Call[] = [];
+    const api = new Api(fakeFetch(200, { runs: [], now: "n", note: "x" }, calls));
+    expect(await api.runs()).toEqual({ runs: [], now: "n", note: "x" });
+    expect(calls[0].input).toBe("/api/runs");
+    expect(calls[0].init?.method).toBeUndefined();
+  });
+
+  it("sends a change as JSON with the dashboard's header", async () => {
+    const calls: Call[] = [];
+    const api = new Api(fakeFetch(200, { plan_id: "p" }, calls));
+    await api.plan({ commit: "abcdef0", size: 9, hours: 18, loop_args: "--promotions 1", relaunches: 3 });
+    const { input, init } = calls[0];
+    expect(input).toBe("/api/launch/plan");
+    expect(init?.method).toBe("POST");
+    expect(init?.headers).toEqual({ "Content-Type": "application/json", [REQUEST_HEADER]: "1" });
+    expect(JSON.parse(String(init?.body))).toEqual({
+      commit: "abcdef0",
+      size: 9,
+      hours: 18,
+      loop_args: "--promotions 1",
+      relaunches: 3,
+    });
+  });
+
+  it("names each endpoint", async () => {
+    const calls: Call[] = [];
+    const api = new Api(fakeFetch(200, {}, calls));
+    await api.run("20261210T080000Z-9-be4b25e");
+    await api.prices();
+    await api.prices(true);
+    await api.month();
+    await api.defaults();
+    await api.jobs();
+    await api.confirm("p");
+    await api.stop("r");
+    await api.setRelaunches("r", 2);
+    await api.startLocal({ size: 5, loop_args: "--promotions 1" });
+    expect(calls.map((call) => `${call.init?.method ?? "GET"} ${call.input}`)).toEqual([
+      "GET /api/runs/20261210T080000Z-9-be4b25e",
+      "GET /api/prices",
+      "POST /api/prices",
+      "GET /api/month",
+      "GET /api/defaults",
+      "GET /api/jobs",
+      "POST /api/launch/confirm",
+      "POST /api/runs/r/stop",
+      "POST /api/runs/r/relaunches",
+      "POST /api/local",
+    ]);
+    expect(JSON.parse(String(calls[6].init?.body))).toEqual({ plan_id: "p" });
+    expect(JSON.parse(String(calls[8].init?.body))).toEqual({ count: 2 });
+  });
+
+  it("raises the dashboard's refusal", async () => {
+    const api = new Api(fakeFetch(502, { error: "the run reserves 10.93 USD" }));
+    const failure = api.plan({ commit: "a", size: 9, hours: 16, loop_args: "", relaunches: 0 });
+    await expect(failure).rejects.toThrow(new ApiError(502, "the run reserves 10.93 USD"));
+  });
+
+  it("raises the status of an answer that is not JSON", async () => {
+    const api = new Api(fakeFetch(500, "<html>"));
+    await expect(api.month()).rejects.toThrow("500 Bad");
+  });
+
+  it("gives the text of any error", () => {
+    expect(errorText(new Error("no"))).toBe("no");
+    expect(errorText("plain")).toBe("plain");
+  });
+});

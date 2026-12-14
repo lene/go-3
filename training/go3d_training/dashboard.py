@@ -1,0 +1,601 @@
+"""training-dashboard: watch and steer the training runs from a page on this machine.
+
+Run from `training/` with the operator's AWS profile, `training-dashboard --profile <profile>`,
+and open the address it prints. It serves a JSON API and the built front end
+(`training/dashboard/dist`) on 127.0.0.1 only, with no login. The API reads the model bucket
+(the ledger, the host logs and the state's match log), the instance state of the runs' hosts,
+the local run logs (`runs/`) and the local store, and acts through `cloud.py`:
+
+- a launch is planned first (the offers, the reservation and the month's cost, through
+  `plan_run`) and launched only when the page confirms that plan, which planned again must
+  offer the same hosts at the same or a lower price;
+- a cloud run stops through its stop marker, which its host sees within a minute; a local run
+  stops with TERM to its process group; both go on from there in the next run;
+- a reclaimed cloud run, one whose log has the spot interruption line, is relaunched with the
+  commit, hours and loop arguments of its ledger entry up to the number of relaunches the page
+  set for it, by a watcher in this process: it works only while the dashboard runs. Without
+  capacity a relaunch is tried again every 20 minutes, 9 times at most.
+
+Launches and relaunches run one at a time in a worker thread (`launches.py`). Bucket reads are
+cached for 30 s (`sources.py`) and the spot price survey until the page refreshes it.
+"""
+
+import argparse
+import contextlib
+import fcntl
+import json
+import math
+import mimetypes
+import re
+import shlex
+import subprocess
+import sys
+import threading
+import traceback
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from go3d_training import cloud, loop, runs
+from go3d_training.launches import MAX_RELAUNCHES, RELAUNCH_TRIES, Launches, offer_json
+from go3d_training.sources import (
+    Bucket,
+    DashboardError,
+    LocalProcesses,
+    RunSources,
+    Settings,
+    TtlCache,
+    iso,
+    parse_iso,
+    utc_now,
+)
+from go3d_training.store import match_log_path
+from go3d_training.train import TRAINING_SIZES
+
+PROGRAM = "training-dashboard"
+HOST = "127.0.0.1"
+DEFAULT_PORT = 8765
+TRAINING_DIR = Path(__file__).resolve().parents[1]
+DEFAULT_STATIC = TRAINING_DIR / "dashboard" / "dist"
+SETTINGS_FILE = "dashboard.json"
+LOCK_FILE = ".dashboard.lock"
+LIMITS_SECONDS = 300
+LOG_TAIL_LINES = 200
+# a host that has not logged the stop this long after its marker ignores it
+STOP_NOTICE = timedelta(minutes=3)
+# how often the watcher looks for reclaimed runs
+WATCH_SECONDS = 60
+# a request that changes something carries this header, which no other site's page can send
+REQUEST_HEADER = "X-Training-Dashboard"
+# the largest body of a request, far above any form's
+MAX_BODY = 64 * 1024
+STATE_PREFIX = "training/state"
+AUTO_RELAUNCH_NOTE = "auto-relaunch works only while the dashboard runs"
+STOP_IGNORED = (
+    "no stop in the host's log 3 min after the marker: a host launched with a bootstrap "
+    "before the stop marker ignores it; terminate it by hand (aws ec2 terminate-instances "
+    "--instance-ids {instance} --region {region}), which loses the state since its last push"
+)
+
+
+@dataclass(frozen=True)
+class Config:
+    """Where the dashboard reads and writes. `stack` has the environment, the region of the
+    stack and the profile; its commit, hours, size and loop arguments are a launch's."""
+
+    stack: cloud.RunOptions
+    runs: Path
+    models: Path
+    repository: Path
+    static: Path = DEFAULT_STATIC
+
+
+def _git_head(repository: Path) -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repository), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+class Dashboard:
+    """What the API does, apart from HTTP."""
+
+    def __init__(
+        self,
+        config: Config,
+        aws: cloud.Aws,
+        clock: cloud.Clock = utc_now,
+        processes: LocalProcesses | None = None,
+        git_head: Callable[[Path], str | None] = _git_head,
+    ) -> None:
+        self.config = config
+        self.aws = aws
+        self.clock = clock
+        self.processes = processes or LocalProcesses()
+        self.git_head = git_head
+        self.settings = Settings(config.runs / SETTINGS_FILE)
+        self.sources = RunSources(config.stack, config.runs, aws, clock, self.processes)
+        self.launches = Launches(config.stack, aws, self.sources, self.settings)
+        self.limits: TtlCache[cloud.Limits] = TtlCache(clock, LIMITS_SECONDS)
+        self.price_state: dict[str, Any] | None = None
+        self.prices_lock = threading.Lock()
+        self.local_lock = threading.Lock()
+        self.local_pid: int | None = None
+
+    def bucket(self) -> Bucket:
+        return self.sources.bucket()
+
+    def plan_launch(self, form: dict[str, Any]) -> dict[str, Any]:
+        """The offers, the reservation and the month of the launch of a form."""
+        return self.launches.plan(*self._launch_options(form))
+
+    def confirm_launch(self, plan_id: str) -> dict[str, Any]:
+        return self.launches.confirm(plan_id)
+
+    def jobs_view(self) -> dict[str, Any]:
+        return self.launches.jobs_view()
+
+    def work_once(self, timeout: float | None = None) -> bool:
+        return self.launches.work_once(timeout)
+
+    def watch(self) -> None:
+        self.launches.watch()
+
+    def runs_view(self) -> dict[str, Any]:
+        now = self.clock()
+        found = [run for run, _ in self.sources.cloud_runs()] + self.sources.local_runs()
+        return {
+            "now": iso(now),
+            "note": AUTO_RELAUNCH_NOTE,
+            "runs": [self._run_json(run, now) for run in runs.newest_first(found)],
+        }
+
+    def _run_json(self, run: runs.Run, now: datetime) -> dict[str, Any]:
+        fields = runs.to_json(run)
+        settings = self.settings.get(run.run_id)
+        if run.kind == runs.CLOUD:
+            fields["relaunch"] = {
+                "allowed": settings.get("relaunches", 0),
+                "used": settings.get("used", 0),
+                "tries": settings.get("tries", 0),
+                "max_tries": RELAUNCH_TRIES,
+                "next_try": settings.get("next_try"),
+                "last_error": settings.get("last_error"),
+                "gave_up": settings.get("gave_up", False),
+                "relaunched_as": settings.get("relaunched_as"),
+                "parent": settings.get("parent"),
+                "pending": run.run_id in self.launches.relaunching,
+            }
+        requested = settings.get("stop_requested_at")
+        fields["stop_requested_at"] = requested
+        late = requested is not None and now - parse_iso(requested) >= STOP_NOTICE
+        if run.kind == runs.CLOUD and late and run.running and not run.stop_requested:
+            instance = run.instance_id or "<instance>"
+            fields["stop_note"] = STOP_IGNORED.format(instance=instance, region=run.region)
+        else:
+            fields["stop_note"] = None
+        return fields
+
+    def run_detail(self, run_id: str) -> dict[str, Any]:
+        run, _ = self.sources.find(run_id)
+        if run.kind == runs.LOCAL:
+            text: str | None = (self.config.runs / f"{run_id}{loop.LOG_SUFFIX}").read_text(
+                errors="replace"
+            )
+            match_log = self._local_match_log(run)
+        else:
+            text = self.bucket().read(cloud.log_key(run_id))
+            match_log = self._cloud_match_log(run)
+        return {
+            "run": self._run_json(run, self.clock()),
+            "log": runs.tail(text, LOG_TAIL_LINES) if text is not None else [],
+            "matches": runs.matches_of(run, match_log),
+        }
+
+    def _local_match_log(self, run: runs.Run) -> str:
+        if run.size is None:
+            return ""
+        path = match_log_path(self.config.models, run.size)
+        return path.read_text() if path.is_file() else ""
+
+    def _cloud_match_log(self, run: runs.Run) -> str:
+        if run.size is None:
+            return ""
+        key = f"{STATE_PREFIX}/{run.size}/models/{match_log_path(Path(), run.size).name}"
+        return self.bucket().read(key) or ""
+
+    def month(self) -> dict[str, Any]:
+        now = self.clock()
+        key = cloud.ledger_key(now)
+        ledger = self.bucket().read(key) or ""
+        stack = self.config.stack
+        limits = self.limits.get("limits", lambda: cloud.read_limits(self.aws, stack))
+        return {
+            "month": f"{now:%Y-%m}",
+            "reserved_usd": cloud.reserved_in(ledger),
+            "month_limit_usd": limits.month_usd,
+            "run_limit_usd": limits.run_usd,
+        }
+
+    def prices(self, refresh: bool = False) -> dict[str, Any]:
+        """The cheapest offers of the last survey; a survey that fails keeps them."""
+        with self.prices_lock:
+            if refresh or self.price_state is None:
+                self.price_state = self._survey(self.price_state)
+            return self.price_state
+
+    def _survey(self, last: dict[str, Any] | None) -> dict[str, Any]:
+        now = self.clock()
+        kept = last or {"offers": [], "excluded_by_errors": [], "surveyed_at": None}
+        try:
+            regions = cloud.enabled_regions(self.aws, self.config.stack)
+            surveys = cloud.survey(self.aws, regions, now)
+        except cloud.CloudError as error:
+            return {**kept, "error": str(error), "failed_at": iso(now)}
+        offers = cloud.ranked(surveys)
+        failed = cloud.excluded_by_errors(surveys)
+        if not offers and failed:
+            errors = "; ".join(e for s in surveys for e in s.errors)
+            return {**kept, "error": f"no offer, AWS errors: {errors}", "failed_at": iso(now)}
+        return {
+            "offers": [offer_json(offer) for offer in offers[: cloud.TOP_OFFERS]],
+            "excluded_by_errors": failed,
+            "surveyed_at": iso(now),
+            "error": None,
+        }
+
+    def defaults(self) -> dict[str, Any]:
+        return {
+            "commit": self.git_head(self.config.repository),
+            "sizes": list(TRAINING_SIZES),
+            "environment": self.config.stack.environment,
+            "note": AUTO_RELAUNCH_NOTE,
+            "max_relaunches": MAX_RELAUNCHES,
+        }
+
+    def _launch_options(self, form: dict[str, Any]) -> tuple[cloud.RunOptions, int]:
+        commit = str(form.get("commit", "")).strip()
+        if not cloud.COMMIT.fullmatch(commit):
+            raise DashboardError(f"{commit!r} is not a commit hash (7 to 40 hex digits)")
+        hours = _number(form.get("hours"), "hours")
+        if not 0 < hours < math.inf:
+            raise DashboardError("the hours must be more than 0")
+        relaunches = _count(form.get("relaunches", 0), "relaunches", MAX_RELAUNCHES)
+        size, args = _loop_args(form)
+        try:
+            cloud.host_loop_options(args)
+        except cloud.CloudError as error:
+            raise DashboardError(f"loop arguments: {error}") from error
+        stack = self.config.stack
+        options = replace(stack, commit=commit, hours=hours, loop_args=tuple(args), size=size)
+        return options, relaunches
+
+    def stop(self, run_id: str) -> dict[str, Any]:
+        run, _ = self.sources.find(run_id)
+        if not run.running:
+            raise DashboardError(f"run {run_id} has ended: {run.outcome}")
+        now = self.clock()
+        if run.kind == runs.CLOUD:
+            bucket = self.bucket()
+            cloud.request_stop(self.aws, bucket.name, bucket.region, run_id, now)
+        elif run.pid is not None:
+            try:
+                self.processes.terminate(run.pid)
+            except OSError as error:
+                raise DashboardError(f"the loop {run.pid} cannot be stopped: {error}") from error
+        else:
+            raise DashboardError(f"run {run_id} names no process")
+        self.settings.update(run_id, stop_requested_at=iso(now))
+        return {"run_id": run_id, "stop_requested_at": iso(now)}
+
+    def set_relaunches(self, run_id: str, form: dict[str, Any]) -> dict[str, Any]:
+        run, _ = self.sources.find(run_id)
+        if run.kind != runs.CLOUD:
+            raise DashboardError("only a cloud run is relaunched")
+        count = _count(form.get("count"), "relaunches", MAX_RELAUNCHES)
+        used = self.settings.get(run_id).get("used", 0)
+        if count < used:
+            raise DashboardError(f"the run's chain has used {used} relaunches already")
+        return self.settings.update(run_id, relaunches=count)
+
+    def start_local(self, form: dict[str, Any]) -> dict[str, Any]:
+        size, args = _loop_args(form)
+        if _parsed_loop_args(args).log is not None:
+            raise DashboardError("the dashboard gives the run log: leave --log out")
+        # the lock and the started pid cover a loop that has not written its pid line yet
+        with self.local_lock:
+            started = self.local_pid
+            running = [run.run_id for run in self.sources.local_runs() if run.running]
+            if started is not None and self.processes.alive(started):
+                running.append(f"pid {started}")
+            if running:
+                raise DashboardError(f"a local run is running already: {', '.join(running)}")
+            now = self.clock()
+            log = loop.default_log(self.config.runs, now, size).resolve()
+            command = [sys.executable, "-m", "go3d_training.loop", *args, "--log", str(log)]
+            self.local_pid = self.processes.start(command, TRAINING_DIR, log)
+        return {"run_id": log.stem, "pid": self.local_pid}
+
+
+def _number(value: Any, name: str) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError) as error:
+        raise DashboardError(f"the {name} must be a number") from error
+
+
+def _count(value: Any, name: str, most: int) -> int:
+    number = _number(value, name)
+    if not number.is_integer() or not 0 <= number <= most:
+        raise DashboardError(f"the {name} must be a whole number from 0 to {most}")
+    return int(number)
+
+
+def _loop_args(form: dict[str, Any]) -> tuple[int, list[str]]:
+    """The size of a form and its loop arguments, the size in front."""
+    size = _number(form.get("size"), "size")
+    if size not in TRAINING_SIZES:
+        raise DashboardError(f"the size must be one of {', '.join(map(str, TRAINING_SIZES))}")
+    try:
+        args = ["--size", str(int(size)), *shlex.split(str(form.get("loop_args", "")))]
+    except ValueError as error:
+        raise DashboardError(f"loop arguments: {error}") from error
+    # the loop's own parser, so that an abbreviation such as --siz is a --size too
+    if _parsed_loop_args(args).size != size:
+        raise DashboardError("give the size in its own field, not in the loop arguments")
+    return int(size), args
+
+
+def _parsed_loop_args(args: Sequence[str]) -> loop.LoopOptions:
+    try:
+        return loop.parse_loop_options(args)
+    except loop.LoopError as error:
+        raise DashboardError(f"loop arguments: {error}") from error
+
+
+# HTTP
+
+
+Route = Callable[["Dashboard", re.Match[str], dict[str, Any]], dict[str, Any]]
+
+GET_ROUTES: list[tuple[re.Pattern[str], Route]] = [
+    (re.compile(r"/api/runs"), lambda d, m, f: d.runs_view()),
+    (re.compile(r"/api/runs/([^/]+)"), lambda d, m, f: d.run_detail(m.group(1))),
+    (re.compile(r"/api/prices"), lambda d, m, f: d.prices()),
+    (re.compile(r"/api/month"), lambda d, m, f: d.month()),
+    (re.compile(r"/api/defaults"), lambda d, m, f: d.defaults()),
+    (re.compile(r"/api/jobs"), lambda d, m, f: d.jobs_view()),
+]
+POST_ROUTES: list[tuple[re.Pattern[str], Route]] = [
+    (re.compile(r"/api/prices"), lambda d, m, f: d.prices(refresh=True)),
+    (re.compile(r"/api/launch/plan"), lambda d, m, f: d.plan_launch(f)),
+    (re.compile(r"/api/launch/confirm"), lambda d, m, f: d.confirm_launch(str(f.get("plan_id")))),
+    (re.compile(r"/api/runs/([^/]+)/stop"), lambda d, m, f: d.stop(m.group(1))),
+    (re.compile(r"/api/runs/([^/]+)/relaunches"), lambda d, m, f: d.set_relaunches(m.group(1), f)),
+    (re.compile(r"/api/local"), lambda d, m, f: d.start_local(f)),
+]
+MISSING_FRONT_END = (
+    "<!doctype html><title>training dashboard</title><p>The front end is not built: "
+    "<code>cd training/dashboard; npm ci; npm run build</code>, then reload. The API is at "
+    "<code>/api/runs</code>.</p>"
+)
+
+
+def _route(
+    routes: list[tuple[re.Pattern[str], Route]], path: str
+) -> tuple[Route, re.Match[str]] | None:
+    """The route of `path`, and the match of its pattern."""
+    for pattern, route in routes:
+        match = pattern.fullmatch(path)
+        if match:
+            return route, match
+    return None
+
+
+def handler(dashboard: Dashboard, port: int) -> type[BaseHTTPRequestHandler]:
+    """The request handler of the dashboard on `port`: the API under /api/, else the front end.
+
+    Only requests for this host and port are served (against DNS rebinding), and a request that
+    changes something needs a JSON body and the dashboard's header, which a page of another
+    site cannot send without the dashboard's consent (against cross-site requests)."""
+    hosts = {f"{HOST}:{port}", f"localhost:{port}"}
+    # the dashboard serves plain HTTP on the loopback interface only, so its page's origin is http
+    origins = {f"http://{host}" for host in hosts}  # NOSONAR
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = PROGRAM
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass  # no access log: the page polls every 30 s, which would flood the terminal
+
+        def do_GET(self) -> None:
+            if not self._trusted():
+                return
+            path = self.path.split("?", 1)[0]
+            if path.startswith("/api/"):
+                self._api(GET_ROUTES, path, {})
+            else:
+                self._static(path)
+
+        def do_POST(self) -> None:
+            if not self._trusted():
+                return
+            if self.headers.get(REQUEST_HEADER) != "1" or not self.headers.get(
+                "Content-Type", ""
+            ).startswith("application/json"):
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": f"needs the {REQUEST_HEADER}"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = -1
+            if length < 0:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "a bad Content-Length"})
+                return
+            if length > MAX_BODY:
+                self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "too large"})
+                return
+            try:
+                form = json.loads(self.rfile.read(length) or b"{}")
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "the body is not JSON"})
+                return
+            if not isinstance(form, dict):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "the body is not an object"})
+                return
+            self._api(POST_ROUTES, self.path.split("?", 1)[0], form)
+
+        def _trusted(self) -> bool:
+            origin = self.headers.get("Origin")
+            if self.headers.get("Host") not in hosts or (origin and origin not in origins):
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "not this dashboard's host"})
+                return False
+            return True
+
+        def _api(
+            self, routes: list[tuple[re.Pattern[str], Route]], path: str, form: dict[str, Any]
+        ) -> None:
+            found = _route(routes, path)
+            if found is None:
+                # the path is not echoed back: no request text in a response that needs none
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "no such API path"})
+                return
+            route, match = found
+            try:
+                self._send_json(HTTPStatus.OK, route(dashboard, match, form))
+            except DashboardError as error:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+            except cloud.CloudError as error:
+                self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(error)})
+            except Exception as error:
+                traceback.print_exc()
+                message = f"{type(error).__name__}: {error}"
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": message})
+
+        def _static(self, path: str) -> None:
+            root = dashboard.config.static.resolve()
+            target = (root / (path.lstrip("/") or "index.html")).resolve()
+            if not target.is_relative_to(root) or not target.is_file():
+                target = root / "index.html"
+            if not target.is_file():
+                self._send(HTTPStatus.OK, MISSING_FRONT_END.encode(), "text/html; charset=utf-8")
+                return
+            kind = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            self._send(HTTPStatus.OK, target.read_bytes(), kind)
+
+        def _send_json(self, status: HTTPStatus, body: dict[str, Any]) -> None:
+            self._send(status, json.dumps(body).encode(), "application/json")
+
+        def _send(self, status: HTTPStatus, body: bytes, kind: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header(
+                "Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'"
+            )
+            self.end_headers()
+            self.wfile.write(body)
+
+    return Handler
+
+
+def serve(dashboard: Dashboard, port: int) -> ThreadingHTTPServer:
+    """The dashboard's server on 127.0.0.1, not started yet; port 0 takes a free one."""
+    server = ThreadingHTTPServer((HOST, port), BaseHTTPRequestHandler)
+    # the requests must name the port it is bound to
+    server.RequestHandlerClass = handler(dashboard, server.server_address[1])
+    return server
+
+
+def _forever(action: Callable[[], Any], pause: float) -> Callable[[], None]:
+    def run() -> None:
+        while True:
+            try:
+                action()
+            except Exception:
+                traceback.print_exc()
+            if pause:
+                threading.Event().wait(pause)
+
+    return run
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=PROGRAM,
+        description="Serve the training dashboard on 127.0.0.1: every cloud and local run, "
+        f"launches, stops and relaunches after a spot reclaim ({AUTO_RELAUNCH_NOTE}).",
+    )
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--profile", help="the AWS CLI profile (default: the default chain)")
+    parser.add_argument(
+        "--environment", choices=cloud.ENVIRONMENTS, default=cloud.DEFAULT_ENVIRONMENT
+    )
+    parser.add_argument("--stack-region", default=cloud.DEFAULT_STACK_REGION)
+    parser.add_argument("--repository", type=Path, default=loop.DEFAULT_REPOSITORY)
+    parser.add_argument("--runs", type=Path, default=loop.DEFAULT_RUNS, help="the run logs")
+    parser.add_argument("--models", type=Path, default=loop.DEFAULT_MODELS, help="the store")
+    parser.add_argument("--static", type=Path, default=DEFAULT_STATIC, help="the front end")
+    return parser
+
+
+@contextlib.contextmanager
+def single_instance(runs_dir: Path) -> Iterator[None]:
+    """Holds the lock of the run logs: a second dashboard on them, even on another port, would
+    keep its own settings and relaunch the same reclaimed runs."""
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    lock = runs_dir / LOCK_FILE
+    with lock.open("w") as held:
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f"{PROGRAM}: another {PROGRAM} uses {runs_dir} ({lock})") from None
+        yield
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    aws_factory: Callable[[str | None], cloud.Aws] = cloud.aws_cli,
+) -> None:
+    args = _parser().parse_args(argv)
+    stack = cloud.RunOptions(
+        commit="",
+        hours=0,
+        loop_args=(),
+        size=0,
+        environment=args.environment,
+        stack_region=args.stack_region,
+        profile=args.profile,
+    )
+    config = Config(
+        stack,
+        args.runs.resolve(),
+        args.models.resolve(),
+        args.repository.resolve(),
+        args.static.resolve(),
+    )
+    with single_instance(config.runs):
+        dashboard = Dashboard(config, aws_factory(args.profile))
+        server = serve(dashboard, args.port)
+        for action, pause in ((dashboard.work_once, 0.0), (dashboard.watch, WATCH_SECONDS)):
+            threading.Thread(target=_forever(action, pause), daemon=True).start()
+        port = server.server_address[1]
+        print(f"{PROGRAM}: http://{HOST}:{port}/ ({AUTO_RELAUNCH_NOTE})", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()

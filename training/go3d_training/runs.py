@@ -1,0 +1,443 @@
+"""The training runs that the dashboard shows, from what the hosts, `cloud-run` and the loop write.
+
+A cloud run is a ledger entry of `cloud-run` (`training/ledger/<yyyy-mm>.jsonl`), the log its
+host uploads (`training/logs/<run id>.log`, written by `cloud_bootstrap.sh` and the loop) and the
+state of its instance; a local run is the run log of a `promotion-loop` on this machine
+(`runs/<run id>.log`) and whether its process runs. Everything here is pure: the dashboard reads
+the sources and hands their text in.
+"""
+
+import json
+import re
+import shlex
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from go3d_training.cloud import ACTIVE_STATES, OVERHEAD_USD_PER_HOUR, TERMINATE_GRACE
+from go3d_training.loop import LOG_TIME, PROGRAM, RUN_ID_TIME
+from go3d_training.train import DEFAULT_EPOCHS
+
+CLOUD = "cloud"
+LOCAL = "local"
+
+BOOTING = "booting"
+RUNNING = "running"
+DONE = "done"
+STOPPED = "stopped"
+# the host state of a run whose region could not be asked
+UNKNOWN_HOST = "unknown"
+RECLAIMED = "reclaimed"
+FAILED = "failed"
+DEADLINE = "deadline"
+# a host's end line that names no cause by itself: the lines before it tell which
+INTERRUPTED = "interrupted"
+ENDED = (DONE, STOPPED, RECLAIMED, FAILED, DEADLINE)
+
+GAMES = "games"
+EPOCHS = "epochs"
+
+HOST_LINE = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) go3d-training: (.*)")
+# the cause of the end of a host, the last line of its log (cloud_bootstrap.sh)
+HOST_ENDS = (
+    ("done: ", DONE),
+    ("stopped: ", STOPPED),
+    ("failed: ", FAILED),
+    ("deadline: it passed before the run started", DEADLINE),
+    ("interrupted: ", INTERRUPTED),
+)
+SPOT_INTERRUPTION = "spot interruption: "
+STOP_REQUESTED = "stop requested: "
+DEADLINE_WARNING = "deadline: the run is still going"
+# a host whose log went up this close to its deadline ran until it; it uploads every 5 minutes
+DEADLINE_WINDOW = timedelta(minutes=10)
+
+LOOP_START = re.compile(rf"{PROGRAM}: pid (\d+) started at (\S+): (.*)")
+LOOP_STEP = re.compile(
+    rf"{PROGRAM}: (self-play of generation \d+, batch \d+|training of candidate \d+"
+    r"|match of candidate \d+, attempt \d+|publish of generation \d+ to \S+): (.*)"
+)
+LOOP_TOOK = re.compile(rf"{PROGRAM}: (.+) took \d+ s")
+LOOP_ENDS = (
+    (re.compile(rf"{PROGRAM}: \d+ promoted, generation \d+ is the latest"), DONE),
+    (re.compile(rf"{PROGRAM}: error: "), FAILED),
+    (re.compile(rf"{PROGRAM}: stopped by (TERM|Ctrl-C)"), STOPPED),
+)
+# the progress lines of the JVM steps (Parallel.games, SelfPlay.run) and of training
+PLAYED = re.compile(r"(\d+) of (\d+) games played")
+RESUMED = re.compile(r"playing (\d+) of (\d+) games, (\d+) recorded already")
+EPOCH = re.compile(r"^epoch (\d+): policy loss")
+MATCH_RESULT = re.compile(r"candidate won \d+ of \d+ games.*")
+GAMES_OPTION = re.compile(r"--games (\d+)")
+RUN_ID = re.compile(r"(\d{8}T\d{6}Z)-(\d+)-(.+)")
+
+
+@dataclass(frozen=True)
+class Progress:
+    done: int
+    total: int
+    unit: str
+
+
+@dataclass(frozen=True)
+class StepProgress:
+    """What the lines of a step tell of its progress so far."""
+
+    total: int | None = None
+    recorded: int = 0
+    played: int | None = None
+    of: int | None = None
+    epoch: int | None = None
+
+    def progress(self, description: str) -> Progress | None:
+        if description.startswith("training"):
+            return Progress(self.epoch or 0, DEFAULT_EPOCHS, EPOCHS)
+        if self.total is None:
+            return None
+        if self.played is None or self.of is None:
+            return Progress(self.recorded, self.total, GAMES)
+        # the games of the run are those that an earlier run of the step left unplayed
+        return Progress(self.total - self.of + self.played, self.total, GAMES)
+
+
+@dataclass(frozen=True)
+class LogSummary:
+    """What a run log says: the step it is at, the progress of that step and how it ended."""
+
+    stage: str | None = None
+    progress: Progress | None = None
+    host_end: str | None = None
+    loop_end: str | None = None
+    end_line: str | None = None
+    spot_interruption: bool = False
+    stop_requested: bool = False
+    deadline_warning: bool = False
+    last_time: datetime | None = None
+    pid: int | None = None
+    started: datetime | None = None
+    loop_args: str | None = None
+    match_result: str | None = None
+
+
+def _time(text: str) -> datetime | None:
+    try:
+        return datetime.strptime(text, LOG_TIME).replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
+def _split(args: str) -> tuple[str, ...]:
+    """The loop's arguments, as shlex.join wrote them; a broken quote splits at spaces."""
+    try:
+        return tuple(shlex.split(args))
+    except ValueError:
+        return tuple(args.split())
+
+
+def summarize(text: str) -> LogSummary:
+    """The summary of a host log or a local run log."""
+    summary: dict[str, Any] = {}
+    step: tuple[str, StepProgress] | None = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        host = HOST_LINE.fullmatch(line)
+        if host:
+            _host_line(summary, _time(host.group(1)), host.group(2))
+            continue
+        step = _loop_line(summary, line, step)
+    if step is not None:
+        description, progress = step
+        summary["stage"] = description
+        summary["progress"] = progress.progress(description)
+    return LogSummary(**summary)
+
+
+def _host_line(summary: dict[str, Any], at: datetime | None, message: str) -> None:
+    summary["last_time"] = at
+    if message.startswith(SPOT_INTERRUPTION):
+        summary["spot_interruption"] = True
+    elif message.startswith(STOP_REQUESTED):
+        summary["stop_requested"] = True
+    elif message.startswith(DEADLINE_WARNING):
+        summary["deadline_warning"] = True
+    for prefix, end in HOST_ENDS:
+        if message.startswith(prefix):
+            summary["host_end"], summary["end_line"] = end, message
+
+
+def _loop_line(
+    summary: dict[str, Any], line: str, step: tuple[str, StepProgress] | None
+) -> tuple[str, StepProgress] | None:
+    """Takes one line that is not the host's; returns the step the log is at after it."""
+    start = LOOP_START.fullmatch(line)
+    if start:
+        summary["pid"], summary["started"] = int(start.group(1)), _time(start.group(2))
+        summary["loop_args"] = start.group(3)
+        return step
+    for pattern, end in LOOP_ENDS:
+        if pattern.match(line):
+            summary["loop_end"] = end
+            summary.setdefault("end_line", line)
+            return step
+    started = LOOP_STEP.fullmatch(line)
+    if started:
+        games = GAMES_OPTION.search(started.group(2))
+        return started.group(1), StepProgress(total=int(games.group(1)) if games else None)
+    if step is None or LOOP_TOOK.fullmatch(line):
+        return step
+    return step[0], _progress_line(summary, line, step[1])
+
+
+def _progress_line(summary: dict[str, Any], line: str, progress: StepProgress) -> StepProgress:
+    resumed = RESUMED.search(line)
+    if resumed:
+        return StepProgress(int(resumed.group(2)), int(resumed.group(3)))
+    played = PLAYED.search(line)
+    if played:
+        done, of = int(played.group(1)), int(played.group(2))
+        return StepProgress(progress.total, progress.recorded, done, of, progress.epoch)
+    epoch = EPOCH.match(line)
+    if epoch:
+        return StepProgress(epoch=int(epoch.group(1)))
+    result = MATCH_RESULT.search(line)
+    if result:
+        summary["match_result"] = result.group(0)
+    return progress
+
+
+def tail(text: str, lines: int) -> list[str]:
+    """The last `lines` lines of a log."""
+    return text.splitlines()[-lines:]
+
+
+@dataclass(frozen=True)
+class Run:
+    """A run as the dashboard shows it; the fields of one kind are None for the other."""
+
+    run_id: str
+    kind: str
+    size: int | None
+    outcome: str
+    stage: str | None
+    progress: Progress | None
+    started: datetime | None
+    ended: datetime | None
+    elapsed_seconds: float | None
+    end_line: str | None = None
+    match_result: str | None = None
+    cost_usd: float | None = None
+    region: str | None = None
+    instance_type: str | None = None
+    commit: str | None = None
+    hours: float | None = None
+    loop_args: tuple[str, ...] = ()
+    deadline: datetime | None = None
+    reserved_usd: float | None = None
+    host_state: str | None = None
+    instance_id: str | None = None
+    stop_requested: bool = False
+    pid: int | None = None
+
+    @property
+    def running(self) -> bool:
+        return self.outcome not in ENDED
+
+
+def ledger_entries(ledgers: Iterable[str]) -> list[dict[str, Any]]:
+    """The run entries of the ledgers; a line that is not a run's entry is left out."""
+    entries = []
+    for ledger in ledgers:
+        for line in ledger.splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and isinstance(entry.get("run_id"), str):
+                entries.append(entry)
+    return entries
+
+
+def launched_at(entry: dict[str, Any]) -> datetime:
+    return datetime.strptime(entry["launched_at"], LOG_TIME).replace(tzinfo=UTC)
+
+
+def requested_hours(entry: dict[str, Any]) -> float:
+    """The `--hours` of a run: its ledger entry reserves them up to the termination schedule."""
+    return round(float(entry["hours"]) - TERMINATE_GRACE / timedelta(hours=1), 6)
+
+
+def run_size(run_id: str) -> int | None:
+    match = RUN_ID.fullmatch(run_id)
+    return int(match.group(2)) if match else None
+
+
+def run_started(run_id: str) -> datetime | None:
+    match = RUN_ID.fullmatch(run_id)
+    if not match:
+        return None
+    return datetime.strptime(match.group(1), RUN_ID_TIME).replace(tzinfo=UTC)
+
+
+@dataclass(frozen=True)
+class HostLog:
+    """The summary of a host log and the time of its latest upload, if known."""
+
+    summary: LogSummary
+    uploaded: datetime | None = None
+
+
+@dataclass(frozen=True)
+class End:
+    outcome: str
+    at: datetime | None = None
+    note: str | None = None
+
+
+def _interrupted(summary: LogSummary, deadline: datetime, now: datetime) -> str:
+    """The cause of a host's TERM, from the lines before it."""
+    if summary.spot_interruption:
+        return RECLAIMED
+    if summary.stop_requested:
+        return STOPPED
+    ends = summary.last_time or now
+    return DEADLINE if summary.deadline_warning or ends >= deadline else FAILED
+
+
+def _cloud_end(
+    log: HostLog | None, host_state: str | None, deadline: datetime, now: datetime
+) -> End:
+    host_end = None if log is None else log.summary.host_end
+    if log is not None and host_end is not None:
+        summary = log.summary
+        outcome = _interrupted(summary, deadline, now) if host_end == INTERRUPTED else host_end
+        return End(outcome, summary.last_time, summary.end_line)
+    if host_state is None or host_state == UNKNOWN_HOST or host_state in ACTIVE_STATES:
+        return End(BOOTING if log is None else RUNNING)
+    # the host is gone without a last line in its log: it ended at its deadline if it uploaded
+    # its log until then, else it failed
+    if log is None:
+        at = min(now, deadline + TERMINATE_GRACE)
+        return End(FAILED, at, "the host ended without uploading its log")
+    at = log.uploaded or log.summary.last_time or now
+    outcome = DEADLINE if at >= deadline - DEADLINE_WINDOW else FAILED
+    note = f"the host ended without a last line, its log was last uploaded at {at:{LOG_TIME}}"
+    return End(outcome, at, note)
+
+
+def cloud_run(
+    entry: dict[str, Any],
+    log: HostLog | None,
+    host_state: str | None,
+    now: datetime,
+    instance_id: str | None = None,
+) -> Run:
+    """A cloud run from its ledger entry, its host log (None before the first upload) and the
+    state of its host (None if not looked up, `terminated` if no host carries the run id)."""
+    started = launched_at(entry)
+    hours = requested_hours(entry)
+    deadline = started + timedelta(hours=hours)
+    end = _cloud_end(log, host_state, deadline, now)
+    elapsed = max(((end.at or now) - started).total_seconds(), 0.0)
+    rate = float(entry["spot_price_usd"]) + float(
+        entry.get("overhead_usd_per_hour", OVERHEAD_USD_PER_HOUR)
+    )
+    summary = log.summary if log is not None else LogSummary()
+    return Run(
+        run_id=entry["run_id"],
+        kind=CLOUD,
+        size=run_size(entry["run_id"]),
+        outcome=end.outcome,
+        stage=summary.stage,
+        progress=summary.progress,
+        started=started,
+        ended=end.at,
+        elapsed_seconds=elapsed,
+        end_line=end.note,
+        match_result=summary.match_result,
+        cost_usd=elapsed / 3600 * rate,
+        region=entry.get("region"),
+        instance_type=entry.get("instance_type"),
+        commit=entry.get("commit"),
+        hours=hours,
+        loop_args=tuple(entry.get("loop_args", ())),
+        deadline=deadline,
+        reserved_usd=entry.get("reserved_usd"),
+        host_state=host_state,
+        instance_id=instance_id,
+        stop_requested=summary.stop_requested,
+    )
+
+
+def local_run(
+    run_id: str, summary: LogSummary, alive: bool, modified: datetime, now: datetime
+) -> Run:
+    """A local run from the summary of its run log, whether its process runs, and when the log
+    last changed."""
+    if summary.loop_end is not None:
+        outcome = summary.loop_end
+    else:
+        outcome = RUNNING if alive else FAILED
+    started = summary.started or run_started(run_id)
+    ended = modified if outcome in ENDED else None
+    elapsed = ((ended or now) - started).total_seconds() if started is not None else None
+    end_line = summary.end_line
+    if outcome == FAILED and end_line is None:
+        end_line = "the loop ended without a last line"
+    return Run(
+        run_id=run_id,
+        kind=LOCAL,
+        size=run_size(run_id),
+        outcome=outcome,
+        stage=summary.stage,
+        progress=summary.progress,
+        started=started,
+        ended=ended,
+        elapsed_seconds=max(elapsed, 0.0) if elapsed is not None else None,
+        end_line=end_line,
+        match_result=summary.match_result,
+        loop_args=_split(summary.loop_args) if summary.loop_args else (),
+        pid=summary.pid,
+    )
+
+
+def matches_of(run: Run, match_log: str) -> list[dict[str, Any]]:
+    """The lines of a match log (`matches.jsonl`) of the run's size that finished during it."""
+    matches = []
+    for line in match_log.splitlines():
+        try:
+            match = json.loads(line)
+            finished = datetime.fromisoformat(match["finished"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if finished.tzinfo is None:
+            finished = finished.replace(tzinfo=UTC)
+        within = run.started is not None and run.started <= finished
+        if (
+            within
+            and (run.ended is None or finished <= run.ended)
+            and match.get("size") == run.size
+        ):
+            matches.append(match)
+    return matches
+
+
+def to_json(run: Run) -> dict[str, Any]:
+    """The run as the dashboard's API gives it: times in ISO 8601."""
+    fields: dict[str, Any] = {}
+    for name, value in vars(run).items():
+        if isinstance(value, datetime):
+            fields[name] = value.strftime(LOG_TIME)
+        elif isinstance(value, Progress):
+            fields[name] = vars(value)
+        elif isinstance(value, tuple):
+            fields[name] = list(value)
+        else:
+            fields[name] = value
+    fields["running"] = run.running
+    return fields
+
+
+def newest_first(runs: Sequence[Run]) -> list[Run]:
+    epoch = datetime.min.replace(tzinfo=UTC)
+    return sorted(runs, key=lambda run: (run.started or epoch, run.run_id), reverse=True)

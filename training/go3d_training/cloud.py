@@ -92,6 +92,9 @@ RUN_TAG = "go3d-training-run"
 ACTIVE_STATES = ("pending", "running", "shutting-down", "stopping", "stopped")
 LEDGER_PREFIX = "training/ledger"
 LOG_PREFIX = "training/logs"
+# training/control/<run id>/stop: a host that sees it stops its loop as on a spot interruption
+CONTROL_PREFIX = "training/control"
+STOP_MARKER = "stop"
 BOOTSTRAP = "cloud_bootstrap.sh"
 # EC2's limit on user data before its base64 encoding
 USER_DATA_LIMIT = 16 * 1024
@@ -110,6 +113,13 @@ Aws = Callable[[Sequence[str], str | None], str]
 """Runs `aws <args>` with `stdin` as its input and returns its output, or raises a CloudError."""
 
 Clock = Callable[[], datetime]
+
+Writer = Callable[[str], None]
+"""Takes one line of what the launcher reports, without its line end."""
+
+
+def _stdout(line: str) -> None:
+    print(line, flush=True)
 
 
 def aws_cli(profile: str | None) -> Aws:
@@ -130,7 +140,7 @@ def aws_cli(profile: str | None) -> Aws:
     return run
 
 
-def _call(aws: Aws, region: str, service: str, operation: str, *args: str) -> Any:
+def call(aws: Aws, region: str, service: str, operation: str, *args: str) -> Any:
     """The JSON answer of `aws <service> <operation> <args>` in `region`."""
     output = aws([service, operation, *args, "--region", region, "--output", "json"], None)
     return json.loads(output) if output.strip() else {}
@@ -278,7 +288,7 @@ def survey_region(aws: Aws, region: str, now: datetime) -> Survey:
 
 def _survey(aws: Aws, region: str, now: datetime) -> Survey:
     default = ("Name=is-default,Values=true",)
-    vpcs = _call(aws, region, "ec2", "describe-vpcs", "--filters", *default).get("Vpcs", [])
+    vpcs = call(aws, region, "ec2", "describe-vpcs", "--filters", *default).get("Vpcs", [])
     if not vpcs:
         return Survey(region, exclusions=(f"{region}: no default VPC",))
     vpc = vpcs[0]["VpcId"]
@@ -305,9 +315,7 @@ def _survey(aws: Aws, region: str, now: datetime) -> Survey:
 
 def _spot_quota(aws: Aws, region: str) -> float:
     quota = ("--service-code", "ec2", "--quota-code", SPOT_G_QUOTA)
-    return float(
-        _call(aws, region, "service-quotas", "get-service-quota", *quota)["Quota"]["Value"]
-    )
+    return float(call(aws, region, "service-quotas", "get-service-quota", *quota)["Quota"]["Value"])
 
 
 def _usable_types(
@@ -320,7 +328,7 @@ def _usable_types(
         f"Name=processor-info.supported-architecture,Values={ARCHITECTURE}",
         "Name=supported-usage-class,Values=spot",
     )
-    answer = _call(aws, region, "ec2", "describe-instance-types", "--filters", *filters)
+    answer = call(aws, region, "ec2", "describe-instance-types", "--filters", *filters)
     results = [instance_spec(description) for description in answer.get("InstanceTypes", [])]
     specs = [result for result in results if isinstance(result, InstanceSpec)]
     over = [spec for spec in specs if spec.vcpus > quota]
@@ -334,7 +342,7 @@ def _usable_types(
 def _default_subnets(aws: Aws, region: str, vpc: str) -> dict[str, str]:
     """The default subnet of each availability zone of the default VPC `vpc`."""
     filters = (f"Name=vpc-id,Values={vpc}", "Name=default-for-az,Values=true")
-    subnets = _call(aws, region, "ec2", "describe-subnets", "--filters", *filters)
+    subnets = call(aws, region, "ec2", "describe-subnets", "--filters", *filters)
     return {subnet["AvailabilityZone"]: subnet["SubnetId"] for subnet in subnets["Subnets"]}
 
 
@@ -342,7 +350,7 @@ def _spot_prices(
     aws: Aws, region: str, types: Sequence[str], now: datetime
 ) -> dict[tuple[str, str], float]:
     """The current spot price of each (instance type, availability zone) that has one."""
-    answer = _call(
+    answer = call(
         aws,
         region,
         "ec2",
@@ -364,7 +372,7 @@ def active_hosts(aws: Aws, region: str) -> list[Host]:
         f"Name=instance-state-name,Values={','.join(ACTIVE_STATES)}",
     )
     try:
-        answer = _call(aws, region, "ec2", "describe-instances", "--filters", *filters)
+        answer = call(aws, region, "ec2", "describe-instances", "--filters", *filters)
     except CloudError as error:
         raise CloudError(f"cannot check for a training host in {region}: {error}") from error
     instances = [i for reservation in answer["Reservations"] for i in reservation["Instances"]]
@@ -413,7 +421,7 @@ def limit_parameters(options: RunOptions) -> tuple[str, str]:
 
 def read_limits(aws: Aws, options: RunOptions) -> Limits:
     names = limit_parameters(options)
-    answer = _call(aws, options.stack_region, "ssm", "get-parameters", "--names", *names)
+    answer = call(aws, options.stack_region, "ssm", "get-parameters", "--names", *names)
     values = {parameter["Name"]: parameter["Value"] for parameter in answer.get("Parameters", [])}
     missing = [name for name in names if name not in values]
     if missing:
@@ -428,7 +436,7 @@ def read_limits(aws: Aws, options: RunOptions) -> Limits:
 
 
 def account_id(aws: Aws, options: RunOptions) -> str:
-    return str(_call(aws, options.stack_region, "sts", "get-caller-identity")["Account"])
+    return str(call(aws, options.stack_region, "sts", "get-caller-identity")["Account"])
 
 
 def model_bucket(account: str, options: RunOptions) -> str:
@@ -437,7 +445,7 @@ def model_bucket(account: str, options: RunOptions) -> str:
 
 
 def _exists(aws: Aws, bucket: str, region: str, key: str) -> bool:
-    listing = _call(aws, region, "s3api", "list-objects-v2", "--bucket", bucket, "--prefix", key)
+    listing = call(aws, region, "s3api", "list-objects-v2", "--bucket", bucket, "--prefix", key)
     return key in [entry["Key"] for entry in listing.get("Contents", [])]
 
 
@@ -471,11 +479,11 @@ def reserved_in(ledger: str) -> float:
 def ensure_security_group(aws: Aws, region: str, vpc: str, tags: list[dict[str, str]]) -> str:
     """The id of the security group `go3d-training` of `vpc`, created without ingress if new."""
     filters = (f"Name=vpc-id,Values={vpc}", f"Name=group-name,Values={SECURITY_GROUP}")
-    groups = _call(aws, region, "ec2", "describe-security-groups", "--filters", *filters)
+    groups = call(aws, region, "ec2", "describe-security-groups", "--filters", *filters)
     if groups.get("SecurityGroups"):
         return str(groups["SecurityGroups"][0]["GroupId"])
     specification = json.dumps([{"ResourceType": "security-group", "Tags": tags}])
-    created = _call(
+    created = call(
         aws,
         region,
         "ec2",
@@ -489,9 +497,9 @@ def ensure_security_group(aws: Aws, region: str, vpc: str, tags: list[dict[str, 
 
 def image(aws: Aws, region: str) -> tuple[str, str]:
     """The id and root device of the latest AMI in `region`."""
-    parameter = _call(aws, region, "ssm", "get-parameter", "--name", AMI_PARAMETER)
+    parameter = call(aws, region, "ssm", "get-parameter", "--name", AMI_PARAMETER)
     image_id = str(parameter["Parameter"]["Value"])
-    images = _call(aws, region, "ec2", "describe-images", "--image-ids", image_id)
+    images = call(aws, region, "ec2", "describe-images", "--image-ids", image_id)
     if not images.get("Images"):
         raise CloudError(f"no image {image_id}")
     return image_id, str(images["Images"][0]["RootDeviceName"])
@@ -586,9 +594,9 @@ def _tags(options: RunOptions, run_id: str) -> list[dict[str, str]]:
     return [{"Key": key, "Value": value} for key, value in values.items()]
 
 
-def _regions(aws: Aws, options: RunOptions) -> list[str]:
+def enabled_regions(aws: Aws, options: RunOptions) -> list[str]:
     """The regions the account has enabled: EC2 lists only those."""
-    answer = _call(aws, options.stack_region, "ec2", "describe-regions")
+    answer = call(aws, options.stack_region, "ec2", "describe-regions")
     return sorted(region["RegionName"] for region in answer["Regions"])
 
 
@@ -621,44 +629,53 @@ def reserve(offer: Offer, options: RunOptions) -> Reservation:
     return Reservation(hours, max_price(offer.price, options.price_factor))
 
 
-def plan_run(options: RunOptions, aws: Aws, now: datetime) -> Plan:
+def survey(aws: Aws, regions: Sequence[str], now: datetime) -> list[Survey]:
+    """The surveys of `regions`, made at the same time."""
+    with ThreadPoolExecutor(max_workers=max(len(regions), 1)) as pool:
+        return list(pool.map(lambda r: survey_region(aws, r, now), regions))
+
+
+def plan_run(options: RunOptions, aws: Aws, now: datetime, out: Writer = _stdout) -> Plan:
     """The usable offers, if no training host runs and the limits allow the cheapest one."""
     account = account_id(aws, options)
     bucket = model_bucket(account, options)
     limits = read_limits(aws, options)
     check_generation_zero(aws, bucket, options)
-    regions = _regions(aws, options)
+    regions = enabled_regions(aws, options)
     with ThreadPoolExecutor(max_workers=max(len(regions), 1)) as pool:
         hosts = [
             host for found in pool.map(lambda r: active_hosts(aws, r), regions) for host in found
         ]
-        if hosts:
-            raise CloudError("; ".join(host.describe() for host in hosts))
-        surveys = list(pool.map(lambda r: survey_region(aws, r, now), regions))
+    if hosts:
+        raise CloudError("; ".join(host.describe() for host in hosts))
+    surveys = survey(aws, regions, now)
     offers = ranked(surveys)
     if not offers:
         excluded = sorted({reason for survey in surveys for reason in survey.exclusions})
         raise CloudError("no usable spot offer; excluded:\n  " + "\n  ".join(excluded))
-    _print_offers(offers, surveys)
+    for line in offers_text(offers, surveys):
+        out(line)
     key = ledger_key(now)
     ledger = read_ledger(aws, bucket, options.stack_region, key)
     month_reserved = reserved_in(ledger)
     reservation = reserve(offers[0], options)
     check_limits(reservation, limits, month_reserved)
     month = f"{month_reserved + reservation.usd:.2f} of {limits.month_usd:.2f} USD this month"
-    print(f"{PROGRAM}: choice: {offers[0].describe()} in {offers[0].region}", flush=True)
-    print(f"{PROGRAM}: reserves {reservation.describe()}, {month}", flush=True)
+    out(f"{PROGRAM}: choice: {offers[0].describe()} in {offers[0].region}")
+    out(f"{PROGRAM}: reserves {reservation.describe()}, {month}")
     top = tuple(offers[:TOP_OFFERS])
     return Plan(account, bucket, options.stack_region, top, limits, key, ledger)
 
 
-def start_host(options: RunOptions, aws: Aws, now: datetime, plan: Plan) -> str:
+def start_host(
+    options: RunOptions, aws: Aws, now: datetime, plan: Plan, out: Writer = _stdout
+) -> str:
     """Launch the host on the first offer that starts and return its instance id.
 
     Each offer is checked against the limits again and recorded in the ledger before its launch;
     a launch that fails with no host started releases its entry, and the next offer is tried.
     """
-    run_id = f"{now:%Y%m%dT%H%M%SZ}-{options.size}-{options.commit[:7]}"
+    run_id = loop.run_id(now, options.size, options.commit[:7])
     deadline = int((now + timedelta(hours=options.hours)).timestamp())
     settings = HostSettings(
         bucket=plan.bucket,
@@ -677,12 +694,13 @@ def start_host(options: RunOptions, aws: Aws, now: datetime, plan: Plan) -> str:
         try:
             _within_limits(reservation, plan)
             instance_id = _launch_offer(options, aws, plan, run, (index, offer), reservation)
-            _schedule_or_terminate(options, aws, plan, run, offer.region, instance_id)
+            _schedule_or_terminate(options, aws, (plan, run), offer.region, instance_id, out)
         except LaunchFailed as failure:
             attempts.append(f"{offer.describe()} in {offer.region}: {failure}")
-            print(f"{PROGRAM}: launch failed: {attempts[-1]}", flush=True)
+            out(f"{PROGRAM}: launch failed: {attempts[-1]}")
             continue
-        _print_launched(instance_id, offer.region, plan.bucket, run_id, deadline)
+        for line in launched_text(instance_id, offer.region, plan.bucket, run_id, deadline):
+            out(line)
         return instance_id
     raise CloudError("every launch failed:\n  " + "\n  ".join(attempts))
 
@@ -715,7 +733,7 @@ def _launch_offer(
     token = f"{run.run_id}-{index}"
     request = run_instances_request(offer, reservation, options, (group, token), tags, run.script)
     try:
-        answer = _call(
+        answer = call(
             aws, offer.region, "ec2", "run-instances", "--cli-input-json", json.dumps(request)
         )
     except CloudError as error:
@@ -739,20 +757,26 @@ def _release(aws: Aws, plan: Plan, region: str, run_id: str, error: CloudError) 
 def terminate_now(aws: Aws, region: str, instance_id: str, cause: str) -> None:
     """Terminate a host that has no termination schedule, or fail with what to do by hand."""
     try:
-        _call(aws, region, "ec2", "terminate-instances", "--instance-ids", instance_id)
+        call(aws, region, "ec2", "terminate-instances", "--instance-ids", instance_id)
     except CloudError as error:
         by_hand = f"{instance_id} in {region} could not be terminated, terminate it by hand"
         raise CloudError(f"{cause}, and {by_hand}: {error}") from error
 
 
 def _schedule_or_terminate(
-    options: RunOptions, aws: Aws, plan: Plan, run: Run, region: str, instance_id: str
+    options: RunOptions,
+    aws: Aws,
+    launch: tuple[Plan, Run],
+    region: str,
+    instance_id: str,
+    out: Writer,
 ) -> None:
     """The termination schedule of a launched host. Without it the host is terminated: if the
     schedule fails, its reservation is released and the next offer is tried; if anything else
     ends the launcher here, Ctrl-C included, the exception goes on after the termination."""
+    plan, run = launch
     try:
-        schedule_termination(options, aws, plan, run, region, instance_id)
+        schedule_termination(options, aws, plan, run, region, instance_id, out)
     except CloudError as error:
         terminate_now(aws, region, instance_id, f"no termination schedule ({error})")
         _write_ledger(aws, plan, plan.ledger)
@@ -765,7 +789,13 @@ def _schedule_or_terminate(
 
 
 def schedule_termination(
-    options: RunOptions, aws: Aws, plan: Plan, run: Run, region: str, instance_id: str
+    options: RunOptions,
+    aws: Aws,
+    plan: Plan,
+    run: Run,
+    region: str,
+    instance_id: str,
+    out: Writer = _stdout,
 ) -> None:
     """A one-time schedule in `region` that terminates the host `TERMINATE_GRACE` after its
     deadline and then deletes itself."""
@@ -782,18 +812,18 @@ def schedule_termination(
         *("--schedule-expression-timezone", "UTC", "--flexible-time-window", '{"Mode": "OFF"}'),
         *("--target", json.dumps(target)),
     )
-    _call(aws, region, "scheduler", "create-schedule", *schedule)
-    print(f"{PROGRAM}: {instance_id} is terminated at {at:%Y-%m-%d %H:%M} UTC at the latest")
+    call(aws, region, "scheduler", "create-schedule", *schedule)
+    out(f"{PROGRAM}: {instance_id} is terminated at {at:%Y-%m-%d %H:%M} UTC at the latest")
 
 
-def launch(options: RunOptions, aws: Aws, clock: Clock) -> str | None:
+def launch(options: RunOptions, aws: Aws, clock: Clock, out: Writer = _stdout) -> str | None:
     """Launch the run's host and return its instance id; None for a dry run."""
     now = clock()
-    plan = plan_run(options, aws, now)
+    plan = plan_run(options, aws, now, out)
     if options.dry_run:
-        print(f"{PROGRAM}: dry run, nothing written or launched", flush=True)
+        out(f"{PROGRAM}: dry run, nothing written or launched")
         return None
-    return start_host(options, aws, now, plan)
+    return start_host(options, aws, now, plan, out)
 
 
 def _ledger_entry(
@@ -820,22 +850,49 @@ def _write_ledger(aws: Aws, plan: Plan, ledger: str) -> None:
     aws(["s3", "cp", "-", uri, "--region", plan.bucket_region], ledger)
 
 
-def _print_offers(offers: Sequence[Offer], surveys: Iterable[Survey]) -> None:
-    print(f"{PROGRAM}: the {min(len(offers), TOP_OFFERS)} cheapest offers:")
-    for offer in offers[:TOP_OFFERS]:
-        print(f"  {offer.region:<16}{offer.describe()}")
-    failed = sorted(survey.region for survey in surveys if survey.errors)
+def excluded_by_errors(surveys: Iterable[Survey]) -> list[str]:
+    """The regions that an AWS error excluded, in order."""
+    return sorted(survey.region for survey in surveys if survey.errors)
+
+
+def offers_text(offers: Sequence[Offer], surveys: Iterable[Survey]) -> list[str]:
+    """The lines on the cheapest offers and on the regions that AWS errors excluded."""
+    lines = [f"{PROGRAM}: the {min(len(offers), TOP_OFFERS)} cheapest offers:"]
+    lines += [f"  {offer.region:<16}{offer.describe()}" for offer in offers[:TOP_OFFERS]]
+    failed = excluded_by_errors(surveys)
     if failed:
         regions = ", ".join(failed)
-        print(f"{PROGRAM}: {len(failed)} regions excluded by AWS errors: {regions}", flush=True)
+        lines.append(f"{PROGRAM}: {len(failed)} regions excluded by AWS errors: {regions}")
+    return lines
 
 
-def _print_launched(instance_id: str, region: str, bucket: str, run_id: str, deadline: int) -> None:
+def launched_text(
+    instance_id: str, region: str, bucket: str, run_id: str, deadline: int
+) -> list[str]:
+    """The lines on a launched host: its run, its deadline, and how to read its log."""
     ends = datetime.fromtimestamp(deadline, UTC).strftime("%Y-%m-%d %H:%M UTC")
-    log = f"s3://{bucket}/{LOG_PREFIX}/{run_id}.log"
-    print(f"{PROGRAM}: launched {instance_id} in {region}, run {run_id}, deadline {ends}")
-    print(f"{PROGRAM}: log: aws s3 cp {log} -")
-    print(f"{PROGRAM}: shell: aws ssm start-session --target {instance_id} --region {region}")
+    log = f"s3://{bucket}/{log_key(run_id)}"
+    return [
+        f"{PROGRAM}: launched {instance_id} in {region}, run {run_id}, deadline {ends}",
+        f"{PROGRAM}: log: aws s3 cp {log} -",
+        f"{PROGRAM}: shell: aws ssm start-session --target {instance_id} --region {region}",
+    ]
+
+
+def log_key(run_id: str) -> str:
+    """The key of the host log of a run in the model bucket."""
+    return f"{LOG_PREFIX}/{run_id}.log"
+
+
+def stop_marker_key(run_id: str) -> str:
+    """The key whose object asks the host of a run to stop (cloud_bootstrap.sh)."""
+    return f"{CONTROL_PREFIX}/{run_id}/{STOP_MARKER}"
+
+
+def request_stop(aws: Aws, bucket: str, region: str, run_id: str, now: datetime) -> None:
+    """Write the stop marker of a run; its host stops the loop within a minute."""
+    uri = f"s3://{bucket}/{stop_marker_key(run_id)}"
+    aws(["s3", "cp", "-", uri, "--region", region], f"stop requested at {now:%Y-%m-%dT%H:%M:%SZ}\n")
 
 
 def _commit(text: str) -> str:
@@ -887,12 +944,31 @@ def parse_options(argv: Sequence[str]) -> RunOptions:
     if args.price_factor < 1:
         parser.error("--price-factor must be 1 or more: below the price, no host starts")
     loop_options = loop.LoopOptions(**vars(loop.option_parser().parse_args(loop_args)))
-    if loop_options.bucket is not None:
-        parser.error("the host adds --bucket to the loop arguments: leave it out")
-    problem = loop.invalid_options(loop_options)
+    problem = host_loop_problem(loop_options)
     if problem is not None:
         parser.error(problem)
     return RunOptions(loop_args=loop_args, size=loop_options.size, **vars(args))
+
+
+def host_loop_problem(options: loop.LoopOptions) -> str | None:
+    """Why the loop options cannot run on a host, or None if they can."""
+    if options.bucket is not None:
+        return "the host adds --bucket to the loop arguments: leave it out"
+    if options.log is not None:
+        return "the host adds --log to the loop arguments: leave it out"
+    return loop.invalid_options(options)
+
+
+def host_loop_options(loop_args: Sequence[str]) -> loop.LoopOptions:
+    """The loop options of a host run, or a CloudError naming what is wrong with them."""
+    try:
+        options = loop.parse_loop_options(loop_args)
+    except loop.LoopError as error:
+        raise CloudError(str(error)) from error
+    problem = host_loop_problem(options)
+    if problem is not None:
+        raise CloudError(problem)
+    return options
 
 
 def _utc_now() -> datetime:

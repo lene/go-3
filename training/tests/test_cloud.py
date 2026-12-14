@@ -26,11 +26,16 @@ from go3d_training.cloud import (
     Survey,
     aws_cli,
     check_limits,
+    host_loop_options,
     instance_spec,
+    launch,
     main,
     max_price,
+    parse_options,
     ranked,
+    request_stop,
     reserved_in,
+    stop_marker_key,
     survey_region,
     user_data,
 )
@@ -759,9 +764,11 @@ def test_user_data_quotes_the_settings() -> None:
 IMDS = "http://imds.test"
 STATE = f"s3://{BUCKET}/training/state/5"
 STUBS = {
-    # every stub logs its call; git, uv, aws and curl act as far as the script needs
-    "git": 'if [ "$1" = clone ]; then mkdir -p "$4/project" "$4/training";'
-    ' echo sbt.version=1.13.1 > "$4/project/build.properties"; fi',
+    # every stub logs its call; git, uv, aws and curl act as far as the script needs; the loop of
+    # the clone has --log unless FAKE_OLD_LOOP
+    "git": 'if [ "$1" = clone ]; then mkdir -p "$4/project" "$4/training/go3d_training";'
+    ' echo sbt.version=1.13.1 > "$4/project/build.properties";'
+    ' [ -n "${FAKE_OLD_LOOP:-}" ] || echo \'"--log",\' > "$4/training/go3d_training/loop.py"; fi',
     # FAKE_LOOP_DEAF: the loop and the process under it ignore TERM
     "uv": 'if [ "$1" = run ]; then if [ -n "${FAKE_LOOP_DEAF:-}" ]; then trap "" TERM;'
     " else trap 'kill \"$s\"; exit 143' TERM; fi;"
@@ -771,8 +778,10 @@ STUBS = {
     "shutdown": 'exit "${FAKE_SHUTDOWN_EXIT:-0}"',
     # the pushes fail with FAKE_PUSH_EXIT, the pulls of the state with FAKE_PULL_EXIT; the pulls
     # of the match logs write those of FAKE_*_LOG; the pull of the published generations creates
-    # those of FAKE_PUBLISHED
+    # those of FAKE_PUBLISHED; the stop marker is there once the file FAKE_STOP_MARKER exists
     "aws": 'case "$*" in "s3 sync --delete "*) exit "${FAKE_PUSH_EXIT:-0}" ;;'
+    ' "s3api head-object "*) [ -e "${FAKE_STOP_MARKER:-/nonexistent}" ] || exit 254;'
+    " echo 2026-12-14T10:00:00+00:00; exit ;;"
     ' "s3 sync "*) [ -z "${FAKE_PULL_EXIT:-}" ] || exit "$FAKE_PULL_EXIT" ;; esac;'
     ' case "$*" in'
     ' "s3 cp --recursive "*) for g in ${FAKE_PUBLISHED:-}; do mkdir -p "${@: -1}$g"; done;'
@@ -792,6 +801,10 @@ STUBBED = ("apt-get", "tar", "poweroff", "nvidia-smi")
 
 @pytest.fixture
 def host(tmp_path: Path) -> Path:
+    return stubbed_host(tmp_path)
+
+
+def stubbed_host(tmp_path: Path) -> Path:
     """A directory with stubs of the commands that the bootstrap script calls."""
     stubs = tmp_path / "stubs"
     stubs.mkdir()
@@ -860,7 +873,9 @@ def wait_for_the_loop(host: Path) -> None:
 def test_bootstrap_runs_the_loop_uploads_the_log_and_powers_off(host: Path) -> None:
     calls, log = bootstrap(host, in_an_hour())
     assert calls[0] in ("shutdown -P +59", "shutdown -P +60")
-    loop = "uv run --no-sync promotion-loop --size 5 --promotions 1"
+    # the loop writes its run log to the host's log
+    host_log = host / "log" / "training.log"
+    loop = f"uv run --no-sync promotion-loop --size 5 --promotions 1 --log {host_log}"
     assert loop in calls
     assert any(
         call.startswith("aws s3 cp --recursive") and f"s3://{BUCKET}/5/" in call for call in calls
@@ -869,6 +884,13 @@ def test_bootstrap_runs_the_loop_uploads_the_log_and_powers_off(host: Path) -> N
     assert calls[-2].endswith(f"s3://{BUCKET}/training/logs/20261209T120000Z-5-be4b25e.log")
     assert calls[-1] == "poweroff"
     assert "promotion-loop took" in log
+    assert log.rstrip().endswith("done: promotion-loop finished")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_passes_no_log_to_a_loop_without_it(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), FAKE_OLD_LOOP="1")
+    assert "uv run --no-sync promotion-loop --size 5 --promotions 1" in calls
     assert log.rstrip().endswith("done: promotion-loop finished")
 
 
@@ -1088,7 +1110,9 @@ def test_bootstrap_ends_the_run_on_a_spot_interruption_notice(host: Path) -> Non
         for line in lines
     )
     assert lines[-1].startswith("interrupted:")
-    # the loop step stops, the state goes up, then the log, then the power-off
+    # the log with the notice goes up at once, so the reclaim shows even if the host dies before
+    # the last upload; then the loop step stops, the state goes up, the log, and the power-off
+    assert calls[-5] == uploads(calls)[-2]
     assert calls[-4:-2] == pushes(calls)
     assert calls[-2] == uploads(calls)[-1]
     assert calls[-1] == "poweroff"
@@ -1194,3 +1218,75 @@ def test_bootstrap_ends_when_cudnn_cannot_be_installed(host: Path) -> None:
     assert log.rstrip().endswith("failed: installing cuDNN 9, exit code 1")
     assert not any("libcudnn9-cuda-13" in call for call in calls)
     assert calls[-1] == "poweroff"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_stops_the_run_when_the_stop_marker_is_set(host: Path) -> None:
+    marker = host / "stop-marker"
+    process = start_bootstrap(
+        host,
+        in_an_hour(),
+        FAKE_LOOP_SECONDS="120",
+        GO3D_WATCH_SECONDS="1",
+        GO3D_STOP_TICKS="2",
+        FAKE_STOP_MARKER=str(marker),
+    )
+    wait_for_the_loop(host)
+    started = time.monotonic()
+    marker.write_text("stop")
+    assert process.wait(timeout=30) == 0
+    assert time.monotonic() - started < 30
+    calls, log = outcome(host)
+    lines = [line.split(": ", 1)[1] for line in log.rstrip().splitlines() if ": " in line]
+    key = "training/control/20261209T120000Z-5-be4b25e/stop"
+    assert f"stop requested: 2026-12-14T10:00:00+00:00 (s3://{BUCKET}/{key})" in lines
+    assert lines[-1].startswith(f"stopped: the stop marker s3://{BUCKET}/{key} is set")
+    head = f"aws s3api head-object --bucket {BUCKET} --key {key} --region eu-central-1"
+    timeouts = "--cli-connect-timeout 5 --cli-read-timeout 5"
+    assert f"{head} {timeouts} --query LastModified --output text" in calls
+    # the log goes up at once, then the loop stops, the state goes up, the log and the power-off
+    assert len(uploads(calls)) == 2
+    assert calls[-4:-2] == pushes(calls)
+    assert calls[-2] == uploads(calls)[-1]
+    assert calls[-1] == "poweroff"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_looks_for_the_stop_marker_every_few_watches(host: Path) -> None:
+    calls, log = bootstrap(
+        host, in_an_hour(), FAKE_LOOP_SECONDS="6", GO3D_WATCH_SECONDS="1", GO3D_STOP_TICKS="2"
+    )
+    # a slow runner watches longer, so only the repetition is certain
+    assert sum(call.startswith("aws s3api head-object") for call in calls) >= 2
+    assert "stop requested" not in log
+    assert log.rstrip().endswith("done: promotion-loop finished")
+
+
+def test_the_stop_marker_is_written_to_the_control_prefix(aws) -> None:
+    request_stop(aws, BUCKET, "eu-central-1", RUN_ID, NOW)
+    marker = f"s3://{BUCKET}/training/control/{RUN_ID}/stop"
+    assert aws.objects[marker] == "stop requested at 2026-12-09T12:00:00Z\n"
+    assert stop_marker_key(RUN_ID) == f"training/control/{RUN_ID}/stop"
+
+
+def test_a_writer_gets_the_lines_that_cloud_run_prints(aws, capsys) -> None:
+    run(aws, *launch_args())
+    printed = capsys.readouterr().out.splitlines()
+    written: list[str] = []
+    launch(parse_options(launch_args()), FakeAws(), lambda: NOW, written.append)
+    assert written == printed
+    assert capsys.readouterr().out == ""
+
+
+def test_host_loop_options_name_what_the_host_refuses() -> None:
+    assert host_loop_options(["--size", "5", "--promotions", "1"]).size == 5
+    for args, problem in [
+        (["--size", "5"], "required: --promotions"),
+        (["--size", "6", "--promotions", "1"], "invalid choice"),
+        (["--size", "5", "--promotions", "1", "--bucket", "go3d-x"], "adds --bucket"),
+        (["--size", "5", "--promotions", "1", "--log", "x.log"], "adds --log"),
+        (["--size", "5", "--promotions", "1", "--match-games", "3"], "must be even"),
+        (["--size", "5", "--promotions", "1", "--help"], "exited"),
+    ]:
+        with pytest.raises(CloudError, match=problem):
+            host_loop_options(args)
