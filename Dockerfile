@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf
 RUN unzip -oq /go-3/target/universal/go-3d-${version}.zip
 RUN mv go-3d-${version}/??? . && rm -r go-3d-*.*.* target
 
-FROM eclipse-temurin:27-jre@sha256:3c6bf5a5c6d9365435904811c1909a6e34a6a10e9244a77443eebc9291d4f0c7
+FROM eclipse-temurin:27-jre@sha256:e75a6c838b4ae25e225bd1c3d9cec1e705a2f451ab766b14315b93882623267d
 ARG version=0.7.76
 ENV SAVE_DIR=saves
 ENV PORT=6030
