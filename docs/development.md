@@ -400,9 +400,22 @@ are counted by it), `--match-games N` (default 100), `--threshold N` (default 55
 `--simulations N` (default 200, for self-play and the match), `--parallel N` (games at the same
 time in the JVM, default 32; 1 to reproduce a run on the CPU), `--device cuda|cpu` (default
 cuda), `--models DIR` (default `../models`), `--records DIR` (default `../selfplay`),
-`--repository DIR` (where sbt runs, default `..`), `--sbt CMD` (default `sbt`) and `--bucket B`
-(publish to the model bucket `B` after each promotion, see Publishing; default none). The paths
-are passed to sbt as absolute paths and may not contain spaces.
+`--repository DIR` (where sbt runs, default `..`), `--sbt CMD` (default `sbt`), `--bucket B`
+(publish to the model bucket `B` after each promotion, see Publishing; default none) and
+`--log FILE` (the run log, below). The paths are passed to sbt as absolute paths and may not
+contain spaces.
+
+The loop writes its lines and the output of its steps to stdout and to the run log, by default
+`../runs/<start time>-<size>-local.log` (`runs/` at the repository root, git-ignored), where the
+training dashboard finds the runs of this machine, those started from a shell included. Its
+first line names the loop's process, `promotion-loop: pid <pid> started at <time>: <arguments>`;
+its last says how it ended: `<N> promoted, generation <g> is the latest`, `error: ...`, or
+`stopped by TERM: the next run goes on from here`. TERM, to the loop or to its process group,
+stops the step (KILL after 20 s if it does not end; a further TERM is ignored), writes that
+line and exits with code 143; Ctrl-C does the same with `stopped by Ctrl-C: ...` and code 130.
+The next run goes on from the step, as after any interruption. On a cloud host the bootstrap
+passes its own log as `--log`, which captures the loop's output already, so each line is written
+once.
 
 One iteration on sizes 7 and 9, measured with 0.7.65 on the RTX A1000, cores 0–9, 200
 simulations and `--parallel 32` (`BotClient`: 800 simulations on the CPU, per model move). Every
@@ -578,9 +591,89 @@ grow, it keeps the longer if the shorter is its start; if they diverge (say, a p
 published from another store after the interrupted run), the pull fails, naming both, and the
 run ends without a push. Then `promotion-loop` goes on where the interrupted run stopped:
 self-play and the match with `--resume`, an interrupted training from the start (about 30 min
-on size 9). The relaunch is a manual `cloud-run`, approved like any other; nothing relaunches a
-host by itself. The state is never cleaned up, and a reservation of an interrupted run stays in
-the ledger in full.
+on size 9). The relaunch is a manual `cloud-run`, approved like any other, or the training
+dashboard's (below), which the operator approves in advance with a run's number of relaunches.
+The state is never cleaned up, and a reservation of an interrupted run stays in the ledger in
+full.
+
+Every minute the host also looks for its stop marker, `s3://<bucket>/training/control/<run
+id>/stop` (`aws s3api head-object`; no object, or a 403 to a role without `s3:ListBucket`, is no
+marker). The training dashboard writes it; by hand, `aws s3 cp - s3://<bucket>/training/control/<run
+id>/stop` with any content. On the marker the host logs `stop requested: <the marker's time>`,
+uploads the log and takes the path of a spot interruption: it stops the loop step, pushes the
+state, logs `stopped: the stop marker ... is set, a later run goes on from here`, uploads the log
+and powers off. The launcher's `cloud_bootstrap.sh` decides this, not the commit the host checks
+out: a host launched by a launcher before the marker ignores it. The bootstrap passes `--log`
+only to a loop that has it, so an older commit still runs.
+
+#### Training dashboard
+
+`training-dashboard` watches and steers the training runs from a page on this machine. It runs
+in `training/` with the operator's AWS profile, like `cloud-run`, and serves on 127.0.0.1 only,
+with no login:
+
+```bash
+cd training/dashboard; npm ci; npm run build; cd ..   # once, and after a change of the page
+uv run training-dashboard --profile <profile>          # http://127.0.0.1:8765/
+```
+
+The page lists every run: the cloud runs of the ledger (every month's) with their host logs and
+hosts, and the local runs of `runs/`. Each shows its size, kind, outcome (booting, running, done,
+stopped, reclaimed, failed or deadline), the step it is at (the loop's last step line), the games
+of that step (from `N of M games played` and a resumed self-play's `playing N of M games, K
+recorded already`; the epochs of a training), the elapsed time, the cost so far (elapsed hours
+times the spot price plus the overhead of the ledger entry; the reservation is unchanged) and the
+relaunches used of those allowed. A cloud run without a log is booting; a host gone without a
+last line ended at its deadline if its log went up within 10 minutes of it, else it failed. A
+run's detail has the last 200 lines of its log, refreshed every 30 s, and the matches of its size
+that finished during it (the state's match log in the bucket for a cloud run, the store's for a
+local one). The page also shows the 5 cheapest spot offers (surveyed on the first request and on
+each refresh; a failed survey keeps the last list and shows the error) and the month's
+reservations against the monthly limit. The API reads the bucket at most every 30 s, so an open
+page costs a few S3 and EC2 read calls a minute.
+
+What the page does, through `cloud.py`:
+
+- Launch: the commit (default: the checkout's `HEAD`, which must be pushed), size, hours, loop
+  arguments and relaunches. Plan runs `cloud-run`'s checks (running host, generation 0, offers,
+  limits, ledger) and shows the offers, the reservation and the month with it, or the refusal;
+  confirm plans again and launches as `cloud-run` would, on the offers shown at the same or a
+  lower price only (else nothing, and the page asks to plan again). A plan expires after 10
+  minutes. Launches and relaunches run one at a time; the page lists them with what `cloud.py`
+  reported.
+- Stop: a cloud run's stop marker (above); 3 minutes after it, a host that has not logged the stop
+  is named with the command to terminate it by hand (which loses the state since its last push).
+  A local run gets TERM to its process group. Both go on from there in the next run.
+- Local start: `promotion-loop` with the size and loop arguments, its log `runs/<run id>.log`;
+  refused while a local run runs.
+- Relaunches: the number of times a reclaimed run is launched again. A run whose log has the spot
+  interruption line, and only such a run, is relaunched once its host is gone, with the commit,
+  hours and loop arguments of its ledger entry, through the same plan and launch; the new run
+  inherits the count with one more used. A run stopped from the page, or one followed by a later
+  run of the same size and commit (launched again by hand), is not relaunched. Without capacity
+  (or any other refusal or failure) it is tried again every 20 minutes, 9 times at most, then the
+  page says it gave up. The watcher runs in the dashboard's process, every minute: auto-relaunch
+  works only while the dashboard runs.
+
+The dashboard keeps its own per-run settings (relaunches, tries, stop requests) in
+`runs/dashboard.json`. Options: `--port` (default 8765; 0 takes a free one), `--profile`, `--environment`,
+`--stack-region`, `--repository` (for the commit, default `..`), `--runs` (default `../runs`),
+`--models` (default `../models`) and `--static` (the built page, default `dashboard/dist`).
+A request that changes something needs the dashboard's header and a JSON body, and a request for
+another host name is refused, so another site's page in the browser cannot act on it.
+
+The page is Svelte 5 with TypeScript, built by Vite, in `training/dashboard/`; the CI job
+`Training dashboard (front end)` runs its lint, type check, unit tests and build:
+
+```bash
+cd training/dashboard
+npm ci
+npm run lint      # ESLint
+npm run check     # svelte-check: TypeScript and the components
+npm test          # Vitest, with coverage
+npm run build     # dist/, which training-dashboard serves
+npm run dev       # a page with hot reload on Vite's port, the API of a dashboard on 8765
+```
 
 ### Docker
 ```bash

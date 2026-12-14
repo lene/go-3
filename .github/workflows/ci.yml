@@ -275,6 +275,39 @@ jobs:
       - run: uv run --no-sync ruff format --check
       - run: uv run --no-sync mypy
       - run: uv run --no-sync pytest
+      # line coverage of the dashboard's modules by the standard library's trace, which needs no
+      # dependency; a report only, the run above is the test
+      - name: Coverage of the dashboard
+        run: |
+          uv run --no-sync python -m trace --count --summary --missing \
+            --coverdir "$RUNNER_TEMP/trace" --module pytest -q -p no:cacheprovider \
+            tests/test_runs.py tests/test_dashboard.py > "$RUNNER_TEMP/trace.txt"
+          grep -E '^ *lines +cov%|go3d_training\.(runs|sources|launches|dashboard) ' "$RUNNER_TEMP/trace.txt" |
+            tee coverage.txt
+          { echo '```'; cat coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  training-dashboard:
+    name: Training dashboard (front end)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: training/dashboard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: training/dashboard/package-lock.json
+      # --ignore-scripts: no dependency's install script runs
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      # svelte-check: the type check of the TypeScript and the Svelte components
+      - run: npm run check
+      # the unit tests, with their coverage
+      - run: npm test
+      - run: npm run build
 
   ci-scripts:
     name: CI scripts

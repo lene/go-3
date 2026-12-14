@@ -10,7 +10,8 @@
 # s3://$BUCKET/training/logs/$RUN_ID.log, and the loop's unpublished state (self-play records,
 # candidates, rejected candidates, match log) to s3://$BUCKET/training/state/$SIZE/, every few
 # minutes, shortly before the deadline and at the end, with the cause of the end in the log. A
-# spot interruption notice ends the run at once, so that its state reaches the bucket.
+# spot interruption notice ends the run at once, so that its state reaches the bucket, and so does
+# the stop marker s3://$BUCKET/training/control/$RUN_ID/stop, which the training dashboard writes.
 #
 # The deadline first, from DEADLINE alone (unset, it is now): the power-off terminates the host,
 # whatever happens after this line. A host whose deadline cannot be armed does not run.
@@ -35,6 +36,8 @@ WATCH_SECONDS=${GO3D_WATCH_SECONDS:-10}
 # watches: 5 minutes
 DEADLINE_MARGIN=${GO3D_DEADLINE_MARGIN:-180}
 UPLOAD_TICKS=${GO3D_UPLOAD_TICKS:-30}
+# the stop marker is looked for every STOP_TICKS watches: every minute
+STOP_TICKS=${GO3D_STOP_TICKS:-6}
 # the instance metadata service, over HTTP on the link-local address
 IMDS=${GO3D_IMDS:-http://169.254.169.254}
 IMDS_TIMEOUT=2
@@ -51,6 +54,9 @@ CUDA_LIBRARIES=${GO3D_CUDA_LIBRARIES:-/usr/local/cuda/lib64}
 APT_LOCK_TIMEOUT=600
 CHECKOUT=$WORK/go-3
 LOG_URI=s3://$BUCKET/training/logs/$RUN_ID.log
+STOP_KEY=training/control/$RUN_ID/stop
+# there once the watcher saw the stop marker, for the cause of the end
+STOP_REQUESTED=$WORK/stop-requested
 # the loop's store and records of the size, as promotion-loop finds them from training/
 MODELS=$CHECKOUT/models/$SIZE
 RECORDS=$CHECKOUT/selfplay/$SIZE
@@ -163,6 +169,9 @@ finish() {
 # among them, which write the store) before the state is pushed
 interrupted() {
   if [ -n "$child" ]; then stop "$child"; fi
+  if [ -e "$STOP_REQUESTED" ]; then
+    finish "stopped: the stop marker s3://$BUCKET/$STOP_KEY is set, a later run goes on from here"
+  fi
   finish "interrupted: the host shuts down (deadline or spot interruption)" 1
 }
 trap interrupted TERM
@@ -180,12 +189,27 @@ spot_notice() {
     "$IMDS/latest/meta-data/spot/instance-action"
 }
 
+# the time the stop marker was written, if it is there; without it S3 answers 404 (403 to a role
+# without s3:ListBucket), and either is no marker
+stop_marker() {
+  aws s3api head-object --bucket "$BUCKET" --key "$STOP_KEY" --region "$BUCKET_REGION" \
+    --cli-connect-timeout 5 --cli-read-timeout 5 --query LastModified --output text 2>/dev/null
+}
+
 # pushes the state and uploads the log every few minutes, and with a last line shortly before the
-# deadline; on a spot interruption notice, it ends the run through the TERM trap of the main shell
+# deadline; on a spot interruption notice or the stop marker, it ends the run through the TERM
+# trap of the main shell
 watch_deadline() {
   local ticks=0 warned='' silent='' token notice at
   while sleep "$WATCH_SECONDS"; do
     ticks=$((ticks + 1))
+    if [ $((ticks % STOP_TICKS)) -eq 0 ] && at=$(stop_marker); then
+      log "stop requested: ${at:-at an unknown time} (s3://$BUCKET/$STOP_KEY)"
+      touch "$STOP_REQUESTED"
+      upload_log
+      kill -TERM $$
+      return
+    fi
     if ! token=$(imds_token); then
       if [ -z "$silent" ]; then
         silent=1
@@ -310,8 +334,12 @@ sync_training() {
   cd "$CHECKOUT/training" && uv sync --locked --no-build
 }
 
+# the loop writes its run log to the host's log, which captures its output already; a loop of a
+# commit before --log gets none
 promotion_loop() {
-  cd "$CHECKOUT/training" && uv run --no-sync promotion-loop "$@"
+  cd "$CHECKOUT/training" || return
+  if grep -q -- '"--log"' go3d_training/loop.py; then set -- "$@" --log "$LOG"; fi
+  uv run --no-sync promotion-loop "$@"
 }
 
 log "run $RUN_ID of commit $COMMIT, promotion-loop $*"

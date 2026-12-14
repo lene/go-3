@@ -61,7 +61,11 @@ and the match log) and of the records. `checkpoint.py` saves and loads `model.pt
 config and its weights. `Match` (with `MatchGame`, one search per colour) plays a candidate
 against the generation before it and promotes it or sets it aside; `promotion-loop`
 (`training/go3d_training/loop.py`) chains self-play, training and the match, each a process of
-its own, and works out its next step from the store. `ModelBucket` holds the S3 side of the
+its own, and works out its next step from the store. `cloud-run`
+(`training/go3d_training/cloud.py`) runs it on a cloud spot host (`cloud_bootstrap.sh`), and
+`training-dashboard` (`dashboard.py`, with the run model of `runs.py`, the sources of the runs in
+`sources.py`, the launch queue in `launches.py` and the Svelte page in `training/dashboard/`)
+shows and steers the runs through `cloud.py`. `ModelBucket` holds the S3 side of the
 store: `PublishModels` (run by `promotion-loop --bucket` after a promotion) mirrors the promoted
 generations and the match log to the model bucket, and `ModelEngineProvider` downloads a model
 from it for a `--model-store s3://<bucket>`; the SDK comes from root, which already has it for the

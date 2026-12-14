@@ -24,6 +24,17 @@ updates:
     directory: "/training"
     schedule:
       interval: "weekly"
+  # The training dashboard's front end (training/dashboard/package-lock.json)
+  - package-ecosystem: "npm"
+    directory: "/training/dashboard"
+    schedule:
+      interval: "weekly"
+    groups:
+      # Svelte, Vite, Vitest, ESLint and TypeScript move together: one PR for their minor and
+      # patch updates; a major update comes in a PR of its own
+      dashboard:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
   # The game analysis scripts (Poetry, pyproject.toml and poetry.lock)
   - package-ecosystem: "pip"
     directory: "/"

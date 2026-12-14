@@ -1,0 +1,91 @@
+// What the page shows of the API's values.
+
+import type { Job, Progress, Relaunch, Run } from "./types";
+
+export const NONE = "—";
+
+/** A duration as hours and minutes, e.g. "6 h 12 m". */
+export function duration(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return NONE;
+  const minutes = Math.floor(seconds / 60);
+  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} m`;
+}
+
+export function usd(value: number | null | undefined): string {
+  return value === null || value === undefined ? NONE : `${value.toFixed(2)} USD`;
+}
+
+export function price(value: number): string {
+  return `${value.toFixed(4)} USD/h`;
+}
+
+export function progress(value: Progress | null): string {
+  if (value === null) return NONE;
+  return value.unit === "games"
+    ? `${value.done} of ${value.total}`
+    : `${value.done} of ${value.total} ${value.unit}`;
+}
+
+/** A time of the API (UTC, ISO 8601) as "2026-12-10 08:00 UTC". */
+export function time(value: string | null | undefined): string {
+  if (!value) return NONE;
+  const match = /^(\d{4}-\d\d-\d\d)T(\d\d:\d\d)/.exec(value);
+  return match ? `${match[1]} ${match[2]} UTC` : value;
+}
+
+/** The relaunches of a cloud run, used of allowed. */
+export function relaunches(run: Run): string {
+  return run.relaunch ? `${run.relaunch.used} of ${run.relaunch.allowed}` : NONE;
+}
+
+/** What the watcher does about a run's relaunch, if anything. */
+export function relaunchStatus(relaunch: Relaunch | undefined): string | null {
+  if (!relaunch) return null;
+  if (relaunch.relaunched_as) return `relaunched as ${relaunch.relaunched_as}`;
+  if (relaunch.pending) return "relaunching";
+  const error = relaunch.last_error ? `: ${relaunch.last_error}` : "";
+  if (relaunch.gave_up) return `gave up after ${relaunch.tries} tries${error}`;
+  if (relaunch.next_try) {
+    const tries = `try ${relaunch.tries} of ${relaunch.max_tries} failed`;
+    return `retrying at ${time(relaunch.next_try)}, ${tries}${error}`;
+  }
+  return null;
+}
+
+/** The stage column: the step, or why there is none. */
+export function stage(run: Run): string {
+  if (run.stage) return run.stage;
+  if (run.outcome === "booting") return "booting";
+  return run.running ? "setting up" : NONE;
+}
+
+export function canStop(run: Run): boolean {
+  return run.running && !(run.stop_requested_at && run.kind === "local");
+}
+
+export function isActive(job: Job): boolean {
+  return job.state === "queued" || job.state === "running";
+}
+
+/** The server's most relaunches, until its defaults have come. */
+export const MAX_RELAUNCHES = 20;
+
+/** A count of relaunches, refused with the reason if it is not a whole number from 0 to `most`. */
+export function relaunchCountProblem(count: number, most: number): string | null {
+  if (!Number.isInteger(count) || count < 0 || count > most) {
+    return `the relaunches must be a whole number from 0 to ${most}`;
+  }
+  return null;
+}
+
+/** The size and the hours of a launch form, refused with the reason if they are not valid. */
+export function launchProblem(
+  size: number,
+  hours: number,
+  relaunches: number,
+  most = MAX_RELAUNCHES,
+): string | null {
+  if (![5, 7, 9].includes(size)) return "the size must be 5, 7 or 9";
+  if (!(hours > 0) || !Number.isFinite(hours)) return "the hours must be more than 0";
+  return relaunchCountProblem(relaunches, most);
+}

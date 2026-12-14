@@ -17,19 +17,30 @@ With `--bucket`, each promotion is followed by `go3d.engine.PublishModels`, whic
 promoted generations and the match log to that S3 bucket; without it, nothing leaves the store.
 The loop stops after `--promotions` promotions, and exits with an error after
 `--max-rejections` rejections in a row in this run, or at the first step that fails.
+
+Its lines and the output of its steps go to stdout and to the run log `--log`, by default
+`../runs/<run id>.log` (`runs/` at the repository root), which the training dashboard reads. The
+log's first line names the loop's process; TERM stops the step and the loop with a last line, and
+the next run goes on where it stopped.
 """
 
 import argparse
+import io
 import json
+import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from types import FrameType
+from typing import Any, NoReturn, TextIO
 
 from go3d_training.records import record_paths
 from go3d_training.store import (
@@ -57,10 +68,26 @@ ENGINE_MAIN = "engine/runMain go3d.engine"
 # the name of an S3 bucket without the s3://, as PublishOptions in the JVM checks it
 BUCKET_NAME = re.compile("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 TRAINING_MODULE = "go3d_training.train"
+# the run logs of the loops run on this machine, as the training dashboard finds them
+DEFAULT_RUNS = Path("../runs")
+LOG_SUFFIX = ".log"
+# the commit part of the id of a run on this machine, which runs the checkout as it is
+LOCAL_LABEL = "local"
+RUN_ID_TIME = "%Y%m%dT%H%M%SZ"
+LOG_TIME = "%Y-%m-%dT%H:%M:%SZ"
+# a step that does not end this long after TERM is killed
+STOP_SECONDS = 20
+# the exit code of a loop stopped by TERM or Ctrl-C: 128 plus the signal number
+STOPPED_EXIT_CODE = 128 + signal.SIGTERM
+INTERRUPTED_EXIT_CODE = 128 + signal.SIGINT
 
 
 class LoopError(Exception):
     """A loop that cannot go on: a step failed, or the store does not allow the next one."""
+
+
+class Stopped(Exception):
+    """The loop got TERM: the step is stopped, and the next run goes on from where it was."""
 
 
 @dataclass(frozen=True)
@@ -79,6 +106,51 @@ class LoopOptions:
     device: str = CUDA
     sbt: str = DEFAULT_SBT
     bucket: str | None = None
+    log: Path | None = None
+
+
+def run_id(started: datetime, size: int, label: str) -> str:
+    """The id of a run: its start time, its size and the commit it runs (`label`)."""
+    return f"{started:{RUN_ID_TIME}}-{size}-{label}"
+
+
+def default_log(runs: Path, started: datetime, size: int) -> Path:
+    """The run log of a loop run on this machine, which runs no particular commit."""
+    return runs / f"{run_id(started, size, LOCAL_LABEL)}{LOG_SUFFIX}"
+
+
+def _same_file(stream: TextIO, log: TextIO) -> bool:
+    """Whether `stream` writes to the file `log` already, as the host's log captures stdout."""
+    try:
+        return os.path.sameopenfile(stream.fileno(), log.fileno())
+    except (OSError, ValueError, io.UnsupportedOperation):
+        return False
+
+
+class LoopOutput:
+    """The loop's lines and its steps' output: to stdout (errors to stderr) and to the run log,
+    unless the stream is that file already."""
+
+    def __init__(self, log: TextIO | None = None) -> None:
+        self.log = log
+
+    def line(self, text: str) -> None:
+        self.write(f"{text}\n", sys.stdout)
+
+    def error(self, text: str) -> None:
+        self.write(f"{text}\n", sys.stderr)
+
+    def write(self, text: str, stream: TextIO) -> None:
+        stream.write(text)
+        stream.flush()
+        if self.log is not None and not _same_file(stream, self.log):
+            self.log.write(text)
+            self.log.flush()
+
+    @property
+    def captures(self) -> bool:
+        """Whether the steps' output has to pass through the loop to reach the log."""
+        return self.log is not None and not _same_file(sys.stdout, self.log)
 
 
 @dataclass(frozen=True)
@@ -139,12 +211,44 @@ class Command:
 Runner = Callable[[Command], int]
 
 
-def run_command(command: Command) -> int:
-    """Run `command` with the loop's stdout and stderr, and return its exit code."""
+def run_command(command: Command, output: LoopOutput | None = None) -> int:
+    """Run `command` and return its exit code. Its output goes to the loop's stdout and stderr,
+    or with `output`, to stdout and the run log. An exception, a TERM among them, stops it."""
+    capture = output is not None and output.captures
+    pipe = subprocess.PIPE if capture else None
     try:
-        return subprocess.run(command.args, cwd=command.cwd, check=False).returncode
+        process = subprocess.Popen(
+            command.args,
+            cwd=command.cwd,
+            # a Python step writes each line as it prints it, also into a pipe or the log
+            env={**os.environ, "PYTHONUNBUFFERED": "1"},
+            stdout=pipe,
+            stderr=subprocess.STDOUT if capture else None,
+        )
     except OSError as error:
         raise LoopError(f"{command.step.describe()} could not start: {error}") from error
+    try:
+        if output is not None and process.stdout is not None:
+            reader = io.TextIOWrapper(process.stdout, encoding="utf-8", errors="replace")
+            for text in reader:
+                output.write(text, sys.stdout)
+        return process.wait()
+    except BaseException:
+        _stop(process, output)
+        raise
+
+
+def _stop(process: subprocess.Popen[bytes], output: LoopOutput | None) -> None:
+    """TERM to a step, KILL if it has not ended `STOP_SECONDS` later; what it wrote meanwhile
+    goes to the output."""
+    process.terminate()
+    try:
+        rest, _ = process.communicate(timeout=STOP_SECONDS)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        rest, _ = process.communicate()
+    if output is not None and rest:
+        output.write(rest.decode("utf-8", errors="replace"), sys.stdout)
 
 
 def next_step(options: LoopOptions) -> Step:
@@ -215,12 +319,15 @@ def last_match(options: LoopOptions, step: MatchStep) -> dict[str, Any]:
     return match
 
 
-def run_loop(options: LoopOptions, runner: Runner = run_command) -> int:
+def run_loop(
+    options: LoopOptions, runner: Runner = run_command, output: LoopOutput | None = None
+) -> int:
     """Run steps until `options.promotions` promotions; return the latest promoted generation."""
+    out = LoopOutput() if output is None else output
     promotions = rejections = 0
     while promotions < options.promotions:
         step = next_step(options)
-        _run(command(step, options), runner)
+        _run(command(step, options), runner, out)
         if next_step(options) == step:
             raise LoopError(f"{step.describe()} ended without changing the store")
         if isinstance(step, MatchStep):
@@ -229,7 +336,7 @@ def run_loop(options: LoopOptions, runner: Runner = run_command) -> int:
                 promotions, rejections = promotions + 1, 0
                 if options.bucket is not None:
                     publish = PublishStep(step.generation, options.bucket)
-                    _run(command(publish, options), runner)
+                    _run(command(publish, options), runner, out)
             else:
                 rejections += 1
                 if rejections >= options.max_rejections:
@@ -241,15 +348,15 @@ def run_loop(options: LoopOptions, runner: Runner = run_command) -> int:
     return promoted_generations(options.models, options.size)[-1]
 
 
-def _run(command: Command, runner: Runner) -> None:
+def _run(command: Command, runner: Runner, output: LoopOutput) -> None:
     """Run `command`, with its duration, or raise a LoopError if it fails."""
     description = command.step.describe()
-    print(f"{PROGRAM}: {description}: {' '.join(command.args)}", flush=True)
+    output.line(f"{PROGRAM}: {description}: {' '.join(command.args)}")
     started = time.monotonic()
     code = runner(command)
     if code != 0:
         raise LoopError(f"{description} failed with exit code {code}")
-    print(f"{PROGRAM}: {description} took {time.monotonic() - started:.0f} s", flush=True)
+    output.line(f"{PROGRAM}: {description} took {time.monotonic() - started:.0f} s")
 
 
 def _positive_int(text: str) -> int:
@@ -266,9 +373,21 @@ def bucket_name(text: str) -> str:
     return text
 
 
-def option_parser() -> argparse.ArgumentParser:
+class _RaisingParser(argparse.ArgumentParser):
+    """A parser that raises a LoopError instead of printing the usage and exiting."""
+
+    def error(self, message: str) -> NoReturn:
+        raise LoopError(message)
+
+    def exit(self, status: int = 0, message: str | None = None) -> NoReturn:
+        raise LoopError(message or f"{self.prog} exited with {status}")
+
+
+def option_parser(
+    parser_class: type[argparse.ArgumentParser] = argparse.ArgumentParser,
+) -> argparse.ArgumentParser:
     """The parser of the loop's options, whose names are the fields of LoopOptions."""
-    parser = argparse.ArgumentParser(
+    parser = parser_class(
         prog=PROGRAM,
         description="Run self-play, training and promotion matches until <promotions> "
         "candidates are promoted; a rerun goes on where an interrupted run stopped.",
@@ -318,7 +437,21 @@ def option_parser() -> argparse.ArgumentParser:
         type=bucket_name,
         help="the S3 model bucket that each promotion is published to (default: none)",
     )
+    parser.add_argument(
+        "--log",
+        type=Path,
+        help=f"the run log (default: {DEFAULT_RUNS}/<start time>-<size>-{LOCAL_LABEL}.log)",
+    )
     return parser
+
+
+def parse_loop_options(args: Sequence[str]) -> LoopOptions:
+    """The loop options of `args`, or a LoopError naming what is wrong with them."""
+    options = LoopOptions(**vars(option_parser(_RaisingParser).parse_args(args)))
+    problem = invalid_options(options)
+    if problem is not None:
+        raise LoopError(problem)
+    return options
 
 
 def invalid_options(options: LoopOptions) -> str | None:
@@ -330,16 +463,60 @@ def invalid_options(options: LoopOptions) -> str | None:
     return None
 
 
-def main(argv: Sequence[str] | None = None, runner: Runner = run_command) -> None:
+def _stopped(signum: int, frame: FrameType | None) -> NoReturn:
+    # a second TERM while the step stops must not cut short its KILL fallback
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise Stopped
+
+
+@contextmanager
+def _stopped_by_term() -> Iterator[None]:
+    """TERM raises Stopped in the loop while it runs."""
+    previous = signal.signal(signal.SIGTERM, _stopped)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+@contextmanager
+def _run_log(options: LoopOptions, started: datetime) -> Iterator[TextIO]:
+    path = default_log(DEFAULT_RUNS, started, options.size) if options.log is None else options.log
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as log:
+        yield log
+
+
+def main(argv: Sequence[str] | None = None, runner: Runner | None = None) -> None:
     parser = option_parser()
-    args = parser.parse_args(argv)
+    arguments = sys.argv[1:] if argv is None else list(argv)
+    args = parser.parse_args(arguments)
     # every option of the parser is a field of LoopOptions under the same name
     options = LoopOptions(**vars(args))
     problem = invalid_options(options)
     if problem is not None:
         parser.error(problem)
-    try:
-        latest = run_loop(options, runner)
-    except LoopError as error:
-        parser.exit(FAILURE_EXIT_CODE, f"{PROGRAM}: error: {error}\n")
-    print(f"{PROGRAM}: {options.promotions} promoted, generation {latest} is the latest")
+    started = datetime.now(UTC)
+    with _run_log(options, started) as log:
+        output = LoopOutput(log)
+        steps = runner or (lambda command: run_command(command, output))
+        pid_line = f"{PROGRAM}: pid {os.getpid()} started at {started:{LOG_TIME}}"
+        try:
+            with _stopped_by_term():
+                output.line(f"{pid_line}: {shlex.join(arguments)}")
+                latest = run_loop(options, steps, output)
+        except LoopError as error:
+            output.error(f"{PROGRAM}: error: {error}")
+            sys.exit(FAILURE_EXIT_CODE)
+        except Stopped:
+            output.line(f"{PROGRAM}: stopped by TERM: the next run goes on from here")
+            sys.exit(STOPPED_EXIT_CODE)
+        except KeyboardInterrupt:
+            # run_command has stopped the step as on TERM
+            output.line(f"{PROGRAM}: stopped by Ctrl-C: the next run goes on from here")
+            sys.exit(INTERRUPTED_EXIT_CODE)
+        output.line(f"{PROGRAM}: {options.promotions} promoted, generation {latest} is the latest")
+
+
+if __name__ == "__main__":
+    main()

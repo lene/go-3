@@ -447,6 +447,10 @@ class TestMatch:
     // threshold 1 of 2 games: promoted only with both wins
     Assertions.assertEquals(promoted, field[Int](line, "candidate_wins") == 2)
     Assertions.assertTrue(report.contains(" of 1 as Black, "), report)
+    // the line that the training dashboard shows as the match result
+    val wins = field[Int](line, "candidate_wins")
+    val result = s"candidate won $wins of 2 games: "
+    Assertions.assertTrue(report.linesIterator.exists(_.startsWith(result)), report)
     val batching = "games per hour, positions per network call: "
     Assertions.assertTrue(report.contains(batching), report)
     Assertions.assertTrue(report.contains(Match.logPath(store, 5).toString), report)

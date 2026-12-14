@@ -59,6 +59,11 @@ graphify-out/
 # Training (Python): model generations are stored outside git
 /models/
 /selfplay/
+# the run logs of promotion-loop on this machine and the training dashboard's settings
+/runs/
 training/.venv/
+training/dashboard/node_modules/
+training/dashboard/dist/
+training/dashboard/coverage/
 __pycache__/
 .pytest_cache/

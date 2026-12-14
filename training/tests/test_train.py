@@ -15,6 +15,7 @@ from go3d_training.encoding import encode
 from go3d_training.export import export_generation, write_model
 from go3d_training.network import NetworkConfig
 from go3d_training.records import load_record, refit_komi
+from go3d_training.runs import EPOCH
 from go3d_training.store import candidate_dir, checkpoint_path, generation_dir, model_path
 from go3d_training.symmetry import IDENTITY, SYMMETRIES, augment
 from go3d_training.train import TrainingOptions, main, resolve_device
@@ -82,7 +83,11 @@ def test_trains_a_candidate_from_the_fixture(store, fixture_records, fixture_rec
     assert candidate == store / "5" / "candidates" / "1"
     files = sorted(path.name for path in candidate.iterdir())
     assert files == ["model.onnx", "model.pt", "training.json"]
-    assert str(candidate) in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert str(candidate) in out
+    # the training dashboard counts a training's epochs by these lines
+    epochs = [line for line in out.splitlines() if EPOCH.match(line)]
+    assert [EPOCH.match(line).group(1) for line in epochs] == ["1", "2"]
     assert not generation_dir(store, SIZE, 1).exists()
 
     record = load_record(fixture_record_path, SIZE, 0)

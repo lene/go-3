@@ -1,25 +1,38 @@
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from go3d_training.loop import (
     DEFAULT_PARALLEL,
+    INTERRUPTED_EXIT_CODE,
+    STOPPED_EXIT_CODE,
     Command,
     LoopError,
     LoopOptions,
+    LoopOutput,
     MatchStep,
     PublishStep,
     SelfPlayStep,
     Step,
+    Stopped,
     TrainStep,
+    _stopped,
+    _stopped_by_term,
     command,
+    default_log,
     main,
     next_step,
     option_parser,
+    parse_loop_options,
+    run_command,
+    run_id,
     run_loop,
 )
 from go3d_training.store import (
@@ -444,9 +457,15 @@ def test_rerun_after_training_starts_with_the_match(options):
     assert steps.steps == [MatchStep(1, 1)]
 
 
+def log_path(options: LoopOptions) -> Path:
+    return options.repository / "runs" / "run.log"
+
+
 def args(options: LoopOptions, *extra: str) -> list[str]:
     stores = ["--models", str(options.models), "--records", str(options.records)]
-    return ["--size", "5", "--promotions", "1", *stores, "--selfplay-games", str(GAMES), *extra]
+    log = ["--log", str(log_path(options))]
+    games = ["--selfplay-games", str(GAMES)]
+    return ["--size", "5", "--promotions", "1", *stores, *games, *log, *extra]
 
 
 def test_main_reports_the_latest_generation(options, capsys):
@@ -481,3 +500,157 @@ def test_training_module_runs_as_the_loop_starts_it():
     )
     assert result.returncode == 0
     assert "train-generation" in result.stdout
+
+
+# the run log
+
+
+def test_run_id_is_the_start_time_size_and_commit():
+    started = datetime(2026, 12, 14, 9, 5, 0, tzinfo=UTC)
+    assert run_id(started, 9, "be4b25e") == "20261214T090500Z-9-be4b25e"
+    assert default_log(Path("../runs"), started, 5) == Path("../runs/20261214T090500Z-5-local.log")
+
+
+def test_main_writes_its_lines_to_the_run_log_as_well(options, capsys):
+    add_records(options, 0, GAMES)
+    main(args(options, "--match-games", "4", "--threshold", "2"), FakeSteps(options, [True]))
+    out = capsys.readouterr().out
+    log = log_path(options).read_text()
+    assert log == out
+    first, *_, last = log.splitlines()
+    assert first.startswith(f"promotion-loop: pid {os.getpid()} started at ")
+    assert first.endswith(": " + " ".join(args(options, "--match-games", "4", "--threshold", "2")))
+    assert "promotion-loop: training of candidate 1 took " in log
+    assert last == "promotion-loop: 1 promoted, generation 1 is the latest"
+
+
+def test_main_writes_its_error_to_the_run_log(options, capsys):
+    add_records(options, 0, GAMES)
+    with pytest.raises(SystemExit):
+        main(args(options, "--match-games", "4", "--threshold", "2"), lambda command: 3)
+    assert "failed with exit code 3" in capsys.readouterr().err
+    assert log_path(options).read_text().splitlines()[-1].startswith("promotion-loop: error: ")
+
+
+def test_run_log_defaults_to_the_runs_directory_of_the_repository(options, monkeypatch):
+    training = options.repository / "training"
+    training.mkdir()
+    monkeypatch.chdir(training)
+    add_records(options, 0, GAMES)
+    stores = ["--models", str(options.models), "--records", str(options.records)]
+    extra = ["--selfplay-games", str(GAMES), "--match-games", "4", "--threshold", "2"]
+    main(["--size", "5", "--promotions", "1", *stores, *extra], FakeSteps(options, [True]))
+    [log] = (options.repository / "runs").iterdir()
+    assert log.name.endswith("-5-local.log")
+    assert "1 promoted" in log.read_text()
+
+
+def test_a_step_writes_its_output_to_the_run_log_and_stdout(tmp_path, capsys):
+    script = "import sys; print('to stdout'); print('to stderr', file=sys.stderr)"
+    step = Command(TrainStep(1), [sys.executable, "-c", script], None)
+    with (tmp_path / "run.log").open("a") as log:
+        assert run_command(step, LoopOutput(log)) == 0
+    text = (tmp_path / "run.log").read_text()
+    assert "to stdout\n" in text
+    assert "to stderr\n" in text
+    assert capsys.readouterr().out == text
+
+
+def test_a_step_writes_unbuffered_into_the_run_log(tmp_path):
+    script = "import os; print(os.environ.get('PYTHONUNBUFFERED'))"
+    step = Command(TrainStep(1), [sys.executable, "-c", script], None)
+    with (tmp_path / "run.log").open("a") as log:
+        assert run_command(step, LoopOutput(log)) == 0
+    assert (tmp_path / "run.log").read_text() == "1\n"
+
+
+def test_a_failing_step_returns_its_exit_code_through_the_run_log(tmp_path):
+    step = Command(TrainStep(1), [sys.executable, "-c", "raise SystemExit(4)"], None)
+    with (tmp_path / "run.log").open("a") as log:
+        assert run_command(step, LoopOutput(log)) == 4
+
+
+def test_output_to_the_run_log_goes_there_once(tmp_path, monkeypatch):
+    path = tmp_path / "run.log"
+    with path.open("a") as stdout, path.open("a") as log:
+        monkeypatch.setattr(sys, "stdout", stdout)
+        output = LoopOutput(log)
+        output.line("once")
+        assert not output.captures
+    assert path.read_text() == "once\n"
+
+
+def test_loop_options_are_parsed_without_exiting():
+    assert parse_loop_options(["--size", "7", "--promotions", "2"]).promotions == 2
+    with pytest.raises(LoopError, match="required"):
+        parse_loop_options(["--size", "7"])
+    with pytest.raises(LoopError, match="must be even"):
+        parse_loop_options(["--size", "7", "--promotions", "1", "--match-games", "3"])
+
+
+# the sbt of a step that prints its pid and sleeps
+SLEEP = 'import os,time; print("step", os.getpid(), flush=True); time.sleep(60)'
+SLEEPER = f"{sys.executable} -c '{SLEEP}'"
+
+
+def start_sleeping_loop(options: LoopOptions, **popen) -> tuple[subprocess.Popen[bytes], int]:
+    """The loop in a process of its own, with a step that sleeps; and the step's pid."""
+    process = subprocess.Popen(
+        [sys.executable, "-m", "go3d_training.loop", *args(options), "--sbt", SLEEPER],
+        stdout=subprocess.DEVNULL,
+        **popen,
+    )
+    log = log_path(options)
+    started = time.monotonic()
+    while not (log.is_file() and "\nstep " in log.read_text()):
+        assert time.monotonic() - started < 60, "the step did not start"
+        time.sleep(0.1)
+    [pid] = [line.split()[1] for line in log.read_text().splitlines() if line.startswith("step ")]
+    return process, int(pid)
+
+
+def ended(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups")
+def test_term_to_the_process_group_stops_the_step_and_the_loop_with_a_last_line(options):
+    process, step = start_sleeping_loop(options, start_new_session=True)
+    os.killpg(process.pid, signal.SIGTERM)
+    assert process.wait(timeout=30) == STOPPED_EXIT_CODE
+    lines = log_path(options).read_text().splitlines()
+    assert lines[-1] == "promotion-loop: stopped by TERM: the next run goes on from here"
+    assert "promotion-loop: self-play of generation 0, batch 1: " in "\n".join(lines)
+    assert ended(step)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups")
+def test_term_to_the_loop_alone_stops_its_step(options):
+    process, step = start_sleeping_loop(options)
+    process.send_signal(signal.SIGTERM)
+    assert process.wait(timeout=30) == STOPPED_EXIT_CODE
+    assert ended(step)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="signals")
+def test_a_second_term_while_stopping_is_ignored():
+    # after the first TERM, the loop ignores TERM until the context restores the handler
+    with _stopped_by_term():
+        with pytest.raises(Stopped):
+            _stopped(signal.SIGTERM, None)
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+    assert signal.getsignal(signal.SIGTERM) != signal.SIG_IGN
+
+
+@pytest.mark.skipif(os.name != "posix", reason="signals")
+def test_ctrl_c_stops_the_step_and_the_loop_with_a_last_line(options):
+    process, step = start_sleeping_loop(options)
+    process.send_signal(signal.SIGINT)
+    assert process.wait(timeout=30) == INTERRUPTED_EXIT_CODE
+    lines = log_path(options).read_text().splitlines()
+    assert lines[-1] == "promotion-loop: stopped by Ctrl-C: the next run goes on from here"
+    assert ended(step)
