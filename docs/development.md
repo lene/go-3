@@ -656,7 +656,9 @@ What the page does, through `cloud.py`:
   works only while the dashboard runs.
 
 The dashboard keeps its own per-run settings (relaunches, tries, stop requests) in
-`runs/dashboard.json`. Options: `--port` (default 8765; 0 takes a free one), `--profile`, `--environment`,
+`runs/dashboard.json`. One dashboard at a time uses a `--runs` directory: a second one, even on
+another port, refuses to start (the lock `runs/.dashboard.lock`), since both would relaunch the
+same reclaimed run. Options: `--port` (default 8765; 0 takes a free one), `--profile`, `--environment`,
 `--stack-region`, `--repository` (for the commit, default `..`), `--runs` (default `../runs`),
 `--models` (default `../models`) and `--static` (the built page, default `dashboard/dist`).
 A request that changes something needs the dashboard's header and a JSON body, and a request for

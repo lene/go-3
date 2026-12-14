@@ -1110,7 +1110,9 @@ def test_bootstrap_ends_the_run_on_a_spot_interruption_notice(host: Path) -> Non
         for line in lines
     )
     assert lines[-1].startswith("interrupted:")
-    # the loop step stops, the state goes up, then the log, then the power-off
+    # the log with the notice goes up at once, so the reclaim shows even if the host dies before
+    # the last upload; then the loop step stops, the state goes up, the log, and the power-off
+    assert calls[-5] == uploads(calls)[-2]
     assert calls[-4:-2] == pushes(calls)
     assert calls[-2] == uploads(calls)[-1]
     assert calls[-1] == "poweroff"

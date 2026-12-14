@@ -815,3 +815,16 @@ def test_main_serves_until_interrupted(monkeypatch, tmp_path, capsys) -> None:
     )
     assert served == [("127.0.0.1", port)]
     assert "auto-relaunch works only while the dashboard runs" in capsys.readouterr().out
+
+
+def test_main_refuses_a_second_dashboard_on_the_same_runs(monkeypatch, tmp_path) -> None:
+    # two dashboards on different ports would both relaunch the same reclaimed run
+    monkeypatch.setattr(
+        dashboard_module.ThreadingHTTPServer, "serve_forever", lambda self: pytest.fail()
+    )
+    runs = tmp_path / "runs"
+    with dashboard_module.single_instance(runs):
+        with pytest.raises(SystemExit, match="another training-dashboard uses"):
+            dashboard_module.main(
+                ["--port", "0", "--runs", str(runs)], aws_factory=lambda p: BucketAws()
+            )

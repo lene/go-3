@@ -21,6 +21,8 @@ cached for 30 s (`sources.py`) and the spot price survey until the page refreshe
 """
 
 import argparse
+import contextlib
+import fcntl
 import json
 import math
 import mimetypes
@@ -30,7 +32,7 @@ import subprocess
 import sys
 import threading
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from http import HTTPStatus
@@ -60,6 +62,7 @@ DEFAULT_PORT = 8765
 TRAINING_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_STATIC = TRAINING_DIR / "dashboard" / "dist"
 SETTINGS_FILE = "dashboard.json"
+LOCK_FILE = ".dashboard.lock"
 LIMITS_SECONDS = 300
 LOG_TAIL_LINES = 200
 # a host that has not logged the stop this long after its marker ignores it
@@ -546,6 +549,20 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+@contextlib.contextmanager
+def single_instance(runs_dir: Path) -> Iterator[None]:
+    """Holds the lock of the run logs: a second dashboard on them, even on another port, would
+    keep its own settings and relaunch the same reclaimed runs."""
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    lock = runs_dir / LOCK_FILE
+    with lock.open("w") as held:
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f"{PROGRAM}: another {PROGRAM} uses {runs_dir} ({lock})") from None
+        yield
+
+
 def main(
     argv: Sequence[str] | None = None,
     aws_factory: Callable[[str | None], cloud.Aws] = cloud.aws_cli,
@@ -567,15 +584,16 @@ def main(
         args.repository.resolve(),
         args.static.resolve(),
     )
-    dashboard = Dashboard(config, aws_factory(args.profile))
-    server = serve(dashboard, args.port)
-    for action, pause in ((dashboard.work_once, 0.0), (dashboard.watch, WATCH_SECONDS)):
-        threading.Thread(target=_forever(action, pause), daemon=True).start()
-    port = server.server_address[1]
-    print(f"{PROGRAM}: http://{HOST}:{port}/ ({AUTO_RELAUNCH_NOTE})", flush=True)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+    with single_instance(config.runs):
+        dashboard = Dashboard(config, aws_factory(args.profile))
+        server = serve(dashboard, args.port)
+        for action, pause in ((dashboard.work_once, 0.0), (dashboard.watch, WATCH_SECONDS)):
+            threading.Thread(target=_forever(action, pause), daemon=True).start()
+        port = server.server_address[1]
+        print(f"{PROGRAM}: http://{HOST}:{port}/ ({AUTO_RELAUNCH_NOTE})", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()

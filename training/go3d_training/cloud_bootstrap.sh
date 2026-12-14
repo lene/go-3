@@ -218,6 +218,8 @@ watch_deadline() {
     elif notice=$(spot_notice "$token") && [ -n "$notice" ]; then
       at=$(printf '%s' "$notice" | sed -n 's/.*"time" *: *"\([^"]*\)".*/\1/p')
       log "spot interruption: AWS reclaims the host at ${at:-an unknown time} ($notice)"
+      # the dashboard relaunches on this line: it goes up before the host can die
+      upload_log
       kill -TERM $$
       return
     fi
