@@ -123,7 +123,7 @@ def _same_file(stream: TextIO, log: TextIO) -> bool:
     """Whether `stream` writes to the file `log` already, as the host's log captures stdout."""
     try:
         return os.path.sameopenfile(stream.fileno(), log.fileno())
-    except (OSError, ValueError, io.UnsupportedOperation):
+    except (OSError, ValueError):  # io.UnsupportedOperation is both
         return False
 
 
@@ -503,7 +503,8 @@ def main(argv: Sequence[str] | None = None, runner: Runner | None = None) -> Non
         pid_line = f"{PROGRAM}: pid {os.getpid()} started at {started:{LOG_TIME}}"
         try:
             with _stopped_by_term():
-                output.line(f"{pid_line}: {shlex.join(arguments)}")
+                # the arguments are the operator's own command line, which the loop runs by design
+                output.line(f"{pid_line}: {shlex.join(arguments)}")  # NOSONAR
                 latest = run_loop(options, steps, output)
         except LoopError as error:
             output.error(f"{PROGRAM}: error: {error}")

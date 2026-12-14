@@ -307,11 +307,10 @@ def _interrupted(summary: LogSummary, deadline: datetime, now: datetime) -> str:
 def _cloud_end(
     log: HostLog | None, host_state: str | None, deadline: datetime, now: datetime
 ) -> End:
-    summary = log.summary if log is not None else None
-    if summary is not None and summary.host_end is not None:
-        outcome = summary.host_end
-        if outcome == INTERRUPTED:
-            outcome = _interrupted(summary, deadline, now)
+    host_end = None if log is None else log.summary.host_end
+    if log is not None and host_end is not None:
+        summary = log.summary
+        outcome = _interrupted(summary, deadline, now) if host_end == INTERRUPTED else host_end
         return End(outcome, summary.last_time, summary.end_line)
     if host_state is None or host_state == UNKNOWN_HOST or host_state in ACTIVE_STATES:
         return End(BOOTING if log is None else RUNNING)

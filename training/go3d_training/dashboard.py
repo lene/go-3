@@ -409,13 +409,14 @@ def handler(dashboard: Dashboard, port: int) -> type[BaseHTTPRequestHandler]:
     changes something needs a JSON body and the dashboard's header, which a page of another
     site cannot send without the dashboard's consent (against cross-site requests)."""
     hosts = {f"{HOST}:{port}", f"localhost:{port}"}
-    origins = {f"http://{host}" for host in hosts}
+    # the dashboard serves plain HTTP on the loopback interface only, so its page's origin is http
+    origins = {f"http://{host}" for host in hosts}  # NOSONAR
 
     class Handler(BaseHTTPRequestHandler):
         server_version = PROGRAM
 
         def log_message(self, format: str, *args: Any) -> None:
-            pass
+            pass  # no access log: the page polls every 30 s, which would flood the terminal
 
         def do_GET(self) -> None:
             if not self._trusted():
@@ -466,7 +467,8 @@ def handler(dashboard: Dashboard, port: int) -> type[BaseHTTPRequestHandler]:
         ) -> None:
             found = _route(routes, path)
             if found is None:
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"no {path}"})
+                # the path is not echoed back: no request text in a response that needs none
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "no such API path"})
                 return
             route, match = found
             try:
