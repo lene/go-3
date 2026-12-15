@@ -89,17 +89,8 @@ export function testProblem(form: TestForm, limits: FormLimits): string | null {
   if (!limits.local.includes(form.generation)) {
     return `generation ${form.generation} is not in the local store`;
   }
-  if ("generation" in form.opponent) {
-    if (form.opponent.generation === form.generation) return "a generation cannot play itself";
-    if (!limits.local.includes(form.opponent.generation)) {
-      return `generation ${form.opponent.generation} is not in the local store`;
-    }
-  } else {
-    const names = strategies(form.opponent.strategy);
-    if (!names.length) return "name the strategies of the bot";
-    const unknown = names.filter((name) => !limits.strategies.includes(name));
-    if (unknown.length) return `no strategy ${unknown.join(", ")}`;
-  }
+  const opponent = opponentProblem(form, limits);
+  if (opponent) return opponent;
   if (form.seed !== undefined && (!Number.isSafeInteger(form.seed) || form.seed < 0)) {
     return "the seed must be a whole number from 0, or empty for one from the clock";
   }
@@ -115,6 +106,21 @@ export function testProblem(form: TestForm, limits: FormLimits): string | null {
     return `the simulations must be a whole number from 1 to ${limits.maxSimulations}`;
   }
   return null;
+}
+
+/** Why the form's opponent cannot play: a generation it cannot meet, or a bot's strategies. */
+function opponentProblem(form: TestForm, limits: FormLimits): string | null {
+  if ("generation" in form.opponent) {
+    if (form.opponent.generation === form.generation) return "a generation cannot play itself";
+    if (!limits.local.includes(form.opponent.generation)) {
+      return `generation ${form.opponent.generation} is not in the local store`;
+    }
+    return null;
+  }
+  const names = strategies(form.opponent.strategy);
+  if (!names.length) return "name the strategies of the bot";
+  const unknown = names.filter((name) => !limits.strategies.includes(name));
+  return unknown.length ? `no strategy ${unknown.join(", ")}` : null;
 }
 
 /** A test match's result so far: the logged line, or the games a server played. */

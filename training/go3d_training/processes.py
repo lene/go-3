@@ -6,7 +6,7 @@ from __future__ import annotations
 import contextlib
 import os
 import signal
-import subprocess
+import subprocess  # nosec B404: the dashboard's own commands, never a page's text
 from collections.abc import Sequence
 from pathlib import Path
 from typing import IO
@@ -18,7 +18,7 @@ STOP_SECONDS = 20
 def spawn(args: Sequence[str], cwd: Path, output: IO[bytes]) -> subprocess.Popen[bytes]:
     """Start `args` in `cwd` in a session of its own, with no input and both outputs to
     `output`."""
-    return subprocess.Popen(
+    return subprocess.Popen(  # nosec B603: no shell, and the caller builds `args`
         list(args),
         cwd=cwd,
         stdin=subprocess.DEVNULL,

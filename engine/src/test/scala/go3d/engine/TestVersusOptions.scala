@@ -4,7 +4,11 @@ import org.junit.jupiter.api.{Assertions, Test}
 
 class TestVersusOptions:
 
-  private val required = Seq("--size", "5", "--generation", "2", "--opponent", "closestToCenter")
+  /** The required options: `size`, `generation` and `opponent`. */
+  private def options(size: String, generation: String, opponent: String*): Seq[String] =
+    Seq("--size", size, "--generation", generation) ++ opponent.flatMap(Seq("--opponent", _))
+
+  private val required = options("5", "2", "closestToCenter")
 
   private def failure(args: Seq[String]): String =
     VersusOptions.parse(args).fold(identity, options => Assertions.fail(options.toString))
@@ -62,9 +66,9 @@ class TestVersusOptions:
     Assertions.assertTrue(message.contains("cannot play itself"), message)
 
   @Test def testGenerationZeroPlays(): Unit =
-    val args = Seq("--size", "5", "--generation", "0", "--opponent", "random")
+    val args = options("5", "0", "random")
     Assertions.assertEquals(Right(0), VersusOptions.parse(args).map(_.generation))
-    val negative = failure(Seq("--size", "5", "--generation", "-1", "--opponent", "random"))
+    val negative = failure(options("5", "-1", "random"))
     Assertions.assertTrue(negative.contains("generation"), negative)
 
   @Test def testOddGamesWouldGiveOneSideMoreGamesAsBlack(): Unit =
@@ -72,7 +76,7 @@ class TestVersusOptions:
     Assertions.assertTrue(failure(required ++ Seq("--games", "0")).contains("games"))
 
   @Test def testSizeThatIsNotTrainedIsRefused(): Unit =
-    val message = failure(Seq("--size", "11", "--generation", "1", "--opponent", "0"))
+    val message = failure(options("11", "1", "0"))
     Assertions.assertTrue(message.contains("size must be one of 5, 7, 9"), message)
 
   @Test def testNoSimulationsOrParallelGames(): Unit =
@@ -81,5 +85,5 @@ class TestVersusOptions:
 
   @Test def testUnknownDeviceOrMissingOpponent(): Unit =
     Assertions.assertTrue(failure(required ++ Seq("--device", "tpu")).contains("tpu"))
-    val missing = failure(Seq("--size", "5", "--generation", "1"))
+    val missing = failure(options("5", "1"))
     Assertions.assertTrue(missing.contains("opponent"), missing)

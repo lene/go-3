@@ -70,6 +70,12 @@ class TestVersus:
     Seq("--size", "5", "--model-store", dir.toString, "--device", "cpu", "--simulations", "2") ++
       extra
 
+  private val gamesFlag = "--games"
+
+  /** The arguments of a test match in `dir` of `generation` against `opponent`. */
+  private def versus(dir: Path, generation: Int, opponent: String, extra: String*): Seq[String] =
+    args(dir, Seq("--generation", generation.toString, "--opponent", opponent) ++ extra*)
+
   @Test def testStrategyPlayerPlaysAMoveThatItsStrategiesKeep(): Unit =
     val start = Game.start(5, komi).success.value
     // the centre is the one point closest to the centre
@@ -190,7 +196,7 @@ class TestVersus:
   @Test def testFixtureModelPlaysABotAndReportsIt(): Unit =
     withFixtureModels(store, 0)
     val (code, report, error) =
-      executed(args(store, "--generation", "0", "--opponent", "closestToCenter", "--games", "2")*)
+      executed(versus(store, 0, "closestToCenter", gamesFlag, "2")*)
     Assertions.assertEquals(0, code, error)
     val line = logLines(store).head
     val wins = field[Int](line, "wins")
@@ -202,7 +208,7 @@ class TestVersus:
   @Test def testFixtureModelsPlayEachOther(): Unit =
     withFixtureModels(store, 0, 1)
     val (code, report, error) =
-      executed(args(store, "--generation", "1", "--opponent", "0", "--games", "2")*)
+      executed(versus(store, 1, "0", gamesFlag, "2")*)
     Assertions.assertEquals(0, code, error)
     Assertions.assertTrue(report.contains("generation 1 against generation 0 of size 5"), report)
     Assertions.assertEquals(1, logLines(store).length)
@@ -212,7 +218,7 @@ class TestVersus:
     stores.foreach(withFixtureModels(_, 0))
     val results = stores.map { dir =>
       val (code, _, error) = executed(
-        args(dir, "--generation", "0", "--opponent", "random", "--games", "4", "--parallel", "1")*
+        versus(dir, 0, "random", gamesFlag, "4", "--parallel", "1")*
       )
       Assertions.assertEquals(0, code, error)
       logLines(dir).head.mapObject(_.remove("duration_seconds").remove("finished"))
@@ -221,16 +227,16 @@ class TestVersus:
 
   @Test def testGenerationNotInTheStoreExitsWithoutPlaying(): Unit =
     withFixtureModels(store, 0)
-    val (code, _, error) = executed(args(store, "--generation", "0", "--opponent", "3")*)
+    val (code, _, error) = executed(versus(store, 0, "3")*)
     Assertions.assertEquals(Cli.FailureExitCode, code)
     Assertions.assertTrue(error.contains(OnnxModel.path(store, 5, 3).toString), error)
     Assertions.assertEquals(List(), logLines(store))
-    val (missing, _, playerError) = executed(args(store, "--generation", "2", "--opponent", "0")*)
+    val (missing, _, playerError) = executed(versus(store, 2, "0")*)
     Assertions.assertEquals(Cli.FailureExitCode, missing)
     Assertions.assertTrue(playerError.contains(OnnxModel.path(store, 5, 2).toString), playerError)
 
   @Test def testBadOptionExitsWithTheUsage(): Unit =
-    val (code, _, error) = executed(args(store, "--generation", "0", "--opponent", "0")*)
+    val (code, _, error) = executed(versus(store, 0, "0")*)
     Assertions.assertEquals(Cli.BadOptionsExitCode, code)
     Assertions.assertTrue(error.contains("Usage"), error)
 

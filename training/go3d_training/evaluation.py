@@ -29,12 +29,12 @@ import os
 import shlex
 import signal
 import socket
-import subprocess
+import subprocess  # nosec B404: the dashboard runs its own sbt, GoServer and BotClient
 import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -246,32 +246,59 @@ def size_view(
     read), with their promotion matches, metrics and ratings, and its bots and test matches."""
     fitted = ratings.fit(rating_results(matches, tests), generation_player(0))
     remote = bucket or {}
-    rows = []
-    for generation in sorted(set(local) | set(remote)):
-        here, there = local.get(generation), remote.get(generation)
-        metrics = (here.metrics if here else None) or (there.metrics if there else None)
-        lines = [line for line in matches if line.get("generation") == generation]
-        promotion = next((line for line in lines if line.get("promoted") is True), None)
-        komi = metrics.get("new_komi") if metrics else (here.komi if here else None)
-        rows.append(
-            {
-                "generation": generation,
-                "local": here is not None,
-                "bucket": there is not None if bucket is not None else None,
-                "promotion": _match_json(promotion) if promotion else None,
-                "rejections": [
-                    _match_json(line) for line in lines if line.get("promoted") is not True
-                ],
-                "training": training_summary(metrics),
-                "komi": komi,
-                "rating": fitted.get(generation_player(generation)),
-                "tests": [line for line in tests if line.get("player") == generation],
-            }
+    rows = [
+        _generation_row(
+            generation,
+            local.get(generation),
+            remote.get(generation) if bucket is not None else None,
+            bucket is not None,
+            matches,
+            tests,
+            fitted,
         )
+        for generation in sorted(set(local) | set(remote))
+    ]
+    newest = sorted(tests, key=lambda line: str(line.get("finished")), reverse=True)
+    return {"size": size, "generations": rows, "bots": _bots(tests, fitted), "tests": newest}
+
+
+def _generation_row(
+    generation: int,
+    here: StoredGeneration | None,
+    there: StoredGeneration | None,
+    bucket_read: bool,
+    matches: list[dict[str, Any]],
+    tests: list[dict[str, Any]],
+    fitted: dict[Hashable, float],
+) -> dict[str, Any]:
+    """A generation's row: where it is stored (in the bucket None if it was not read), its
+    promotion match and rejections, its training, komi, rating and test matches."""
+    metrics = (here.metrics if here else None) or (there.metrics if there else None)
+    lines = [line for line in matches if line.get("generation") == generation]
+    promotion = next((line for line in lines if line.get("promoted") is True), None)
+    if metrics:
+        komi = metrics.get("new_komi")
+    else:
+        komi = here.komi if here else None
+    return {
+        "generation": generation,
+        "local": here is not None,
+        "bucket": there is not None if bucket_read else None,
+        "promotion": _match_json(promotion) if promotion else None,
+        "rejections": [_match_json(line) for line in lines if line.get("promoted") is not True],
+        "training": training_summary(metrics),
+        "komi": komi,
+        "rating": fitted.get(generation_player(generation)),
+        "tests": [line for line in tests if line.get("player") == generation],
+    }
+
+
+def _bots(tests: list[dict[str, Any]], fitted: dict[Hashable, float]) -> list[dict[str, Any]]:
+    """The bots of the test matches, with their ratings and the games they played."""
     strategies = sorted(
         {line["opponent"]["strategy"] for line in tests if _is_bot(line.get("opponent"))}
     )
-    bots = [
+    return [
         {
             "strategy": strategy,
             "rating": fitted.get(bot_player(strategy)),
@@ -283,8 +310,6 @@ def size_view(
         }
         for strategy in strategies
     ]
-    newest = sorted(tests, key=lambda line: str(line.get("finished")), reverse=True)
-    return {"size": size, "generations": rows, "bots": bots, "tests": newest}
 
 
 def _is_bot(opponent: Any) -> bool:
@@ -419,15 +444,15 @@ class TestMatchRequest:
         return f"generation {self.player} of size {self.size} against {opponent}, {games}"
 
 
-@dataclass
+@dataclass(kw_only=True)
 class TestJob(Job):
     """A test match in the worker thread: its request, the file its processes write to, the
     test log line it wrote, and its games on a server with their ids."""
 
     __test__ = False  # not a test class for pytest
 
-    request: TestMatchRequest | None = None
-    log: Path | None = None
+    request: TestMatchRequest
+    log: Path
     result: dict[str, Any] | None = None
     games: list[dict[str, Any]] = field(default_factory=list)
     stop: threading.Event = field(default_factory=threading.Event)
@@ -499,7 +524,7 @@ class TestMatches:
         return f'sbt "runMain {GO_SERVER} --save-dir {shlex.quote(str(directory))}"'
 
     @staticmethod
-    def replay_client(game_id: str) -> str:
+    def replay_client(game_id: str) -> str:  # nosemgrep: not a Flask route
         flags = f"--server localhost --port {REPLAY_PORT} --game-id {game_id} --replay"
         return f'sbt "runMain go3d.client.GDXClient {flags}"'
 
@@ -583,11 +608,12 @@ class TestMatches:
     def stop_all(self) -> None:
         """Stop every test match, as the dashboard ends: their processes have sessions of their
         own and would play on."""
-        for job in list(self.jobs):
+        # copies: the page's requests add jobs meanwhile
+        for job in self.jobs.copy():
             if job.state in ACTIVE:
                 self.stop(job.job_id)
         # the worker is a daemon that ends with the dashboard: a process that ignores TERM is killed
-        for job in list(self.jobs):
+        for job in self.jobs.copy():
             self._end_all(job)
 
     def view(self) -> dict[str, Any]:
@@ -598,14 +624,14 @@ class TestMatches:
         }
 
     def job_json(self, job: TestJob) -> dict[str, Any]:
-        text = _read(job.log) if job.log is not None else ""
+        text = _read(job.log)
         games = [
-            {**game, "replay": self.replay_client(game["game_id"])} for game in list(job.games)
+            {**game, "replay": self.replay_client(game["game_id"])} for game in job.games.copy()
         ]
         return {
             **job_json(job),
             "lines": text.splitlines()[-JOB_LOG_LINES:],
-            "request": asdict(job.request) if job.request is not None else None,
+            "request": asdict(job.request),
             "result": job.result,
             "games": games,
         }
@@ -626,7 +652,6 @@ class TestMatches:
         return True
 
     def _play(self, job: TestJob) -> None:
-        assert job.request is not None and job.log is not None
         job.log.parent.mkdir(parents=True, exist_ok=True)
         if job.request.played == ENGINE:
             self._on_engine(job, job.request)
@@ -731,7 +756,6 @@ class TestMatches:
         """The command that runs a main class on the engine's classpath, which sbt exports."""
         if self.jvm is not None:
             return self.jvm
-        assert job.log is not None
         output = job.log.with_suffix(".classpath")
         command = [*shlex.split(self.sbt), "-batch", "-Dsbt.log.noformat=true", CLASSPATH_TASK]
         with output.open("wb") as out:
@@ -805,7 +829,6 @@ class TestMatches:
         if output is not None:
             process = processes.spawn(command, self.repository, output)
         else:
-            assert job.log is not None
             process = processes.spawn_to_log(command, self.repository, job.log)
         with self.lock:
             job.processes.append(process)
@@ -829,7 +852,7 @@ class TestMatches:
         if job.stop.is_set():
             raise Stopped()
         if code != 0:
-            last = _read(job.log).splitlines()[-ERROR_LINES:] if job.log else []
+            last = _read(job.log).splitlines()[-ERROR_LINES:]
             raise DashboardError(f"{what} exited with code {code}: " + "\n".join(last))
 
     def _end_all(self, job: TestJob) -> None:
@@ -841,9 +864,10 @@ class TestMatches:
 
 def _get(port: int, path: str) -> dict[str, Any]:
     """The JSON answer of the test match's server to a GET of `path`."""
-    url = f"http://{SERVER_HOST}:{port}{path}"
+    # the test match's own server on loopback, which serves no TLS
+    url = f"http://{SERVER_HOST}:{port}{path}"  # NOSONAR
     try:
-        with urllib.request.urlopen(url, timeout=HTTP_SECONDS) as response:  # noqa: S310
+        with urllib.request.urlopen(url, timeout=HTTP_SECONDS) as response:  # noqa: S310  # nosec B310
             value = json.loads(response.read() or b"null")
     except urllib.error.HTTPError as error:
         body = error.read().decode(errors="replace")

@@ -325,8 +325,9 @@ def form(**changes: Any) -> dict:
 def test_a_test_match_the_store_does_not_allow_is_refused(models, runs, changes, problem) -> None:
     fake_model(models, 0)
     fake_model(models, 1)
+    matches = matches_of(models, runs)
     with pytest.raises(DashboardError, match=problem):
-        matches_of(models, runs).start(form(**changes))
+        matches.start(form(**changes))
 
 
 def test_a_test_match_without_a_seed_gets_one(models, runs) -> None:
@@ -636,7 +637,8 @@ def test_bot_seeds_differ_per_game_and_colour() -> None:
     seeds = {bot_seed(1, number, color) for number in range(10) for color in "bw"}
     assert len(seeds) == 20
     assert all(0 <= seed < 2**63 for seed in seeds)
-    assert bot_seed(1, 0, "b") == bot_seed(1, 0, "b")
+    # the same in every process: a digest, not Python's salted hash
+    assert bot_seed(1, 0, "b") == 9115001382570100312
 
 
 def test_stopping_all_stops_every_test_match(models, runs, fake_sbt) -> None:
