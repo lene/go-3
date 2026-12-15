@@ -2,7 +2,8 @@
   import { onMount } from "svelte";
   import { Api, errorText } from "./lib/api";
   import { MAX_RELAUNCHES, isActive } from "./lib/format";
-  import type { Defaults, Job, Month, RunsView } from "./lib/types";
+  import type { Defaults, GenerationsView, Job, Month, RunsView, TestsView } from "./lib/types";
+  import GenerationsPanel from "./components/GenerationsPanel.svelte";
   import JobList from "./components/JobList.svelte";
   import LaunchPanel from "./components/LaunchPanel.svelte";
   import LocalPanel from "./components/LocalPanel.svelte";
@@ -10,6 +11,8 @@
   import PricesPanel from "./components/PricesPanel.svelte";
   import RunDetailPanel from "./components/RunDetailPanel.svelte";
   import RunTable from "./components/RunTable.svelte";
+  import TestJobList from "./components/TestJobList.svelte";
+  import TestMatchPanel from "./components/TestMatchPanel.svelte";
 
   // the page polls the API this often; the API reads the bucket at most every 30 s
   const POLL_MS = 30_000;
@@ -21,6 +24,8 @@
   let month = $state<Month | null>(null);
   let jobs = $state<Job[]>([]);
   let defaults = $state<Defaults | null>(null);
+  let generations = $state<GenerationsView | null>(null);
+  let tests = $state<TestsView | null>(null);
   let errors = $state<Record<string, string | null>>({});
   let selected = $state<string | null>(null);
 
@@ -41,10 +46,25 @@
     return load("jobs", () => api.jobs(), (value) => (jobs = value.jobs));
   }
 
+  function refreshGenerations() {
+    return load("generations", () => api.generations(), (value) => (generations = value));
+  }
+
+  function refreshTests() {
+    return load("tests", () => api.tests(), (value) => (tests = value));
+  }
+
   function refresh() {
     refreshRuns();
     refreshJobs();
+    refreshGenerations();
+    refreshTests();
     load("month", () => api.month(), (value) => (month = value));
+  }
+
+  async function stopTest(jobId: string) {
+    await load("tests", () => api.stopTest(jobId), () => undefined);
+    refreshTests();
   }
 
   async function stop(runId: string) {
@@ -58,6 +78,11 @@
     const timer = setInterval(refresh, POLL_MS);
     const jobTimer = setInterval(() => {
       if (jobs.some(isActive)) refreshJobs();
+      if (tests?.jobs.some(isActive)) {
+        refreshTests();
+        // a test match that has just ended shows in its generation's row and rating
+        refreshGenerations();
+      }
     }, JOB_POLL_MS);
     return () => {
       clearInterval(timer);
@@ -99,6 +124,12 @@
     <LaunchPanel {api} {defaults} onqueued={refreshJobs} />
     <LocalPanel {api} {defaults} onstarted={refreshRuns} />
   </div>
+
+  <GenerationsPanel view={generations} error={errors.generations ?? null} />
+
+  <TestMatchPanel {api} {defaults} {generations} onstarted={refreshTests} />
+
+  <TestJobList view={tests} error={errors.tests ?? null} onstop={stopTest} />
 
   <div class="row">
     <PricesPanel {api} />

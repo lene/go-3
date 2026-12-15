@@ -1,4 +1,4 @@
-// The JSON of the training dashboard's API (go3d_training/dashboard.py, runs.py).
+// The JSON of the training dashboard's API (go3d_training/dashboard.py, runs.py, evaluation.py).
 
 export type Outcome =
   | "booting"
@@ -112,6 +112,11 @@ export interface Defaults {
   environment: string;
   note: string;
   max_relaunches: number;
+  strategies: string[];
+  max_games: number;
+  server_max_games: number;
+  max_simulations: number;
+  simulations: number;
 }
 
 export interface LaunchForm {
@@ -155,4 +160,135 @@ export interface Job {
 export interface LocalForm {
   size: number;
   loop_args: string;
+}
+
+// the generations and the test matches (go3d_training/evaluation.py)
+
+/** A line of a match log, as the generations panel gets it. */
+export interface MatchSummary {
+  generation: number;
+  opponent: number;
+  attempt: number;
+  games: number;
+  simulations: number;
+  threshold: number;
+  komi: number;
+  candidate_wins: number;
+  candidate_wins_as_black: number;
+  candidate_wins_as_white: number;
+  promoted: boolean;
+  finished: string;
+}
+
+export interface Losses {
+  policy: number;
+  value: number;
+  total: number;
+}
+
+/** What the panel shows of a generation's training.json. */
+export interface TrainingSummary {
+  epochs: number;
+  final_loss: Losses | null;
+  records: number | null;
+  samples: number | null;
+  record_generations: number[] | null;
+  old_komi: number | null;
+  new_komi: number | null;
+  duration_seconds: number | null;
+}
+
+export type Played = "engine" | "server";
+
+export type TestOpponent = { generation: number } | { strategy: string };
+
+/** A line of the test log, docs/model-contract.md. */
+export interface TestLine {
+  size: number;
+  player: number;
+  opponent: TestOpponent;
+  games: number;
+  simulations: number;
+  seed: number;
+  komi: number;
+  wins: number;
+  wins_as_black: number;
+  wins_as_white: number;
+  played: Played;
+  game_ids: string[];
+  duration_seconds: number | null;
+  finished: string;
+}
+
+export interface GenerationRow {
+  generation: number;
+  local: boolean;
+  /** null: the bucket could not be read */
+  bucket: boolean | null;
+  promotion: MatchSummary | null;
+  rejections: MatchSummary[];
+  training: TrainingSummary | null;
+  komi: number | null;
+  rating: number | null;
+  tests: TestLine[];
+}
+
+export interface BotRating {
+  strategy: string;
+  rating: number | null;
+  games: number;
+}
+
+export interface SizeGenerations {
+  size: number;
+  generations: GenerationRow[];
+  bots: BotRating[];
+  tests: TestLine[];
+}
+
+export interface GenerationsView {
+  sizes: SizeGenerations[];
+  bucket_error: string | null;
+}
+
+export interface TestForm {
+  size: number;
+  generation: number;
+  opponent: TestOpponent;
+  games: number;
+  simulations: number;
+  played: Played;
+  seed?: number;
+}
+
+export interface TestRequest {
+  size: number;
+  player: number;
+  opponent: TestOpponent;
+  games: number;
+  simulations: number;
+  seed: number;
+  played: Played;
+}
+
+export interface TestGame {
+  number: number;
+  game_id: string;
+  player_is_black: boolean;
+  player_won: boolean | null;
+  replay: string;
+}
+
+export interface TestJob extends Omit<Job, "kind" | "state"> {
+  kind: "test";
+  state: Job["state"] | "stopped";
+  request: TestRequest | null;
+  result: TestLine | null;
+  games: TestGame[];
+}
+
+export interface TestsView {
+  jobs: TestJob[];
+  replay_server: string;
+  save_dir: string;
 }

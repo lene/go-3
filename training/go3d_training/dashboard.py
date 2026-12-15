@@ -16,8 +16,13 @@ the local run logs (`runs/`) and the local store, and acts through `cloud.py`:
   set for it, by a watcher in this process: it works only while the dashboard runs. Without
   capacity a relaunch is tried again every 20 minutes, 9 times at most.
 
-Launches and relaunches run one at a time in a worker thread (`launches.py`). Bucket reads are
-cached for 30 s (`sources.py`) and the spot price survey until the page refreshes it.
+It also lists each size's generations, of the local store and of the bucket, with their
+promotion matches, training metrics and ratings, and plays test matches of a local generation
+against bots or another generation, on the engine or on a server (`evaluation.py`).
+
+Launches and relaunches run one at a time in a worker thread (`launches.py`), test matches in one
+of their own. Bucket reads are cached for 30 s (`sources.py`) and the spot price survey until the
+page refreshes it.
 """
 
 import argparse
@@ -41,6 +46,14 @@ from pathlib import Path
 from typing import Any
 
 from go3d_training import cloud, loop, runs
+from go3d_training.evaluation import (
+    MAX_GAMES,
+    MAX_SIMULATIONS,
+    SERVER_MAX_GAMES,
+    STRATEGIES,
+    Generations,
+    TestMatches,
+)
 from go3d_training.launches import MAX_RELAUNCHES, RELAUNCH_TRIES, Launches, offer_json
 from go3d_training.sources import (
     Bucket,
@@ -51,10 +64,11 @@ from go3d_training.sources import (
     TtlCache,
     iso,
     parse_iso,
+    state_match_log_key,
     utc_now,
 )
 from go3d_training.store import match_log_path
-from go3d_training.train import TRAINING_SIZES
+from go3d_training.train import CPU, CUDA, TRAINING_SIZES
 
 PROGRAM = "training-dashboard"
 HOST = "127.0.0.1"
@@ -73,7 +87,6 @@ WATCH_SECONDS = 60
 REQUEST_HEADER = "X-Training-Dashboard"
 # the largest body of a request, far above any form's
 MAX_BODY = 64 * 1024
-STATE_PREFIX = "training/state"
 AUTO_RELAUNCH_NOTE = "auto-relaunch works only while the dashboard runs"
 STOP_IGNORED = (
     "no stop in the host's log 3 min after the marker: a host launched with a bootstrap "
@@ -92,6 +105,10 @@ class Config:
     models: Path
     repository: Path
     static: Path = DEFAULT_STATIC
+    # how the test matches run their JVMs, as the promotion loop does
+    sbt: str = loop.DEFAULT_SBT
+    device: str = CUDA
+    parallel: int = loop.DEFAULT_PARALLEL
 
 
 def _git_head(repository: Path) -> str | None:
@@ -131,6 +148,16 @@ class Dashboard:
         self.prices_lock = threading.Lock()
         self.local_lock = threading.Lock()
         self.local_pid: int | None = None
+        self.generations = Generations(config.models, self.sources.bucket)
+        self.tests = TestMatches(
+            config.models,
+            config.runs,
+            config.repository,
+            config.sbt,
+            config.device,
+            config.parallel,
+            clock=clock,
+        )
 
     def bucket(self) -> Bucket:
         return self.sources.bucket()
@@ -211,8 +238,7 @@ class Dashboard:
     def _cloud_match_log(self, run: runs.Run) -> str:
         if run.size is None:
             return ""
-        key = f"{STATE_PREFIX}/{run.size}/models/{match_log_path(Path(), run.size).name}"
-        return self.bucket().read(key) or ""
+        return self.bucket().read(state_match_log_key(run.size)) or ""
 
     def month(self) -> dict[str, Any]:
         now = self.clock()
@@ -261,6 +287,11 @@ class Dashboard:
             "environment": self.config.stack.environment,
             "note": AUTO_RELAUNCH_NOTE,
             "max_relaunches": MAX_RELAUNCHES,
+            "strategies": list(STRATEGIES),
+            "max_games": MAX_GAMES,
+            "server_max_games": SERVER_MAX_GAMES,
+            "max_simulations": MAX_SIMULATIONS,
+            "simulations": loop.DEFAULT_SIMULATIONS,
         }
 
     def _launch_options(self, form: dict[str, Any]) -> tuple[cloud.RunOptions, int]:
@@ -375,6 +406,8 @@ GET_ROUTES: list[tuple[re.Pattern[str], Route]] = [
     (re.compile(r"/api/month"), lambda d, m, f: d.month()),
     (re.compile(r"/api/defaults"), lambda d, m, f: d.defaults()),
     (re.compile(r"/api/jobs"), lambda d, m, f: d.jobs_view()),
+    (re.compile(r"/api/generations"), lambda d, m, f: d.generations.view()),
+    (re.compile(r"/api/tests"), lambda d, m, f: d.tests.view()),
 ]
 POST_ROUTES: list[tuple[re.Pattern[str], Route]] = [
     (re.compile(r"/api/prices"), lambda d, m, f: d.prices(refresh=True)),
@@ -383,6 +416,8 @@ POST_ROUTES: list[tuple[re.Pattern[str], Route]] = [
     (re.compile(r"/api/runs/([^/]+)/stop"), lambda d, m, f: d.stop(m.group(1))),
     (re.compile(r"/api/runs/([^/]+)/relaunches"), lambda d, m, f: d.set_relaunches(m.group(1), f)),
     (re.compile(r"/api/local"), lambda d, m, f: d.start_local(f)),
+    (re.compile(r"/api/tests"), lambda d, m, f: d.tests.start(f)),
+    (re.compile(r"/api/tests/([^/]+)/stop"), lambda d, m, f: d.tests.stop(m.group(1))),
 ]
 MISSING_FRONT_END = (
     "<!doctype html><title>training dashboard</title><p>The front end is not built: "
@@ -548,6 +583,18 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--runs", type=Path, default=loop.DEFAULT_RUNS, help="the run logs")
     parser.add_argument("--models", type=Path, default=loop.DEFAULT_MODELS, help="the store")
     parser.add_argument("--static", type=Path, default=DEFAULT_STATIC, help="the front end")
+    parser.add_argument(
+        "--sbt", default=loop.DEFAULT_SBT, help="the sbt command of the test matches"
+    )
+    parser.add_argument(
+        "--device", choices=(CUDA, CPU), default=CUDA, help="where engine test matches run"
+    )
+    parser.add_argument(
+        "--parallel",
+        type=loop.positive_int,
+        default=loop.DEFAULT_PARALLEL,
+        help="games of an engine test match played at the same time",
+    )
     return parser
 
 
@@ -585,11 +632,19 @@ def main(
         args.models.resolve(),
         args.repository.resolve(),
         args.static.resolve(),
+        args.sbt,
+        args.device,
+        args.parallel,
     )
     with single_instance(config.runs):
         dashboard = Dashboard(config, aws_factory(args.profile))
         server = serve(dashboard, args.port)
-        for action, pause in ((dashboard.work_once, 0.0), (dashboard.watch, WATCH_SECONDS)):
+        workers = (
+            (dashboard.work_once, 0.0),
+            (dashboard.watch, WATCH_SECONDS),
+            (dashboard.tests.work_once, 0.0),
+        )
+        for action, pause in workers:
             threading.Thread(target=_forever(action, pause), daemon=True).start()
         port = server.server_address[1]
         print(f"{PROGRAM}: http://{HOST}:{port}/ ({AUTO_RELAUNCH_NOTE})", flush=True)
@@ -598,4 +653,5 @@ def main(
         except KeyboardInterrupt:
             pass
         finally:
+            dashboard.tests.stop_all()
             server.server_close()

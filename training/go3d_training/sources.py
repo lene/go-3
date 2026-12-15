@@ -19,13 +19,21 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from go3d_training import cloud, loop, runs
+from go3d_training import cloud, loop, processes, runs
+from go3d_training.store import match_log_path
 
 # what the page polls is read from the bucket at most this often
 CACHE_SECONDS = 30
 # a host is looked up until this long after its deadline; its schedule has terminated it then
 HOST_LOOKUP_MARGIN = cloud.TERMINATE_GRACE + timedelta(minutes=10)
 RUN_ID = re.compile(r"[0-9A-Za-z-]{1,80}")
+# a cloud host mirrors its store there, the generations that are not published yet among them
+STATE_PREFIX = "training/state"
+
+
+def state_match_log_key(size: int) -> str:
+    """The key of a size's match log in the cloud state of the bucket."""
+    return f"{STATE_PREFIX}/{size}/models/{match_log_path(Path(), size).name}"
 
 
 class DashboardError(Exception):
@@ -52,9 +60,13 @@ class TtlCache[T]:
         self.seconds = seconds
         self.values: dict[str, tuple[datetime, T]] = {}
         self.lock = threading.Lock()
+        # a lock per key: a slow fetch holds up only the requests for its own key
+        self.locks: dict[str, threading.Lock] = {}
 
     def get(self, key: str, fetch: Callable[[], T]) -> T:
         with self.lock:
+            key_lock = self.locks.setdefault(key, threading.Lock())
+        with key_lock:
             now = self.clock()
             cached = self.values.get(key)
             if cached is not None and (now - cached[0]).total_seconds() < self.seconds:
@@ -109,9 +121,10 @@ class Bucket:
         listed = self._listed(key)
         return listed.modified if listed is not None else None
 
-    def read(self, key: str) -> str | None:
-        """The object at `key`, None if there is none."""
-        listed = self._listed(key)
+    def read(self, key: str, listing: dict[str, Listed] | None = None) -> str | None:
+        """The object at `key`, None if there is none; looked up in `listing` if given, a listing
+        that holds the key's prefix, which saves a listing of the key's own prefix."""
+        listed = listing.get(key) if listing is not None else self._listed(key)
         if listed is None:
             return None
         etag = listed.etag
@@ -171,16 +184,7 @@ class LocalProcesses:
         self.lock = threading.Lock()
 
     def start(self, args: Sequence[str], cwd: Path, log: Path) -> int:
-        log.parent.mkdir(parents=True, exist_ok=True)
-        with log.open("ab") as output:
-            process = subprocess.Popen(
-                list(args),
-                cwd=cwd,
-                stdin=subprocess.DEVNULL,
-                stdout=output,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+        process = processes.spawn_to_log(args, cwd, log)
         with self.lock:
             self.started[process.pid] = process
         return process.pid

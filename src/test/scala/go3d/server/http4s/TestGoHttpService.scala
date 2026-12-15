@@ -49,6 +49,17 @@ class TestGoHttpService extends LazyLogging:
       () => GoHttpService(-1).server.use(_ => IO.unit).unsafeRunSync()
     )
 
+  @Test def testRunningServerWithInvalidHostThrows(): Unit =
+    Assertions.assertThrows(
+      classOf[IllegalArgumentException],
+      () => GoHttpService(0, "not a host").server.use(_ => IO.unit).unsafeRunSync()
+    )
+
+  @Test def testServerListensOnTheHostGiven(): Unit =
+    val address = GoHttpService(0, "127.0.0.1").server.use(server => IO(server.address))
+      .unsafeRunSync()
+    Assertions.assertEquals("127.0.0.1", address.host.toString)
+
   @Test def testHealth(): Unit =
     val actual = runRequest(uri"/health")
     val expectedBody = "1"

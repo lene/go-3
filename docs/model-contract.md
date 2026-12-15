@@ -135,6 +135,26 @@ incomplete and ignored.
 | `candidate_is_black`, `candidate_won` | the candidate's colour and whether it won |
 | `seed`, `games`, `simulations` | the match settings, which a resumed match must have too |
 
+### The test log
+
+A test match (`go3d.engine.Versus`, or a server match started from the training dashboard,
+`docs/development.md`) plays a promoted generation against `SetStrategy` bots or another promoted
+generation. It never writes the match log, moves a candidate or promotes. When it has played
+every game, it appends one line to the test log `<store>/<s>/tests.jsonl`, a JSON object; a match
+that is stopped or fails appends nothing, and lines are never rewritten. A cloud test series
+will write its log to the bucket as `<s>/tests/<run-id>.jsonl`, with the same lines.
+
+| Key | Value |
+|---|---|
+| `size`, `player` | the board size and the generation that plays |
+| `opponent` | `{"generation": g}`, or `{"strategy": "a,b"}`: a bot that narrows the legal moves down with the strategies in their order and draws one of those left uniformly |
+| `games`, `simulations`, `seed` | the match settings; `simulations` per move of a generation |
+| `komi` | the komi the games were played at: the player's, under area scoring |
+| `wins`, `wins_as_black`, `wins_as_white` | the player's wins, and by colour, each of `games / 2`; the player is Black in the even games |
+| `played` | `engine` (by `Versus`, without a server) or `server` (by `BotClient`s on a `GoServer`) |
+| `game_ids` | the server's ids of the games, in their order; empty for `engine` |
+| `duration_seconds`, `finished` | the match's wall-clock time and its end (ISO 8601, UTC) |
+
 ### The model bucket
 
 The S3 bucket `go3d-models-<account>-<region>` (`-staging` appended on the staging stack;

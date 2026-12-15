@@ -2,9 +2,9 @@
 
 A promoted generation `g` of size `s` lives in `<store>/<s>/<g>/`, a candidate for generation
 `g` in `<store>/<s>/candidates/<g>/` and, once a match rejected it, in
-`<store>/<s>/rejected/<g>-<attempt>/`. The match log is `<store>/<s>/matches.jsonl`, and the
-records of generation `g` are in `<records>/<s>/<g>/`. The JVM's `OnnxModel` and `Match` use the
-same layout.
+`<store>/<s>/rejected/<g>-<attempt>/`. The match log is `<store>/<s>/matches.jsonl`, the test log
+of the test matches `<store>/<s>/tests.jsonl`, and the records of generation `g` are in
+`<records>/<s>/<g>/`. The JVM's `OnnxModel`, `Match` and `Versus` use the same layout.
 """
 
 import re
@@ -16,6 +16,7 @@ METRICS_FILE_NAME = "training.json"
 CANDIDATES_DIR_NAME = "candidates"
 REJECTED_DIR_NAME = "rejected"
 MATCH_LOG_FILE_NAME = "matches.jsonl"
+TEST_LOG_FILE_NAME = "tests.jsonl"
 
 
 def generation_dir(store: Path, size: int, generation: int) -> Path:
@@ -59,6 +60,16 @@ def promoted_generations(store: Path, size: int) -> list[int]:
 def match_log_path(store: Path, size: int) -> Path:
     """The match log of `size`: one JSON object per line, one line per match."""
     return store / str(size) / MATCH_LOG_FILE_NAME
+
+
+def test_log_path(store: Path, size: int) -> Path:
+    """The test log of `size`: one JSON object per line, one line per finished test match."""
+    return store / str(size) / TEST_LOG_FILE_NAME
+
+
+def metrics_path(store: Path, size: int, generation: int) -> Path:
+    """The training metrics of the promoted generation `generation`; generation 0 has none."""
+    return generation_dir(store, size, generation) / METRICS_FILE_NAME
 
 
 def model_path(store: Path, size: int, generation: int) -> Path:

@@ -58,18 +58,26 @@ records: `records.py` turns them into samples, `symmetry.py` augments them with 
 symmetries, and `export.py` writes the ONNX model with its checkpoint.
 `store.py` holds the layout of the model store (promoted generations, `candidates/`, `rejected/`
 and the match log) and of the records. `checkpoint.py` saves and loads `model.pt`, the network
-config and its weights. `Match` (with `MatchGame`, one search per colour) plays a candidate
-against the generation before it and promotes it or sets it aside; `promotion-loop`
+config and its weights. `Match` (with `MatchGame`, which plays two `Player`s, here a
+`SearchPlayer` per colour) plays a candidate against the generation before it and promotes it or
+sets it aside. `Versus` (options in `VersusOptions`) plays a test match of a generation against
+another one or against a `StrategyPlayer`, a `SetStrategy` bot, and appends its result to the test
+log; it promotes nothing. A model `BotClient` with `--seed` plays as a `SearchPlayer` too
+(`SeededEngine`). `promotion-loop`
 (`training/go3d_training/loop.py`) chains self-play, training and the match, each a process of
 its own, and works out its next step from the store. `cloud-run`
 (`training/go3d_training/cloud.py`) runs it on a cloud spot host (`cloud_bootstrap.sh`), and
 `training-dashboard` (`dashboard.py`, with the run model of `runs.py`, the sources of the runs in
 `sources.py`, the launch queue in `launches.py` and the Svelte page in `training/dashboard/`)
-shows and steers the runs through `cloud.py`. `ModelBucket` holds the S3 side of the
-store: `PublishModels` (run by `promotion-loop --bucket` after a promotion) mirrors the promoted
+shows and steers the runs through `cloud.py`. Its generations panel and test matches are in
+`evaluation.py`: the generations of the store and the bucket with their match and test logs, and
+the test matches, on the engine through `Versus` or on a `GoServer` with two `BotClient`s per
+game; `ratings.py` fits the ratings of the generations and bots from those logs.
+`ModelBucket` holds the S3 side of the store: `PublishModels` (run by `promotion-loop --bucket` after a promotion) mirrors the promoted
 generations and the match log to the model bucket, and `ModelEngineProvider` downloads a model
 from it for a `--model-store s3://<bucket>`; the SDK comes from root, which already has it for the
-Lambda. `Cli` and `Parallel` hold what `SelfPlay`, `Match` and `PublishModels` share: the command-line handling, and the games played at the same time. Those games
+Lambda. `Cli` and `Parallel` hold what `SelfPlay`, `Match`, `Versus` and `PublishModels` share: the
+command-line handling, and the games played at the same time. Those games
 share a `BatchingEvaluator` per model, which sends the leaves their searches wait for to the
 network in one call (`Evaluator.evaluateAll`); `Search` itself evaluates one leaf at a time.
 
@@ -77,7 +85,8 @@ network in one call (`Evaluator.evaluateAll`); `Search` itself evaluates one lea
 
 The server uses **http4s with Cats Effect** for async HTTP handling:
 
-- **`GoServer`**: Main entry point, initializes HTTP server and game loading
+- **`GoServer`**: Main entry point, initializes HTTP server and game loading; it listens on
+  `--host` (default `0.0.0.0`, every address) and `--port`
 - **`GoHttpService`** (`http4s/GoHttpService.scala`): Defines HTTP routes:
   - `GET /new/{size}[?komi=k]` - Create new game; `k` is a half-integer such as `6.5` or `-0.5`,
     default `0.5`; anything else, or `komi` more than once, is a 400

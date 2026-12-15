@@ -1,6 +1,14 @@
-// Runs as the API gives them, for the tests.
+// Runs, generations and test matches as the API gives them, for the tests.
 
-import type { Relaunch, Run } from "./types";
+import type {
+  GenerationRow,
+  MatchSummary,
+  Relaunch,
+  Run,
+  TestJob,
+  TestLine,
+  TrainingSummary,
+} from "./types";
 
 export function cloudRun(changes: Partial<Run> = {}): Run {
   return {
@@ -47,6 +55,89 @@ export function relaunch(changes: Partial<Relaunch> = {}): Relaunch {
     relaunched_as: null,
     parent: null,
     pending: false,
+    ...changes,
+  };
+}
+
+export function matchSummary(changes: Partial<MatchSummary> = {}): MatchSummary {
+  return {
+    generation: 2,
+    opponent: 1,
+    attempt: 2,
+    games: 100,
+    simulations: 200,
+    threshold: 55,
+    komi: 5.5,
+    candidate_wins: 60,
+    candidate_wins_as_black: 31,
+    candidate_wins_as_white: 29,
+    promoted: true,
+    finished: "2026-12-12T08:00:00Z",
+    ...changes,
+  };
+}
+
+export function trainingSummary(changes: Partial<TrainingSummary> = {}): TrainingSummary {
+  return {
+    epochs: 2,
+    final_loss: { policy: 3.9, value: 0.7, total: 4.6 },
+    records: 400,
+    samples: 42000,
+    record_generations: [0, 1],
+    old_komi: 4.5,
+    new_komi: 5.5,
+    duration_seconds: 120,
+    ...changes,
+  };
+}
+
+export function testLine(changes: Partial<TestLine> = {}): TestLine {
+  return {
+    size: 9,
+    player: 2,
+    opponent: { strategy: "closestToCenter" },
+    games: 10,
+    simulations: 200,
+    seed: 1,
+    komi: 5.5,
+    wins: 7,
+    wins_as_black: 4,
+    wins_as_white: 3,
+    played: "engine",
+    game_ids: [],
+    duration_seconds: 60,
+    finished: "2026-12-15T10:00:00Z",
+    ...changes,
+  };
+}
+
+export function generationRow(changes: Partial<GenerationRow> = {}): GenerationRow {
+  return {
+    generation: 2,
+    local: true,
+    bucket: true,
+    promotion: matchSummary(),
+    rejections: [matchSummary({ attempt: 1, candidate_wins: 50, promoted: false })],
+    training: trainingSummary(),
+    komi: 5.5,
+    rating: 120,
+    tests: [testLine()],
+    ...changes,
+  };
+}
+
+export function testJob(changes: Partial<TestJob> = {}): TestJob {
+  return {
+    job_id: "0123456789abcdef",
+    kind: "test",
+    description: "generation 2 of size 9 against the bot closestToCenter",
+    state: "running",
+    lines: [],
+    run_id: null,
+    error: null,
+    request: null,
+    result: null,
+    games: [],
     ...changes,
   };
 }

@@ -69,6 +69,30 @@ describe("api", () => {
     expect(JSON.parse(String(calls[8].init?.body))).toEqual({ count: 2 });
   });
 
+  it("names the endpoints of the generations and the test matches", async () => {
+    const calls: Call[] = [];
+    const api = new Api(fakeFetch(200, {}, calls));
+    await api.generations();
+    await api.tests();
+    const form = {
+      size: 5,
+      generation: 2,
+      opponent: { strategy: "closestToCenter" },
+      games: 10,
+      simulations: 200,
+      played: "engine" as const,
+    };
+    await api.startTest(form);
+    await api.stopTest("a/b");
+    expect(calls.map((call) => `${call.init?.method ?? "GET"} ${call.input}`)).toEqual([
+      "GET /api/generations",
+      "GET /api/tests",
+      "POST /api/tests",
+      "POST /api/tests/a%2Fb/stop",
+    ]);
+    expect(JSON.parse(String(calls[2].init?.body))).toEqual(form);
+  });
+
   it("raises the dashboard's refusal", async () => {
     const api = new Api(fakeFetch(502, { error: "the run reserves 10.93 USD" }));
     const failure = api.plan({ commit: "a", size: 9, hours: 16, loop_args: "", relaunches: 0 });

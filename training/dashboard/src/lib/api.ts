@@ -3,6 +3,7 @@
 
 import type {
   Defaults,
+  GenerationsView,
   Job,
   LaunchForm,
   LocalForm,
@@ -11,6 +12,9 @@ import type {
   Prices,
   RunDetail,
   RunsView,
+  TestForm,
+  TestJob,
+  TestsView,
 } from "./types";
 
 export const REQUEST_HEADER = "X-Training-Dashboard";
@@ -106,6 +110,22 @@ export class Api {
 
   startLocal(form: LocalForm): Promise<{ run_id: string; pid: number }> {
     return this.post("/api/local", form);
+  }
+
+  generations(): Promise<GenerationsView> {
+    return this.get("/api/generations");
+  }
+
+  tests(): Promise<TestsView> {
+    return this.get("/api/tests");
+  }
+
+  startTest(form: TestForm): Promise<TestJob> {
+    return this.post("/api/tests", form);
+  }
+
+  stopTest(jobId: string): Promise<TestJob> {
+    return this.post(`/api/tests/${encodeURIComponent(jobId)}/stop`);
   }
 }
 

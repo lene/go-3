@@ -26,9 +26,6 @@ final case class SelfPlayOptions(
 )
 
 object SelfPlayOptions:
-  /** The board sizes of self-play and the match, one network per size. */
-  val Sizes: List[Int] = List(5, 7, 9)
-
   val DefaultSimulations: Int = 200
   val DefaultSeed: Long = 1L
   val DefaultModelStore: String = "models"
@@ -43,17 +40,16 @@ object SelfPlayOptions:
 
   val Usage: String =
     s"""Usage: sbt "engine/runMain go3d.engine.SelfPlay --size S --generation G --games N [options]"
-      |  --size ${Sizes.mkString("|")}         board size
+      |${Cli.SizeUsage}
       |  --generation G       the model generation that plays itself
       |  --games N            games to play, from 1
       |  --simulations N      search simulations per move (default 200)
       |  --seed N             seed that reproduces a run on the CPU with --parallel 1 (default 1)
       |  --parallel N         games played at the same time, sharing the model's batches
       |                       (default $DefaultParallel; 1 to reproduce a run)
-      |  --model-store DIR    directory of the model generations (default models)
+      |${Cli.ModelStoreUsage}
       |  --out DIR            records go to DIR/<size>/<generation>/ (default selfplay)
-      |  --device cuda|cpu    where the network runs; cuda falls back to the CPU with a warning
-      |                       when the CUDA provider cannot load (default cuda)
+      |${Cli.deviceUsage("the network runs")}
       |  --resume             play only the games of the run whose record does not exist yet,
       |                       to finish an interrupted run""".stripMargin
 
@@ -64,15 +60,12 @@ object SelfPlayOptions:
   def parse(args: Seq[String]): Either[String, SelfPlayOptions] =
     Try(Arguments(args)).toEither.left.map(_.getMessage).flatMap { arguments =>
       for
-        size <-
-          check(arguments.size(), Sizes.contains, s"size must be one of ${Sizes.mkString(", ")}")
+        size <- Cli.size(arguments.size())
         generation <- check(arguments.generation(), _ >= 0, "generation must be 0 or more")
-        games <- check(arguments.games(), _ >= 1, "games must be 1 or more")
-        simulations <- check(arguments.simulations(), _ >= 1, "simulations must be 1 or more")
-        parallel <- check(arguments.parallel(), _ >= 1, "parallel must be 1 or more")
-        device <- Device.named(arguments.device()).toRight(
-          s"device ${arguments.device()} is not one of cuda and cpu"
-        )
+        games <- Cli.positive(arguments.games(), "games")
+        simulations <- Cli.positive(arguments.simulations(), "simulations")
+        parallel <- Cli.positive(arguments.parallel(), "parallel")
+        device <- Cli.device(arguments.device())
       yield SelfPlayOptions(
         size,
         generation,
@@ -88,18 +81,8 @@ object SelfPlayOptions:
     }
 
   /** The command line as scallop reads it; an error is thrown, for [[parse]] to return it. */
-  private class Arguments(arguments: Seq[String]) extends ScallopConf(arguments):
-    val size = opt[Int](required = true)
-    val generation = opt[Int](required = true)
+  private class Arguments(arguments: Seq[String]) extends GameArguments(arguments):
     val games = opt[Int](required = true)
-    val simulations = opt[Int](default = Some(DefaultSimulations))
-    val seed = opt[Long](default = Some(DefaultSeed))
-    val parallel = opt[Int](default = Some(DefaultParallel))
-    val modelStore = opt[String](default = Some(DefaultModelStore))
     val out = opt[String](default = Some(DefaultOut))
-    val device = opt[String](default = Some(DefaultDevice.name))
     val resume = opt[Boolean](default = Some(false))
     verify()
-
-    @SuppressWarnings(Array("org.wartremover.warts.Throw"))
-    override def onError(e: Throwable): Unit = throw e

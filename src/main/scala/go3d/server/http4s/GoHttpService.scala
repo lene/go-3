@@ -2,8 +2,8 @@ package go3d.server.http4s
 
 import cats.effect.IO
 import cats.effect.Resource
+import com.comcast.ip4s.Host
 import com.comcast.ip4s.Port
-import com.comcast.ip4s.ipv4
 import com.typesafe.scalalogging.LazyLogging
 import go3d.Color
 import go3d.server.IdGenerator
@@ -22,7 +22,8 @@ object GameId:
 object ColorVar:
   def unapply(str: String): Option[Color] = Color(str.head).toOption
 
-case class GoHttpService(port: Int) extends LazyLogging:
+/** The http4s server of the API on `port`, listening on the address `host`. */
+case class GoHttpService(port: Int, host: String) extends LazyLogging:
 
   given LoggerFactory[IO] = Slf4jFactory.create[IO]
   implicit def intEncoder: EntityEncoder[IO, Int] = jsonEncoderOf[Int]
@@ -55,12 +56,21 @@ case class GoHttpService(port: Int) extends LazyLogging:
   private[http4s] val httpApp = Router("/" -> goService).orNotFound
 
   def server: Resource[IO, org.http4s.server.Server] =
-    Port.fromInt(port) match
-      case None => Resource.eval(IO.raiseError(IllegalArgumentException(s"invalid port $port")))
-      case Some(p) =>
+    (Port.fromInt(port), Host.fromString(host)) match
+      case (None, _) =>
+        Resource.eval(IO.raiseError(IllegalArgumentException(s"invalid port $port")))
+      case (_, None) =>
+        Resource.eval(IO.raiseError(IllegalArgumentException(s"invalid host $host")))
+      case (Some(p), Some(h)) =>
         EmberServerBuilder
           .default[IO]
-          .withHost(ipv4"0.0.0.0")
+          .withHost(h)
           .withPort(p)
           .withHttpApp(httpApp)
           .build
+
+object GoHttpService:
+  /** Every address of the machine, as the server has always listened. */
+  val DefaultHost: String = "0.0.0.0"
+
+  def apply(port: Int): GoHttpService = GoHttpService(port, DefaultHost)
