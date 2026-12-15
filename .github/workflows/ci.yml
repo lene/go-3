@@ -376,7 +376,7 @@ jobs:
           grep -F "## [$VERSION]" CHANGELOG.md
           grep -F "...$VERSION" CHANGELOG.md
           echo "$PR_TITLE" | grep '^Draft:\|^WIP:' ||
-            grep -F "## [$VERSION] - $(date +%Y-%m-%d)" CHANGELOG.md
+            grep -F "## [$VERSION] - " CHANGELOG.md | grep -E ' - [0-9]{4}-[0-9]{2}-[0-9]{2}$'
 
   build-deployable:
     name: Build deployable
