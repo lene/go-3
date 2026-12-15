@@ -52,6 +52,31 @@ balancer) to encrypt traffic in transit.
 - Coordinates: validated to be within the board bounds on move submission
 - Request path length: capped at 100 characters (HTTP 414 for longer paths)
 
+## DAST
+
+`.github/workflows/dast.yml` builds the Docker image, starts the http4s server and runs an
+OWASP ZAP API scan against it from `docs/openapi.json`: weekly, or by hand with
+`gh workflow run dast.yml`. It does not run on pull requests. The ZAP report (HTML, JSON and
+Markdown) is the run's `zap_scan` artifact, and the findings are kept in one GitHub issue,
+"ZAP API scan findings", which the scan comments on when they change and closes when none are
+left. Rules ignored as false positives for this API are listed with their reasons in
+`.github/workflows/dast-rules.tsv`. The scan runs into the rate limit of `/new` and
+`/register`, so some of its requests there are answered 429 instead of reaching the handler.
+
+To run the same scan locally against an image built from the checkout (the spec copy and the
+reports land in the checkout; ZAP runs as uid 1000 and needs write access to it):
+
+```
+docker build -t go-3-dast .
+docker run -d --name go3-server -p 6030:6030 --entrypoint bin/go-server go-3-dast \
+  --port 6030 --save-dir saves
+jq '.openapi = "3.0.3"' docs/openapi.json > openapi-3.0.json
+docker run --rm -v "$PWD:/zap/wrk:rw" --network=host ghcr.io/zaproxy/zaproxy:stable \
+  zap-api-scan.py -t openapi-3.0.json -f openapi -c .github/workflows/dast-rules.tsv \
+  -r report_html.html -J report_json.json
+docker stop go3-server
+```
+
 ## Known Limitations
 
 - No support for user accounts or persistent identity across sessions
