@@ -1,0 +1,23 @@
+<configuration>
+
+    <!-- logback.xml as the tests use it: read instead of it on the test classpath -->
+    <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>
+                %d{HH:mm:ss.SSS} %-5level %logger{36} - %msg%n
+            </pattern>
+        </encoder>
+    </appender>
+
+    <!-- the access lines go to no console: the suites send about 300 000 requests, and the ones
+         that check the lines capture them with LogCapture, which needs the logger at INFO -->
+    <logger name="go3d.access" level="INFO" additivity="false"/>
+
+    <logger name="org.eclipse.jetty.server.Server" level="WARN"/>
+    <logger name="org.eclipse.jetty.server.AbstractConnector" level="WARN"/>
+
+    <root level="INFO">
+        <appender-ref ref="STDOUT" />
+    </root>
+
+</configuration>
