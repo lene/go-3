@@ -51,6 +51,8 @@ sbt clean coverage test coverageReport
 ```bash
 # From sbt
 sbt "runMain go3d.server.GoServer --port 6030 --save-dir saves"
+# listening on this machine only (default --host 0.0.0.0: every address)
+sbt "runMain go3d.server.GoServer --host 127.0.0.1 --port 6030 --save-dir saves"
 
 # Benchmark mode (runs random games for performance testing)
 sbt "runMain go3d.server.GoServer --benchmark 5 --print-step-size 10"
@@ -261,7 +263,10 @@ sbt "runMain go3d.client.BotClient --server localhost --port 6030 --game-id XXXX
 
 Options: `--model-store DIR` (default `models`, relative to the directory sbt runs in; or
 `s3://<bucket>` for the model bucket, see Publishing below) and `--simulations N` (default 800 per move; a size-5 game then takes several minutes, 100 is
-enough to check that a model plays). `--max-thinking-time-ms` and `--parallel` apply to the
+enough to check that a model plays). Without `--seed` a model plays its most visited moves, so
+two model bots repeat their game; with `--seed N` it samples its first size³ / 8 moves from the
+root visits with a generator of seed N, as a generation does in a match, and a heuristic bot
+draws its moves from that seed too. `--max-thinking-time-ms` and `--parallel` apply to the
 heuristics only and are ignored for `model:`. A missing model, a model for another size or
 another contract, and a strategy that combines `model:` with heuristics play nothing and exit
 with code 1; a generation missing from the bucket names its key, e.g. `s3://<bucket>/5/7/model.onnx`. The engine tests use a fake evaluator for the search and a small committed
@@ -373,6 +378,32 @@ self-play. The report also gives the games per hour and the positions per networ
 model. Options that are not valid exit with code 2. A promoted generation
 `g`, a missing candidate or generation `g - 1`, a model that does not load, or a progress file
 of another match or without `--resume` plays, logs and renames nothing and exits with code 1.
+
+#### Test matches
+
+`Versus` measures a promoted generation against `SetStrategy` bots or another promoted
+generation, without promoting or moving anything:
+
+```bash
+sbt "engine/runMain go3d.engine.Versus --size 5 --generation 2 --opponent closestToCenter"
+sbt "engine/runMain go3d.engine.Versus --size 5 --generation 2 --opponent 0 --games 20"
+```
+
+`--opponent` is a generation's number, or strategies with commas in between, which the bot
+applies in their order to the legal moves before it draws one of those left uniformly from the
+game's seed, as `BotClient` does; it passes only when no legal move is left. Each side is Black in
+half the games, every game starts at the player's komi with area scoring, and a generation plays
+as in a promotion match (sampled opening, then the most visited moves). The result goes as one
+line to the test log `models/<size>/tests.jsonl` ([model-contract.md](model-contract.md), The
+test log) once every game is played; an interrupted or failed run logs nothing, and the match log
+is never written. The report ends with `player won W of N games: ...`. Options: `--games N`
+(default 10, even), `--simulations N` (default 200, per move of a generation), `--seed N` (default
+1), `--parallel N` (default 32), `--model-store DIR` and `--device cuda|cpu`. Options that are not
+valid, the same generation twice among them, exit with code 2; a generation that is not in the
+store, an unknown strategy or a failed game exits with code 1.
+
+The training dashboard starts test matches from its page (below), on the engine with `Versus` or
+on a server, whose games can be replayed.
 
 `promotion-loop` chains self-play, training and the match until it has promoted `N`
 candidates. Run it in `training/`; the JVM steps run as `sbt "engine/runMain ..."` in the
@@ -655,12 +686,47 @@ What the page does, through `cloud.py`:
   page says it gave up. The watcher runs in the dashboard's process, every minute: auto-relaunch
   works only while the dashboard runs.
 
+The generations panel lists, per size, every promoted generation of the local store and of the
+bucket (`<size>/<g>/`), and where it is: its promotion match (the candidate's wins, the games and
+the attempt) and its rejected attempts, from the match logs of the store, the bucket and the cloud
+state; the losses of the last training epoch, the records and the komi from its `training.json`
+(the komi of generation 0 from its model; "—" where there is none); its test matches; and its
+rating. The rating is a Bradley–Terry fit on the Elo scale, made again on every refresh, over
+every game of the match logs and the test logs: the players are the generations, the bots (each
+list of strategies is one) and the rejected candidates (each a network of its own, so their games
+do not move the generations), generation 0 is 0, and each pair that met counts one virtual drawn
+game, so that a sweep has a finite rating. A player without a game linking it to generation 0 has
+none.
+
+A test match from the page plays a generation of the local store against bots or another local
+generation (the page offers only those), and appends its line to the test log, which the row and
+the rating then show:
+
+- on the engine (the default): `Versus` through sbt, `--parallel` games at a time on `--device`,
+  results only;
+- on a server, for up to 10 games: the dashboard exports the engine's classpath with sbt once,
+  starts a `GoServer` on a free port of `--host 127.0.0.1` with `--save-dir ../runs/test-games`,
+  creates each game at the generation's komi, and plays it with two `BotClient`s
+  (`--strategy model:<g>` with the store and the simulations for a generation, `--seed` from the
+  match's seed for both), one game after the other, each a minute after the end of the game
+  three before it, the server's rate limit. The page lists each game's id with its replay command; serve the
+  saved games with `sbt "runMain go3d.server.GoServer --save-dir runs/test-games"` in the
+  repository root and run `sbt "runMain go3d.client.GDXClient --server localhost --port 6030
+  --game-id <id> --replay"`.
+
+Test matches run one at a time, in a worker of their own, with the output of their processes in
+`runs/tests/<job id>.log`, whose last lines the page shows. A stop sends TERM to the process group
+of each of the match's processes (KILL after 20 s), and the match logs nothing; a failed one shows
+its last lines. Stopping the dashboard stops its test matches.
+
 The dashboard keeps its own per-run settings (relaunches, tries, stop requests) in
 `runs/dashboard.json`. One dashboard at a time uses a `--runs` directory: a second one, even on
 another port, refuses to start (the lock `runs/.dashboard.lock`), since both would relaunch the
 same reclaimed run. Options: `--port` (default 8765; 0 takes a free one), `--profile`, `--environment`,
 `--stack-region`, `--repository` (for the commit, default `..`), `--runs` (default `../runs`),
-`--models` (default `../models`) and `--static` (the built page, default `dashboard/dist`).
+`--models` (default `../models`), `--static` (the built page, default `dashboard/dist`), and for
+the test matches `--sbt` (default `sbt`), `--device` (default `cuda`) and `--parallel` (default
+32).
 A request that changes something needs the dashboard's header and a JSON body, and a request for
 another host name is refused, so another site's page in the browser cannot act on it.
 

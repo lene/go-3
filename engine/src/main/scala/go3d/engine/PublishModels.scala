@@ -1,6 +1,5 @@
 package go3d.engine
 
-import go3d.engine.Cli.check
 import org.rogach.scallop.*
 import software.amazon.awssdk.services.s3.S3Client
 
@@ -53,9 +52,9 @@ final case class PublishOptions(size: Int, bucket: String, modelStore: String)
 object PublishOptions:
   val Usage: String =
     s"""Usage: sbt "engine/runMain go3d.engine.PublishModels --size S --bucket B [options]"
-      |  --size ${SelfPlayOptions.Sizes.mkString("|")}         board size
+      |${Cli.SizeUsage}
       |  --bucket B           the model bucket, e.g. the Terraform output model_bucket_name
-      |  --model-store DIR    directory of the model generations (default models)""".stripMargin
+      |${Cli.ModelStoreUsage}""".stripMargin
 
   /** Whether `args` ask for the usage, as scallop's `--help` does. */
   def asksForHelp(args: Seq[String]): Boolean = Cli.asksForHelp(Arguments(args))
@@ -63,11 +62,9 @@ object PublishOptions:
   /** The options in `args`, or the reason they are not valid. */
   def parse(args: Seq[String]): Either[String, PublishOptions] =
     Try(Arguments(args)).toEither.left.map(_.getMessage).flatMap { arguments =>
-      val sizes = SelfPlayOptions.Sizes
       val bucket = arguments.bucket()
       for
-        size <-
-          check(arguments.size(), sizes.contains, s"size must be one of ${sizes.mkString(", ")}")
+        size <- Cli.size(arguments.size())
         _ <- Either.cond(
           ModelBucket.isBucketName(bucket),
           (),
