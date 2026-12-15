@@ -325,9 +325,9 @@ def form(**changes: Any) -> dict:
 def test_a_test_match_the_store_does_not_allow_is_refused(models, runs, changes, problem) -> None:
     fake_model(models, 0)
     fake_model(models, 1)
-    matches = matches_of(models, runs)
+    matches, refused = matches_of(models, runs), form(**changes)
     with pytest.raises(DashboardError, match=problem):
-        matches.start(form(**changes))
+        matches.start(refused)
 
 
 def test_a_test_match_without_a_seed_gets_one(models, runs) -> None:

@@ -524,9 +524,10 @@ class TestMatches:
         return f'sbt "runMain {GO_SERVER} --save-dir {shlex.quote(str(directory))}"'
 
     @staticmethod
-    def replay_client(game_id: str) -> str:  # nosemgrep: not a Flask route
+    def replay_client(game_id: str) -> str:
         flags = f"--server localhost --port {REPLAY_PORT} --game-id {game_id} --replay"
-        return f'sbt "runMain go3d.client.GDXClient {flags}"'
+        # not a Flask route: the command that replays a game
+        return f'sbt "runMain go3d.client.GDXClient {flags}"'  # nosemgrep
 
     def request(self, form: dict[str, Any]) -> TestMatchRequest:
         """The test match of a form, refused with the reason if the store does not allow it."""
