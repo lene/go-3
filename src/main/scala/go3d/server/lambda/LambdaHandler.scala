@@ -78,8 +78,8 @@ class LambdaHandler(service: Option[GameService], coldStart: AtomicBoolean)
       path,
       response.getStatusCode,
       Duration.fromNanos(System.nanoTime() - start).toMillis,
-      "route" -> route.asJson,
-      "coldStart" -> coldStart.getAndSet(false).asJson
+      ("route", route.asJson),
+      ("coldStart", coldStart.getAndSet(false).asJson)
     )
     response
 
@@ -89,40 +89,40 @@ class LambdaHandler(service: Option[GameService], coldStart: AtomicBoolean)
       path: String
   ): (String, APIGatewayProxyResponseEvent) =
     val token = bearerToken(event)
+    // tuples, not `->`: scoverage does not instrument the arguments of `->`
     segments(path) match
-      case List("health") => "/health" -> jsonResponse(200, "1")
+      case List("health") => ("/health", jsonResponse(200, "1"))
       case List("openGames") =>
-        "/openGames" -> respond(service.fold[Try[GoResponse]](Success(OpenGamesResponse(List())))(
+        val openGames = service.fold[Try[GoResponse]](Success(OpenGamesResponse(List())))(
           _.openGames().map(OpenGamesResponse(_))
-        ))
-      case List("new", IntSegment(size)) =>
-        "/new/{size}" -> respond(
-          Goban.checkSize(size)
-            .flatMap(_ => KomiQuery.fromValues(komiValues(event), size))
-            .flatMap(komi => writeService.flatMap(_.newGame(size, komi)))
         )
+        ("/openGames", respond(openGames))
+      case List("new", IntSegment(size)) =>
+        val created = Goban.checkSize(size)
+          .flatMap(_ => KomiQuery.fromValues(komiValues(event), size))
+          .flatMap(komi => writeService.flatMap(_.newGame(size, komi)))
+        ("/new/{size}", respond(created))
       case List("register", GameIdSegment(gameId), ColorSegment(color)) =>
-        "/register/{gameId}/{color}" -> respond(writeService.flatMap(_.register(gameId, color)))
+        ("/register/{gameId}/{color}", respond(writeService.flatMap(_.register(gameId, color))))
       case List("status", GameIdSegment(gameId)) =>
-        "/status/{gameId}" ->
-          respond(readService(gameId).flatMap(s => token.flatMap(t => s.status(gameId, t))))
+        val status = readService(gameId).flatMap(s => token.flatMap(t => s.status(gameId, t)))
+        ("/status/{gameId}", respond(status))
       case List("status", GameIdSegment(gameId), IntSegment(moveCount)) =>
-        "/status/{gameId}/{moveCount}" ->
-          respond(readService(gameId).flatMap(_.statusAt(gameId, moveCount)))
+        val replay = readService(gameId).flatMap(_.statusAt(gameId, moveCount))
+        ("/status/{gameId}/{moveCount}", respond(replay))
       case List("archived", GameIdSegment(gameId)) =>
-        "/archived/{gameId}" ->
-          (readService(gameId).flatMap(_.archivedUrl(gameId)) match
-            case Success(Some(url)) => redirect(url)
-            case Success(None) => errorResponse(404, "no archive of game " + gameId)
-            case Failure(e) => respond(Failure(e)))
+        val response = readService(gameId).flatMap(_.archivedUrl(gameId)) match
+          case Success(Some(url)) => redirect(url)
+          case Success(None) => errorResponse(404, "no archive of game " + gameId)
+          case Failure(e) => respond(Failure(e))
+        ("/archived/{gameId}", response)
       case List("set", GameIdSegment(gameId), IntSegment(x), IntSegment(y), IntSegment(z)) =>
-        "/set/{gameId}/{x}/{y}/{z}" -> respond(requiredToken(token).flatMap(t =>
-          writeService.flatMap(_.set(gameId, t, x, y, z))
-        ))
+        val set = requiredToken(token).flatMap(t => writeService.flatMap(_.set(gameId, t, x, y, z)))
+        ("/set/{gameId}/{x}/{y}/{z}", respond(set))
       case List("pass", GameIdSegment(gameId)) =>
-        "/pass/{gameId}" ->
-          respond(requiredToken(token).flatMap(t => writeService.flatMap(_.pass(gameId, t))))
-      case _ => LambdaHandler.UnmatchedRoute -> errorResponse(404, "Not found: " + path)
+        val pass = requiredToken(token).flatMap(t => writeService.flatMap(_.pass(gameId, t)))
+        ("/pass/{gameId}", respond(pass))
+      case _ => (LambdaHandler.UnmatchedRoute, errorResponse(404, "Not found: " + path))
 
   /** The raw values of the `komi` query parameter; None if the request has none. Payload format
     * 1.0 fills the multi-value map, so it is read first; an event with only the single-value map

@@ -28,11 +28,11 @@ object AccessLog:
       extra: (String, Json)*
   ): Unit =
     val fields = List(
-      "time" -> Instant.now().toString.asJson,
-      "ip" -> ip.asJson,
-      "method" -> method.asJson,
-      "path" -> path.asJson,
-      "status" -> status.asJson,
-      "durationMs" -> durationMs.asJson
+      ("time", Instant.now().toString.asJson),
+      ("ip", ip.asJson),
+      ("method", method.asJson),
+      ("path", path.asJson),
+      ("status", status.asJson),
+      ("durationMs", durationMs.asJson)
     ) ++ extra
     logger.info(Json.fromFields(fields).noSpaces)
