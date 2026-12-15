@@ -5,7 +5,62 @@ Date: June 2, 2026
 Default region: `eu-central-1`
 AWS CLI profile used for live data: `personal`
 
-## Executive Decision
+## Post-Deployment Evaluation (2026-12-15)
+
+The read-only stack has served the canary since 2026-10-14. This section evaluates it against
+the gates in [Pre-Deployment Metrics Evaluation](#pre-deployment-metrics-evaluation). The rest of
+the document is the June 2026 pre-deployment report, unchanged.
+
+**Decision: proceed with Phase 7 (#124).** Every measured gate passes. GraalVM native image is
+not needed: the cold-start p95 is 2.4 s, under the 5 s gate. Two gates can only be measured with
+write traffic, which production does not serve yet: S3 retrieval and consistency. They move to
+the staging checks of #124.
+
+Window and source:
+- CloudWatch metrics cover 2026-10-14 to 2026-12-15 (62 days, 718 invocations). Each canary run
+  calls `/health`, `/openGames` and `/status/CANARY`.
+- The log-level figures cover only the last 7 days, the log retention: 36 invocations, 12 of them
+  cold. Every run started cold: GitHub ran the 15-minute cron about twice a day.
+- Profile `lene`, region `eu-central-1`.
+
+| Metric | Command or query | Value | Threshold | Gate |
+|---|---|---:|---:|---|
+| Cold start (`@initDuration`) | Logs Insights on `REPORT`, 7 days | p50 2.18 s, p95 2.35 s, max 2.35 s | p95 ≤ 5 s | pass |
+| Handler duration, cold call | same, `@duration` where `@initDuration` present | p50 292 ms, p95 332 ms | — | — |
+| Handler duration, first data call | same, 2nd call of each run (`/openGames`) | 3.2–4.0 s | — | see below |
+| Handler duration, later warm calls | same, 3rd call of each run (`/status`) | 124–144 ms | — | — |
+| Lambda duration, all | `get-metric-statistics AWS/Lambda Duration`, 62 days | p50 247 ms, p95 3.92 s, p99 4.09 s, max 4.34 s | — | — |
+| Lambda errors, throttles | `AWS/Lambda Errors`, `Throttles`, 62 days | 0, 0 | < 1% | pass |
+| API Gateway 5xx | `AWS/ApiGateway 5xx`, API `679tx6yowg` | 0 of 718 | < 1% | pass |
+| API Gateway 4xx | `AWS/ApiGateway 4xx` | 234 of 718 | explainable | pass: `/status/CANARY` 404s by design |
+| API Gateway latency | `AWS/ApiGateway Latency` | p50 3.16 s, p95 3.94 s, p99 4.16 s | — | — |
+| DynamoDB `GetItem` (`go3d-active-games`) | `AWS/DynamoDB SuccessfulRequestLatency` | p50 11.8 ms, p95 21.2 ms | p95 < 100 ms | pass |
+| DynamoDB `Scan` (`go3d-players`) | same | p50 29.7 ms, p95 33.9 ms | p95 < 100 ms | pass |
+| DynamoDB throttles, errors | `ThrottledRequests`, `SystemErrors`, `UserErrors` | none | 0 | pass |
+| Alarms | `describe-alarms --alarm-name-prefix go3d` | 10 production alarms, all `OK` | exist | pass |
+| Cost, Project=go3d, serving | `ce get-cost-and-usage` by service | October 0.04 USD, November 0.03 USD | < 10 USD | pass |
+| S3 retrieval | — | not measured: production archives no games | verified | moved to #124 staging |
+| Consistency | — | not measured: no production writes | verified | moved to #124 staging |
+
+**First data call.** In a new container, the first call that reaches DynamoDB takes 3.2–4.0 s.
+Later calls take about 135 ms, and the DynamoDB requests themselves take 12–30 ms. So the time
+goes into building the AWS SDK client: `DynamoDBClient.get` builds it lazily, at the first call.
+A user's first request after a cold start therefore waits about 6 s: 2.2 s init plus 3.7 s.
+
+The cheap fix is to build the clients during init, which Lambda runs at full CPU and does not
+bill, and possibly to make one priming request there. SnapStart, currently off, is the next
+option. Both are cheaper than GraalVM.
+
+**Cost tracking.** The `Project=go3d` tag isolates go3d spend. Since December it also covers the
+cloud GPU training: 1.82 USD of EC2 in December to the 15th. A `Component` tag would be needed to
+separate serving from training.
+
+**Open points.**
+- Raise log retention above 7 days, or the cutover's 30-day window cannot be evaluated from the
+  logs.
+- `/openGames` scans `go3d-players`. That costs 30 ms today but grows with the table.
+
+## Executive Decision (June 2026)
 
 Proceed with AWS resource creation and read-only Lambda deployment in `eu-central-1`; do not treat absent `go3d` resources as a failure.
 
