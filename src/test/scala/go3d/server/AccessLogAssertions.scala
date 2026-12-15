@@ -4,9 +4,8 @@ import ch.qos.logback.classic.Level
 import go3d.server.service.LogCapture
 import io.circe.Json
 import io.circe.parser.parse
-import org.junit.jupiter.api.Assertions
-
 import java.time.Instant
+import org.junit.jupiter.api.Assertions
 import scala.util.Try
 
 /** Checks of the [[AccessLog]] lines, the same on every server. */

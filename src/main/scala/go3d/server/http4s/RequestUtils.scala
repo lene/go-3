@@ -18,7 +18,7 @@ def clientIp(request: Request[IO]): String =
 /** `app`, logging one [[AccessLog]] line per request with its client IP and duration. */
 def accessLogged(app: HttpApp[IO]): HttpApp[IO] =
   HttpApp[IO] { request =>
-    app.run(request).timed.flatMap { (duration, response) =>
+    app(request).timed.flatMap { (duration, response) =>
       IO(AccessLog.log(
         clientIp(request),
         request.method.name,

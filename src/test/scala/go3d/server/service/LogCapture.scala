@@ -28,7 +28,7 @@ object LogCapture:
     logger.addAppender(appender)
     try
       val result = action
-      val messages = appender.list.asScala.toList.filter(_.getLevel == level)
+      val messages = appender.list.asScala.toList.filter(_.getLevel.equals(level))
       (result, messages.map(_.getFormattedMessage))
     finally
       val _ = logger.detachAppender(appender)
