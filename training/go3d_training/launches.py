@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from go3d_training import cloud, loop, runs
+from go3d_training import cloud, runs
 from go3d_training.sources import DashboardError, RunSources, Settings, iso, parse_iso
 
 # a plan that is not confirmed within this time is planned again
@@ -161,7 +161,7 @@ class Launches:
         if not offers:
             raise DashboardError("the offers shown are gone or dearer now: plan again")
         cloud.start_host(options, self.aws, now, replace(plan, offers=offers), job.lines.append)
-        job.run_id = loop.run_id(now, options.size, options.commit[:7])
+        job.run_id = cloud.host_run_id(now, options.size, options.commit)
         self.settings.update(job.run_id, relaunches=pending.relaunches, used=0)
 
     def jobs_view(self) -> dict[str, Any]:
@@ -201,7 +201,8 @@ class Launches:
         found = self.sources.cloud_runs()
         for run, entry in found:
             settings = self.settings.get(run.run_id)
-            if not self._relaunch_due(run, settings, now) or _followed(run, entry, found):
+            failed = set(settings.get("failed_runs", []))
+            if not self._relaunch_due(run, settings, now) or _followed(run, entry, found, failed):
                 continue
             region = str(entry.get("region"))
             if self.sources.host(region, run.run_id) is not None:
@@ -248,11 +249,17 @@ class Launches:
             tries = settings.get("tries", 0) + 1
             gave_up = tries >= RELAUNCH_TRIES
             retry = None if gave_up else iso(self.clock() + RELAUNCH_RETRY)
+            failed = [*settings.get("failed_runs", []), *_attempt(run, now)]
             self.settings.update(
-                run.run_id, tries=tries, last_error=message, gave_up=gave_up, next_try=retry
+                run.run_id,
+                tries=tries,
+                last_error=message,
+                gave_up=gave_up,
+                next_try=retry,
+                failed_runs=failed,
             )
             raise
-        job.run_id = loop.run_id(now, options.size, options.commit[:7])
+        job.run_id = cloud.host_run_id(now, options.size, options.commit)
         self.settings.update(run.run_id, relaunched_as=job.run_id, next_try=None)
         allowed, used = settings.get("relaunches", 0), settings.get("used", 0) + 1
         self.settings.update(job.run_id, relaunches=allowed, used=used, parent=run.run_id)
@@ -271,12 +278,26 @@ class Launches:
         )
 
 
+def _attempt(run: runs.Run, now: datetime) -> list[str]:
+    """The run id of a relaunch of `run` tried at `now`, whose failure can leave its ledger
+    entry; none without a size and commit, as such a try fails before it writes the ledger."""
+    if run.size is None or run.commit is None:
+        return []
+    return [cloud.host_run_id(now, run.size, run.commit)]
+
+
 def _followed(
-    run: runs.Run, entry: dict[str, Any], found: list[tuple[runs.Run, dict[str, Any]]]
+    run: runs.Run,
+    entry: dict[str, Any],
+    found: list[tuple[runs.Run, dict[str, Any]]],
+    failed: set[str],
 ) -> bool:
-    """Whether a later ledger entry has the size and commit of `run`'s."""
+    """Whether a later ledger entry has the size and commit of `run`'s, other than the entries
+    of `run`'s own failed relaunches."""
     started = runs.launched_at(entry)
     return any(
-        (other.size, other.commit) == (run.size, run.commit) and runs.launched_at(later) > started
+        (other.size, other.commit) == (run.size, run.commit)
+        and other.run_id not in failed
+        and runs.launched_at(later) > started
         for other, later in found
     )

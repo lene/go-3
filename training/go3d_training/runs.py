@@ -294,12 +294,17 @@ class End:
     note: str | None = None
 
 
-def _interrupted(summary: LogSummary, deadline: datetime, now: datetime) -> str:
-    """The cause of a host's TERM, from the lines before it."""
+def _cause(summary: LogSummary) -> str | None:
+    """The end a host's log announced: a spot interruption or a stop request, if any."""
     if summary.spot_interruption:
         return RECLAIMED
-    if summary.stop_requested:
-        return STOPPED
+    return STOPPED if summary.stop_requested else None
+
+
+def _interrupted(summary: LogSummary, deadline: datetime, now: datetime) -> str:
+    """The cause of a host's TERM, from the lines before it."""
+    if cause := _cause(summary):
+        return cause
     ends = summary.last_time or now
     return DEADLINE if summary.deadline_warning or ends >= deadline else FAILED
 
@@ -314,13 +319,13 @@ def _cloud_end(
         return End(outcome, summary.last_time, summary.end_line)
     if host_state is None or host_state == UNKNOWN_HOST or host_state in ACTIVE_STATES:
         return End(BOOTING if log is None else RUNNING)
-    # the host is gone without a last line in its log: it ended at its deadline if it uploaded
-    # its log until then, else it failed
+    # the host is gone without a last line in its log: it ended by the spot notice or stop it
+    # logged, else at its deadline if it uploaded its log until then, else it failed
     if log is None:
         at = min(now, deadline + TERMINATE_GRACE)
         return End(FAILED, at, "the host ended without uploading its log")
     at = log.uploaded or log.summary.last_time or now
-    outcome = DEADLINE if at >= deadline - DEADLINE_WINDOW else FAILED
+    outcome = _cause(log.summary) or (DEADLINE if at >= deadline - DEADLINE_WINDOW else FAILED)
     note = f"the host ended without a last line, its log was last uploaded at {at:{LOG_TIME}}"
     return End(outcome, at, note)
 
