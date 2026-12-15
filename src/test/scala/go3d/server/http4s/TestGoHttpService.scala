@@ -1,8 +1,8 @@
 package go3d.server.http4s
 
 import go3d.server.{
-  GameCreatedResponse, OpenGame, OpenGamesResponse, Players, RateLimiter, decodeOpenGamesResponse,
-  IdGenerator, PlayerRegisteredResponse, StatusAssertions, StatusResponse,
+  GameCreatedResponse, Games, OpenGame, OpenGamesResponse, Players, RateLimiter, Tokens,
+  decodeOpenGamesResponse, IdGenerator, PlayerRegisteredResponse, StatusAssertions, StatusResponse,
   decodeGameCreatedResponse, decodePlayerRegisteredResponse, decodeStatusResponse
 }
 import cats.effect.IO
@@ -432,3 +432,51 @@ class TestGoHttpService extends LazyLogging:
     val blackToken = checkedRegisterPlayer(gameId, Black)
     checkedRegisterPlayer(gameId, White)
     StatusAssertions.assertNotOver(authorizedGet(s"/status/$gameId", blackToken))
+
+  private def statusOf(path: String, headers: Headers): Status =
+    goHttpService.httpApp.run(httpRequest(path, headers)).unsafeRunSync().status
+
+  @Test def testRegisterInUnknownGameLeavesNoPlayerColorOrTokenBehind(): Unit =
+    val gameId = IdGenerator.getId
+    Assertions.assertFalse(Games.contains(gameId))
+    // the second request finds no colour left over from the first, so it is a 404 too
+    for _ <- 1 to 2 do
+      Assertions.assertEquals(Status.NotFound, statusOf(s"/register/$gameId/@", Headers.empty))
+    Assertions.assertEquals(None, Players.get(gameId))
+    Assertions.assertFalse(Tokens.allTokens.values.exists(_.gameId == gameId))
+
+  @Test def testMoveWithBearerButNoTokenIsUnauthorized(): Unit =
+    val gameId = createGameWithId()
+    checkedRegisterPlayer(gameId, Black)
+    checkedRegisterPlayer(gameId, White)
+    for header <- List("Bearer", "Bearer ", "Bearer \t ") do
+      val headers = Headers(("Authentication", header))
+      Assertions.assertEquals(Status.Unauthorized, statusOf(s"/set/$gameId/1/1/1", headers), header)
+      Assertions.assertEquals(Status.Unauthorized, statusOf(s"/pass/$gameId", headers), header)
+
+  @Test def testStatusWithBearerButNoTokenShowsTheBoardOnly(): Unit =
+    val gameId = createGameWithId()
+    val headers = Headers(("Authentication", "Bearer"))
+    for path <- List(s"/status/$gameId", s"/status/$gameId/d") do
+      val response = goHttpService.httpApp.run(httpRequest(path, headers)).unsafeRunSync()
+      Assertions.assertEquals(Status.Ok, response.status, path)
+      val status = decode[StatusResponse](response.as[String].unsafeRunSync())
+      Assertions.assertEquals(Right(None), status.map(_.playerColor), path)
+
+  @Test def testMoveInUnknownGameDoesNotListTheActiveGames(): Unit =
+    val activeId = createGameWithId()
+    val token = checkedRegisterPlayer(activeId, Black)
+    val unknownId = IdGenerator.getId
+    val response =
+      goHttpService.httpApp.run(httpRequest(s"/pass/$unknownId", authHeader(token))).unsafeRunSync()
+    Assertions.assertEquals(Status.NotFound, response.status)
+    Assertions.assertFalse(response.as[String].unsafeRunSync().contains(activeId))
+
+  @Test def testTooLongPathIsUriTooLong(): Unit =
+    // no route lets a path this long through, so the handler is called directly
+    val gameId = createGameWithId()
+    val request = httpRequest(s"/status/$gameId/${"d" * 200}")
+    Assertions.assertEquals(
+      Status.UriTooLong,
+      GetStatus(gameId, request).response.unsafeRunSync().status
+    )

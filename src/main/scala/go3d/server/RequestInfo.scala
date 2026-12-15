@@ -50,7 +50,8 @@ case class RequestInfo(headers: Map[String, String], query: String, path: String
       if parts.isEmpty then Failure(MalformedRequest(path))
       else
         val gameId = parts(0)
-        if !Games.contains(gameId) then Failure(NonexistentGame(gameId, Games.activeGameIds.toList))
+        // the error goes back to the client, so it does not list the ids of the other games
+        if !Games.contains(gameId) then Failure(NonexistentGame(gameId, List()))
         else Success(gameId)
 
   def getPlayer: Option[Player] =
@@ -71,13 +72,15 @@ case class RequestInfo(headers: Map[String, String], query: String, path: String
       player <- players.get(color).toRight(PlayerNotFoundByToken(gameId, token)).toTry
     yield player
 
+  /** The token of an `Authentication: Bearer <token>` header; a missing header, another method
+    * and a `Bearer` without a token fail with an [[AuthorizationError]].
+    */
   def getToken: Try[String] =
-    if !headers.contains("Authentication") then Failure(AuthorizationMissing(headers))
-    else
-      val authenticationParts = headers("Authentication").split("\\s+")
-      if authenticationParts(0) != "Bearer" then
-        Failure(AuthorizationMethodWrong(authenticationParts(0)))
-      else Success(authenticationParts(1))
+    headers.get("Authentication").fold[Try[String]](Failure(AuthorizationMissing(headers))) {
+      _.split("\\s+").toList match
+        case "Bearer" :: token :: _ => Success(token)
+        case parts => Failure(AuthorizationMethodWrong(parts.headOption.getOrElse("")))
+    }
 
   private def isAuthorized: Boolean = getToken.isSuccess
 
