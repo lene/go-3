@@ -87,8 +87,7 @@ class Goban private (val size: Int, val stones: IArray[IArray[IArray[Color]]]) e
   )
 
   def checkValid(move: Move): Try[Unit] =
-    if move.x > size || move.y > size || move.z > size then
-      Failure(OutsideBoard(move.x, move.y, move.z))
+    if !onBoard(move.x, move.y, move.z, size) then Failure(OutsideBoard(move.x, move.y, move.z))
     else if at(move.position) != Empty then Failure(PositionOccupied(move, at(move.position)))
     else if isSuicide(move) then Failure(Suicide(move))
     else Success(())
