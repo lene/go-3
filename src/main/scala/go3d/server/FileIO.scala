@@ -1,5 +1,6 @@
 package go3d.server
 
+import go3d.Game
 import io.circe.syntax.EncoderOps
 
 import java.io.File
@@ -24,8 +25,11 @@ class FileIO private (val baseFolder: String):
   override def toString: String = s"FileIO($baseFolder, $archiveFolder)"
 
   def saveGame(gameId: String): Path =
+    saveGame(gameId, Games(gameId)) // Will throw NoSuchElementException if game doesn't exist
+
+  /** Saves `game` as the game `gameId`, with the players of that game. */
+  def saveGame(gameId: String, game: Game): Path =
     if !Files.exists(basePath) then Files.createDirectory(basePath)
-    val game = Games(gameId) // Will throw NoSuchElementException if game doesn't exist
     val players = Players(gameId)
     if players.isEmpty then
       sys.error(s"Cannot save game $gameId with no players")
