@@ -30,7 +30,7 @@ for _ in $(seq 1 60); do
   if curl -sf "$URL/health" > /dev/null; then break; fi
   sleep 1
 done
-test "$(curl -sSf "$URL/health")" = 1
+[[ "$(curl -sSf "$URL/health")" == 1 ]]
 
 GAME_ID=$(curl -sSf "$URL/new/3" | jq -r '.id')
 echo "game $GAME_ID"
