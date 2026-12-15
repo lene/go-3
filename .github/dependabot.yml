@@ -35,6 +35,10 @@ updates:
       dashboard:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    ignore:
+      # svelte-check (4.8.1) accepts TypeScript ^6 or ^7.1.0, so npm ci refuses 7.0 (#246)
+      - dependency-name: "typescript"
+        versions: [">= 7.0.0, < 7.1.0"]
   # The game analysis scripts (Poetry, pyproject.toml and poetry.lock)
   - package-ecosystem: "pip"
     directory: "/"

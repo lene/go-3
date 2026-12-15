@@ -71,6 +71,14 @@ output "lambda_baseline_query_name" {
   value       = aws_cloudwatch_query_definition.lambda_baseline.name
 }
 
+output "route_query_names" {
+  description = "CloudWatch Logs Insights query definitions for per-route latency and errors."
+  value = [
+    aws_cloudwatch_query_definition.route_latency.name,
+    aws_cloudwatch_query_definition.route_errors.name,
+  ]
+}
+
 output "archive_recovery_function_name" {
   description = "Lambda function of the manual archive recovery job; null unless write routes are enabled."
   value       = one(aws_lambda_function.archive_recovery[*].function_name)

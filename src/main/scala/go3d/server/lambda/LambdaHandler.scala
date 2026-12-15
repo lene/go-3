@@ -7,8 +7,9 @@ import com.amazonaws.services.lambda.runtime.events.{
 import com.typesafe.scalalogging.LazyLogging
 import go3d.{BadBoardSize, BadColor, Color, GameOver, Goban, GoException, IllegalMove}
 import go3d.server.{
-  AuthorizationError, AuthorizationMethodWrong, AuthorizationMissing, DuplicateColor, GoResponse,
-  IdGenerator, KomiQuery, NonexistentGame, NotReadyToSet, OpenGamesResponse, ServerException,
+  AccessLog, AuthorizationError, AuthorizationMethodWrong, AuthorizationMissing, DuplicateColor,
+  GoResponse, IdGenerator, KomiQuery, NonexistentGame, NotReadyToSet, OpenGamesResponse,
+  ServerException,
   encodeGoResponse
 }
 import go3d.server.service.{
@@ -19,6 +20,8 @@ import io.circe.syntax._
 
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicBoolean
+import scala.concurrent.duration.Duration
 import scala.jdk.CollectionConverters._
 import scala.util.{Failure, Success, Try}
 
@@ -45,12 +48,19 @@ class ServiceUnavailable extends ServerException("game store is not configured")
   * [[LambdaHandler.statusOf]]); a move that lost a race with another request returns 409 and the
   * client should refetch the status.
   *
+  * Each invocation logs one [[AccessLog]] line with its `route`, and `coldStart` true at the first
+  * invocation in the JVM.
+  *
   * @param service None when DynamoDB is not configured: reads then find no games and writes
   *                return 503
+  * @param coldStart true until the first invocation, which sets it to false
   */
-class LambdaHandler(service: Option[GameService])
+class LambdaHandler(service: Option[GameService], coldStart: AtomicBoolean)
     extends RequestHandler[APIGatewayProxyRequestEvent, APIGatewayProxyResponseEvent]
     with LazyLogging:
+
+  /** With the cold-start flag of the JVM. */
+  def this(service: Option[GameService]) = this(service, LambdaHandler.ColdStart)
 
   /** Used by the Lambda runtime: DynamoDB and S3 as configured in the environment. */
   def this() = this(LambdaHandler.serviceFromEnv())
@@ -59,37 +69,60 @@ class LambdaHandler(service: Option[GameService])
       event: APIGatewayProxyRequestEvent,
       context: Context
   ): APIGatewayProxyResponseEvent =
+    val start = System.nanoTime()
     val path = Option(event.getPath).getOrElse("/")
-    logger.info("Lambda request: " + Option(event.getHttpMethod).getOrElse("") + " " + path)
+    val (route, response) = dispatch(event, path)
+    AccessLog.log(
+      LambdaHandler.sourceIp(event),
+      Option(event.getHttpMethod).getOrElse(""),
+      path,
+      response.getStatusCode,
+      Duration.fromNanos(System.nanoTime() - start).toMillis,
+      ("route", route.asJson),
+      ("coldStart", coldStart.getAndSet(false).asJson)
+    )
+    response
+
+  /** The route template (as in the API's route keys) of the request and its response. */
+  private def dispatch(
+      event: APIGatewayProxyRequestEvent,
+      path: String
+  ): (String, APIGatewayProxyResponseEvent) =
     val token = bearerToken(event)
+    // tuples, not `->`: scoverage does not instrument the arguments of `->`
     segments(path) match
-      case List("health") => jsonResponse(200, "1")
+      case List("health") => ("/health", jsonResponse(200, "1"))
       case List("openGames") =>
-        respond(service.fold[Try[GoResponse]](Success(OpenGamesResponse(List())))(
+        val openGames = service.fold[Try[GoResponse]](Success(OpenGamesResponse(List())))(
           _.openGames().map(OpenGamesResponse(_))
-        ))
-      case List("new", IntSegment(size)) =>
-        respond(
-          Goban.checkSize(size)
-            .flatMap(_ => KomiQuery.fromValues(komiValues(event), size))
-            .flatMap(komi => writeService.flatMap(_.newGame(size, komi)))
         )
+        ("/openGames", respond(openGames))
+      case List("new", IntSegment(size)) =>
+        val created = Goban.checkSize(size)
+          .flatMap(_ => KomiQuery.fromValues(komiValues(event), size))
+          .flatMap(komi => writeService.flatMap(_.newGame(size, komi)))
+        ("/new/{size}", respond(created))
       case List("register", GameIdSegment(gameId), ColorSegment(color)) =>
-        respond(writeService.flatMap(_.register(gameId, color)))
+        ("/register/{gameId}/{color}", respond(writeService.flatMap(_.register(gameId, color))))
       case List("status", GameIdSegment(gameId)) =>
-        respond(readService(gameId).flatMap(s => token.flatMap(t => s.status(gameId, t))))
+        val status = readService(gameId).flatMap(s => token.flatMap(t => s.status(gameId, t)))
+        ("/status/{gameId}", respond(status))
       case List("status", GameIdSegment(gameId), IntSegment(moveCount)) =>
-        respond(readService(gameId).flatMap(_.statusAt(gameId, moveCount)))
+        val replay = readService(gameId).flatMap(_.statusAt(gameId, moveCount))
+        ("/status/{gameId}/{moveCount}", respond(replay))
       case List("archived", GameIdSegment(gameId)) =>
-        readService(gameId).flatMap(_.archivedUrl(gameId)) match
+        val response = readService(gameId).flatMap(_.archivedUrl(gameId)) match
           case Success(Some(url)) => redirect(url)
           case Success(None) => errorResponse(404, "no archive of game " + gameId)
           case Failure(e) => respond(Failure(e))
+        ("/archived/{gameId}", response)
       case List("set", GameIdSegment(gameId), IntSegment(x), IntSegment(y), IntSegment(z)) =>
-        respond(requiredToken(token).flatMap(t => writeService.flatMap(_.set(gameId, t, x, y, z))))
+        val set = requiredToken(token).flatMap(t => writeService.flatMap(_.set(gameId, t, x, y, z)))
+        ("/set/{gameId}/{x}/{y}/{z}", respond(set))
       case List("pass", GameIdSegment(gameId)) =>
-        respond(requiredToken(token).flatMap(t => writeService.flatMap(_.pass(gameId, t))))
-      case _ => errorResponse(404, "Not found: " + path)
+        val pass = requiredToken(token).flatMap(t => writeService.flatMap(_.pass(gameId, t)))
+        ("/pass/{gameId}", respond(pass))
+      case _ => (LambdaHandler.UnmatchedRoute, errorResponse(404, "Not found: " + path))
 
   /** The raw values of the `komi` query parameter; None if the request has none. Payload format
     * 1.0 fills the multi-value map, so it is read first; an event with only the single-value map
@@ -169,6 +202,20 @@ class LambdaHandler(service: Option[GameService])
     def unapply(segment: String): Option[Color] = segment.headOption.flatMap(Color(_).toOption)
 
 object LambdaHandler:
+  /** The `route` of the access line of a request that matches no route. */
+  val UnmatchedRoute = "unmatched"
+
+  /** Whether no handler in this JVM has been invoked yet. */
+  private val ColdStart = AtomicBoolean(true)
+
+  /** The client IP of the request: `requestContext.identity.sourceIp`, which API Gateway takes from
+    * the connection, so that unlike `X-Forwarded-For` the client cannot set it.
+    */
+  def sourceIp(event: APIGatewayProxyRequestEvent): String =
+    Option(event.getRequestContext).flatMap(context => Option(context.getIdentity))
+      .flatMap(identity => Option(identity.getSourceIp))
+      .getOrElse(AccessLog.UnknownIp)
+
   /** The service on the DynamoDB tables and S3 bucket in the environment, if DynamoDB is set up. */
   def serviceFromEnv(): Option[GameService] =
     DynamoDBGameStore.fromEnv().map(store =>
