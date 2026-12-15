@@ -255,6 +255,22 @@ def test_a_host_gone_without_a_last_line_ended_at_its_last_upload():
     assert late.outcome == DEADLINE
 
 
+@pytest.mark.parametrize(
+    ("line", "outcome"),
+    [
+        ("spot interruption: AWS reclaims the host at 09:32:00Z ({})", RECLAIMED),
+        ("stop requested: 2026-12-10T09:29:30+00:00 (s3://b/k)", STOPPED),
+    ],
+)
+def test_a_host_gone_before_its_last_line_ended_by_the_cause_it_logged(line, outcome):
+    # the host died within the spot notice, before it uploaded "interrupted: ..."
+    uploaded = LAUNCHED + timedelta(hours=1, minutes=30)
+    text = log(SELF_PLAY, host_line("09:30:00", line))
+    run = run_of(text, state="terminated", now=LAUNCHED + timedelta(hours=12), uploaded=uploaded)
+    assert run.outcome == outcome
+    assert run.ended == uploaded
+
+
 def test_an_unknown_host_state_counts_as_running():
     assert run_of(log(SELF_PLAY), state=None).outcome == RUNNING
 

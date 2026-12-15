@@ -510,6 +510,26 @@ def test_a_run_launched_again_by_hand_is_not_relaunched(board, aws) -> None:
     assert not board.work_once(timeout=0.01)
 
 
+def test_a_failed_relaunch_that_keeps_its_ledger_entry_is_tried_again(board, aws, clock) -> None:
+    # the launch fails but leaves a host, which is terminated, and the ledger keeps its entry
+    reclaimed(aws, board, 1)
+    clock.advance(hours=1)
+    aws.failing |= {("run-instances", region) for region in REGIONS}
+    aws.host_after_failure = "20261209T130000Z-7-be4b25e"
+    board.watch()
+    assert board.work_once(timeout=1)
+    assert board.settings.get(RUN_ID)["tries"] == 1
+    assert len(aws.objects[LEDGER].splitlines()) == 2
+    aws.failing.clear()
+    aws.hosts.clear()
+    clock.advance(minutes=20)
+    board.watch()
+    assert board.work_once(timeout=1)
+    job = board.jobs_view()["jobs"][0]
+    assert job["state"] == "done", job["error"]
+    assert board.settings.get(RUN_ID)["relaunched_as"] == "20261209T132000Z-7-be4b25e"
+
+
 def test_any_failure_of_a_relaunch_counts_as_a_try(board, aws, monkeypatch) -> None:
     reclaimed(aws, board, 1)
 

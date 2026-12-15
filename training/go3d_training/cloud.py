@@ -667,6 +667,11 @@ def plan_run(options: RunOptions, aws: Aws, now: datetime, out: Writer = _stdout
     return Plan(account, bucket, options.stack_region, top, limits, key, ledger)
 
 
+def host_run_id(now: datetime, size: int, commit: str) -> str:
+    """The run id of a host launched at `now` for `size` from `commit`."""
+    return loop.run_id(now, size, commit[:7])
+
+
 def start_host(
     options: RunOptions, aws: Aws, now: datetime, plan: Plan, out: Writer = _stdout
 ) -> str:
@@ -675,7 +680,7 @@ def start_host(
     Each offer is checked against the limits again and recorded in the ledger before its launch;
     a launch that fails with no host started releases its entry, and the next offer is tried.
     """
-    run_id = loop.run_id(now, options.size, options.commit[:7])
+    run_id = host_run_id(now, options.size, options.commit)
     deadline = int((now + timedelta(hours=options.hours)).timestamp())
     settings = HostSettings(
         bucket=plan.bucket,

@@ -99,8 +99,8 @@ class FakeAws:
         self.hosts: dict[str, list[dict[str, Any]]] = {}
         self.groups: dict[str, str] = {}
         self.failing: set[tuple[str, str]] = set()
-        # with a failed launch, whether a host with the run's tag is left
-        self.host_after_failure = False
+        # with a failed launch, the run id of the host left with the run's tag, if any
+        self.host_after_failure: str | None = None
         # (operation, region) that raise another exception than a failed call
         self.raising: dict[tuple[str, str], BaseException] = {}
         # the zones with a default subnet; zone "c" of us-east-1 has none
@@ -123,7 +123,7 @@ class FakeAws:
             raise self.raising[operation, region]
         if (operation, region) in self.failing:
             if operation == "run-instances" and self.host_after_failure:
-                self.hosts[region] = [launched_host("i-0half", RUN_ID)]
+                self.hosts[region] = [launched_host("i-0half", self.host_after_failure)]
             raise CloudError(f"aws {operation}: AccessDenied in {region}")
         handler = getattr(self, operation.replace("-", "_"))
         return json.dumps(handler(region, args))
@@ -632,7 +632,7 @@ def test_a_later_offer_over_the_limit_is_not_launched(aws, capsys) -> None:
 
 def test_a_failed_launch_that_left_a_host_keeps_the_reservation(aws, capsys) -> None:
     aws.failing.add(("run-instances", "us-east-1"))
-    aws.host_after_failure = True
+    aws.host_after_failure = RUN_ID
     assert run_failing(aws, *launch_args()) == 1
     error = capsys.readouterr().err
     assert "training host i-0half" in error
@@ -645,7 +645,7 @@ def test_a_failed_launch_that_left_a_host_keeps_the_reservation(aws, capsys) -> 
 
 def test_a_left_host_that_cannot_be_terminated_is_named(aws, capsys) -> None:
     aws.failing |= {("run-instances", "us-east-1"), ("terminate-instances", "us-east-1")}
-    aws.host_after_failure = True
+    aws.host_after_failure = RUN_ID
     assert run_failing(aws, *launch_args()) == 1
     assert "i-0half in us-east-1 could not be terminated" in capsys.readouterr().err
 
