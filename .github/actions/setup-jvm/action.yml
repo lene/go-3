@@ -2,12 +2,13 @@ name: Set up JVM and sbt
 description: JDK and sbt setup shared by all workflows, so the JDK policy lives in one place
 
 inputs:
-  cache-group:
+  engine:
     description: >
-      Which dependency cache the job shares: "full" for jobs that resolve the engine too (its
-      ONNX Runtime jar is most of the cache), "root" for jobs that need the root project only.
-      One cache per group rather than per job keeps the repository under its cache limit.
-    default: root
+      "true" for jobs that build the engine too. They resolve every dependency first, in a step
+      of its own that retries Maven Central failures without rerunning the job's tests, and only
+      they save the dependency cache: a job that builds the root project alone would save one
+      without ONNX Runtime, which a later job restores instead of a complete one.
+    default: "false"
 
 runs:
   using: composite
@@ -19,7 +20,13 @@ runs:
         check-latest: true
     - uses: sbt/setup-sbt@20cf087132cf939c160f0e53f87ba33634003e3e # v1
     # the coursier, ivy and sbt caches; unlike setup-java's sbt cache it falls back to the newest
-    # cache of an earlier build, so a PR that bumps the version in build.sbt starts from master's
+    # cache of an earlier build, so a PR that bumps the version in build.sbt starts from master's.
+    # One cache for every job: its fallback takes any "coursier-" cache of the PR before master's,
+    # so a second, smaller cache would be restored where the complete one is needed
     - uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
       with:
-        job: ${{ inputs.cache-group }}
+        job: sbt
+        cacheMode: ${{ inputs.engine == 'true' && 'write' || 'read' }}
+    - if: inputs.engine == 'true'
+      shell: bash
+      run: ci/sbt-retry.sh update
