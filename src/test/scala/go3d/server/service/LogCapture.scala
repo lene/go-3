@@ -16,26 +16,32 @@ object LogCapture:
     * for its own message instead of counting them.
     */
   def errorsDuring[T](loggerClass: Class[?])(action: => T): (T, List[String]) =
-    val logger = logbackLogger(loggerClass, attemptsLeft = 500)
+    messagesDuring(loggerClass.getName, Level.ERROR)(action)
+
+  /** The result of `action` and the messages that the logger `loggerName` logged at `level` while
+    * it ran; as in [[errorsDuring]], a caller looks for its own message.
+    */
+  def messagesDuring[T](loggerName: String, level: Level)(action: => T): (T, List[String]) =
+    val logger = logbackLogger(loggerName, attemptsLeft = 500)
     val appender = ListAppender[ILoggingEvent]()
     appender.start()
     logger.addAppender(appender)
     try
       val result = action
-      val errors = appender.list.asScala.toList.filter(_.getLevel == Level.ERROR)
-      (result, errors.map(_.getFormattedMessage))
+      val messages = appender.list.asScala.toList.filter(_.getLevel == level)
+      (result, messages.map(_.getFormattedMessage))
     finally
       val _ = logger.detachAppender(appender)
 
-  /** The logback logger of `loggerClass`. While SLF4J is still initialising, which a suite running
-    * in parallel can be doing, it hands out a substitute logger (this failed a test in #183), so
-    * wait for the real one, for at most 5 seconds.
+  /** The logback logger named `loggerName`. While SLF4J is still initialising, which a suite
+    * running in parallel can be doing, it hands out a substitute logger (this failed a test in
+    * #183), so wait for the real one, for at most 5 seconds.
     */
   @tailrec
-  private def logbackLogger(loggerClass: Class[?], attemptsLeft: Int): Logger =
-    LoggerFactory.getLogger(loggerClass) match
+  private def logbackLogger(loggerName: String, attemptsLeft: Int): Logger =
+    LoggerFactory.getLogger(loggerName) match
       case logger: Logger => logger
       case _ if attemptsLeft > 0 =>
         Thread.sleep(10)
-        logbackLogger(loggerClass, attemptsLeft - 1)
+        logbackLogger(loggerName, attemptsLeft - 1)
       case other => Assertions.fail(s"not a logback logger: $other")

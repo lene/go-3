@@ -52,7 +52,7 @@ case class GoHttpService(port: Int) extends LazyLogging:
     case GET -> Root / "health" => Ok(1)
   }
 
-  private[http4s] val httpApp = Router("/" -> goService).orNotFound
+  private[http4s] val httpApp = accessLogged(Router("/" -> goService).orNotFound)
 
   def server: Resource[IO, org.http4s.server.Server] =
     Port.fromInt(port) match

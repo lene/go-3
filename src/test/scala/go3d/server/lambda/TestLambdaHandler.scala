@@ -5,7 +5,8 @@ import com.amazonaws.services.lambda.runtime.events.{
 }
 import go3d.{BadKomiTexts, Black, Color, GamePositions, White}
 import go3d.server.{
-  GameCreatedResponse, OpenGame, OpenGamesResponse, PlayerRegisteredResponse, StatusAssertions,
+  AccessLog, AccessLogAssertions, GameCreatedResponse, OpenGame, OpenGamesResponse,
+  PlayerRegisteredResponse, StatusAssertions,
   StatusResponse, decodeGameCreatedResponse, decodeOpenGamesResponse,
   decodePlayerRegisteredResponse, decodeStatusResponse
 }
@@ -18,6 +19,7 @@ import io.circe.parser.{decode, parse}
 import org.junit.jupiter.api.{Assertions, Test}
 import org.scalatest.TryValues.*
 
+import java.util.concurrent.atomic.AtomicBoolean
 import scala.jdk.CollectionConverters._
 
 private val GameId = "ABCDEF"
@@ -566,3 +568,58 @@ class TestLambdaHandler:
     Assertions.assertEquals(500, LambdaHandler.statusOf(IllegalStateException("x")))
     Assertions.assertEquals(400, LambdaHandler.statusOf(go3d.IllegalMove("x")))
     Assertions.assertEquals(404, LambdaHandler.statusOf(new NoSuchElementException("x")))
+
+  private def fromIp(event: APIGatewayProxyRequestEvent, ip: String): APIGatewayProxyRequestEvent =
+    val identity = new APIGatewayProxyRequestEvent.RequestIdentity().withSourceIp(ip)
+    event.withRequestContext(
+      new APIGatewayProxyRequestEvent.ProxyRequestContext().withIdentity(identity)
+    )
+
+  @Test def testAccessLineHasTheRouteAndNoToken(): Unit =
+    val (gameId, black, _) = startedGame()
+    val ip = "198.51.100.4"
+    val event = fromIp(withAuth(setCenterPath(gameId), "Bearer " + black), ip)
+    val (response, lines) =
+      AccessLogAssertions.accessLinesDuring(storeHandler.handleRequest(event, null))
+    Assertions.assertEquals(200, response.getStatusCode, response.getBody)
+    Assertions.assertFalse(lines.exists(_.contains(black)), lines.toString)
+    val line = AccessLogAssertions.lineFrom(ip, lines).hcursor
+    Assertions.assertEquals(Right("/set/{gameId}/{x}/{y}/{z}"), line.get[String]("route"))
+    Assertions.assertEquals(Right(setCenterPath(gameId)), line.get[String]("path"))
+    Assertions.assertEquals(Right("GET"), line.get[String]("method"))
+    Assertions.assertEquals(Right(200), line.get[Int]("status"))
+    Assertions.assertTrue(line.get[Boolean]("coldStart").isRight, lines.toString)
+
+  @Test def testAccessLineOfAnUnmatchedPath(): Unit =
+    val ip = "198.51.100.5"
+    val (_, lines) = AccessLogAssertions.accessLinesDuring(handler.handleRequest(
+      fromIp(request("/unknown"), ip),
+      null
+    ))
+    val line = AccessLogAssertions.lineFrom(ip, lines).hcursor
+    Assertions.assertEquals(Right(LambdaHandler.UnmatchedRoute), line.get[String]("route"))
+    Assertions.assertEquals(Right(404), line.get[Int]("status"))
+
+  @Test def testColdStartIsTrueOnlyAtTheFirstInvocation(): Unit =
+    val fresh = new LambdaHandler(None, AtomicBoolean(true))
+    def coldStartOf(ip: String): Either[DecodingFailure, Boolean] =
+      val (_, lines) = AccessLogAssertions.accessLinesDuring(fresh.handleRequest(
+        fromIp(request("/health"), ip),
+        null
+      ))
+      AccessLogAssertions.lineFrom(ip, lines).hcursor.get[Boolean]("coldStart")
+    Assertions.assertEquals(Right(true), coldStartOf("192.0.2.1"))
+    Assertions.assertEquals(Right(false), coldStartOf("192.0.2.2"))
+    Assertions.assertEquals(Right(false), coldStartOf("192.0.2.3"))
+
+  @Test def testSourceIpIsTheIpOfTheRequestContext(): Unit =
+    Assertions.assertEquals(
+      "192.0.2.9",
+      LambdaHandler.sourceIp(fromIp(request("/health"), "192.0.2.9"))
+    )
+
+  @Test def testSourceIpIsUnknownWithoutRequestContext(): Unit =
+    Assertions.assertEquals(AccessLog.UnknownIp, LambdaHandler.sourceIp(request("/health")))
+    val noIdentity =
+      request("/health").withRequestContext(new APIGatewayProxyRequestEvent.ProxyRequestContext())
+    Assertions.assertEquals(AccessLog.UnknownIp, LambdaHandler.sourceIp(noIdentity))
