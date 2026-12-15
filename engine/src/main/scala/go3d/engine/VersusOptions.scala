@@ -53,7 +53,7 @@ object VersusOptions:
 
   val Usage: String =
     s"""Usage: sbt "engine/runMain go3d.engine.Versus --size S --generation G --opponent O [opts]"
-      |  --size ${SelfPlayOptions.Sizes.mkString("|")}         board size
+      |${Cli.SizeUsage}
       |  --generation G       the promoted generation in <store>/<size>/G/ that plays
       |  --opponent O         another promoted generation, e.g. 0, or SetStrategy bots with
       |                       commas in between, e.g. closestToCenter,maximizeOwnLiberties
@@ -63,9 +63,8 @@ object VersusOptions:
       |                       (default 1)
       |  --parallel N         games played at the same time, sharing the models' batches
       |                       (default ${SelfPlayOptions.DefaultParallel})
-      |  --model-store DIR    directory of the model generations (default models)
-      |  --device cuda|cpu    where the networks run; cuda falls back to the CPU with a warning
-      |                       when the CUDA provider cannot load (default cuda)""".stripMargin
+      |${Cli.ModelStoreUsage}
+      |${Cli.deviceUsage("the networks run")}""".stripMargin
 
   /** Whether `args` ask for the usage, as scallop's `--help` does. */
   def asksForHelp(args: Seq[String]): Boolean = Cli.asksForHelp(Arguments(args))
@@ -73,26 +72,18 @@ object VersusOptions:
   /** The options in `args`, or the reason they are not valid. */
   def parse(args: Seq[String]): Either[String, VersusOptions] =
     Try(Arguments(args)).toEither.left.map(_.getMessage).flatMap { arguments =>
-      val sizes = SelfPlayOptions.Sizes
       for
-        size <-
-          check(arguments.size(), sizes.contains, s"size must be one of ${sizes.mkString(", ")}")
+        size <- Cli.size(arguments.size())
         generation <- check(arguments.generation(), _ >= 0, "generation must be 0 or more")
         opponent <- Opponent.parse(arguments.opponent())
         _ <- opponent match
           case Opponent.Generation(other) if other == generation =>
             Left(s"generation $generation cannot play itself")
           case _ => Right(())
-        games <- check(
-          arguments.games(),
-          games => games >= 2 && games % 2 == 0,
-          "games must be an even number from 2"
-        )
-        simulations <- check(arguments.simulations(), _ >= 1, "simulations must be 1 or more")
-        parallel <- check(arguments.parallel(), _ >= 1, "parallel must be 1 or more")
-        device <- Device.named(arguments.device()).toRight(
-          s"device ${arguments.device()} is not one of cuda and cpu"
-        )
+        games <- Cli.evenGames(arguments.games())
+        simulations <- Cli.positive(arguments.simulations(), "simulations")
+        parallel <- Cli.positive(arguments.parallel(), "parallel")
+        device <- Cli.device(arguments.device())
       yield VersusOptions(
         size,
         generation,
@@ -107,17 +98,7 @@ object VersusOptions:
     }
 
   /** The command line as scallop reads it; an error is thrown, for [[parse]] to return it. */
-  private class Arguments(arguments: Seq[String]) extends ScallopConf(arguments):
-    val size = opt[Int](required = true)
-    val generation = opt[Int](required = true)
+  private class Arguments(arguments: Seq[String]) extends GameArguments(arguments):
     val opponent = opt[String](required = true)
     val games = opt[Int](default = Some(DefaultGames))
-    val simulations = opt[Int](default = Some(SelfPlayOptions.DefaultSimulations))
-    val seed = opt[Long](default = Some(SelfPlayOptions.DefaultSeed))
-    val parallel = opt[Int](default = Some(SelfPlayOptions.DefaultParallel))
-    val modelStore = opt[String](default = Some(SelfPlayOptions.DefaultModelStore))
-    val device = opt[String](default = Some(SelfPlayOptions.DefaultDevice.name))
     verify()
-
-    @SuppressWarnings(Array("org.wartremover.warts.Throw"))
-    override def onError(e: Throwable): Unit = throw e

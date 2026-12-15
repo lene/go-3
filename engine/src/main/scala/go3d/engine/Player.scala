@@ -30,12 +30,8 @@ final class StrategyPlayer(strategies: Seq[String]) extends Player:
   def move(game: Game, random: Random): Try[Move | Pass] =
     val color = game.moveColor
     // a strategy of its own per move: SetStrategy keeps the thinking times of the moves it chose
-    SetStrategy(game.size, strategies.toArray).narrowDown(game.possibleMoves(color), game).map[
-      Move | Pass
-    ] { possible =>
-      if possible.isEmpty then Pass(color)
-      else Move(possible(random.nextInt(possible.length)), color)
-    }
+    SetStrategy(game.size, strategies.toArray).choose(game.possibleMoves(color), game, random)
+      .map(_.fold[Move | Pass](Pass(color))(Move(_, color)))
 
 /** `player` as the move engine of a `BotClient` with `--seed`: its random choices drawn from one
   * generator of `seed`, as a game of a match draws them.

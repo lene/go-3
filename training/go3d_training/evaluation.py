@@ -32,7 +32,6 @@ import socket
 import subprocess
 import threading
 import time
-import traceback
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Sequence
@@ -43,9 +42,18 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from go3d_training import cloud, loop, ratings
+from go3d_training import cloud, loop, processes, ratings
 from go3d_training.export import model_komi
-from go3d_training.launches import Job, job_json
+from go3d_training.launches import (
+    ACTIVE,
+    RUNNING,
+    STOPPED,
+    Job,
+    Stopped,
+    job_json,
+    run_job,
+)
+from go3d_training.records import BLACK_SYMBOL, WHITE_SYMBOL
 from go3d_training.sources import Bucket, DashboardError, iso, state_match_log_key, utc_now
 from go3d_training.store import (
     MATCH_LOG_FILE_NAME,
@@ -59,7 +67,7 @@ from go3d_training.store import (
 )
 from go3d_training.train import CUDA, TRAINING_SIZES
 
-# the strategies of `SetStrategy.narrowDown` (src/main/scala/go3d/client/SetStrategy.scala)
+# `SetStrategy.Names` (src/main/scala/go3d/client/SetStrategy.scala), which a test compares
 STRATEGIES = (
     "random",
     "closestToCenter",
@@ -95,9 +103,10 @@ STATUS_TRIES = 10
 # the server lets an address create or join 10 games a minute, and a game makes three such calls
 GAMES_PER_MINUTE = 3
 RATE_WINDOW_SECONDS = 60
-# a process that does not end this long after TERM is killed
-STOP_SECONDS = 20
-BLACK, WHITE = "@", "O"
+# the most a generation's number can be, and of a seed: the largest whole number a page's
+# JavaScript holds exactly
+MAX_GENERATION = 10**6
+MAX_SEED = 2**53 - 1
 MATCH_FIELDS = (
     "generation",
     "opponent",
@@ -379,10 +388,6 @@ def _object(text: str) -> dict[str, Any] | None:
 # test matches
 
 
-class Stopped(Exception):
-    """A test match that the page stopped: it logs nothing."""
-
-
 @dataclass(frozen=True)
 class TestMatchRequest:
     """A test match: generation `player` of `size` against `opponent`, `{"generation": g}` or
@@ -437,7 +442,7 @@ def bot_seed(seed: int, number: int, color: str) -> int:
 
 def free_port() -> int:
     with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
+        probe.bind((SERVER_HOST, 0))
         return int(probe.getsockname()[1])
 
 
@@ -503,7 +508,7 @@ class TestMatches:
         size = _whole(form.get("size"), "size", min(TRAINING_SIZES), max(TRAINING_SIZES))
         if size not in TRAINING_SIZES:
             raise DashboardError(f"the size must be one of {', '.join(map(str, TRAINING_SIZES))}")
-        player = _whole(form.get("generation"), "generation", 0, 10**6)
+        player = _whole(form.get("generation"), "generation", 0, MAX_GENERATION)
         self._local(size, player)
         opponent = self._opponent(size, player, form.get("opponent"))
         played = form.get("played", ENGINE)
@@ -518,7 +523,7 @@ class TestMatches:
         seed = (
             int(self.clock().timestamp())
             if seed_value in (None, "")
-            else _whole(seed_value, "seed", 0, 2**62)
+            else _whole(seed_value, "seed", 0, MAX_SEED)
         )
         return TestMatchRequest(size, player, opponent, games, simulations, seed, played)
 
@@ -532,7 +537,7 @@ class TestMatches:
         if not isinstance(opponent, dict):
             raise DashboardError("the opponent is a generation or a list of strategies")
         if "generation" in opponent:
-            generation = _whole(opponent["generation"], "opponent generation", 0, 10**6)
+            generation = _whole(opponent["generation"], "opponent generation", 0, MAX_GENERATION)
             if generation == player:
                 raise DashboardError(f"generation {player} cannot play itself")
             self._local(size, generation)
@@ -562,24 +567,24 @@ class TestMatches:
         job = next((job for job in self.jobs if job.job_id == job_id), None)
         if job is None:
             raise DashboardError(f"no test match {job_id}")
-        if job.state not in ("queued", "running"):
+        if job.state not in ACTIVE:
             raise DashboardError(f"the test match has ended: {job.state}")
         job.stop.set()
         with self.ready:
             if job in self.queue:
                 self.queue.remove(job)
-                job.state = "stopped"
+                job.state = STOPPED
         with self.lock:
-            processes = list(job.processes)
-        for process in processes:
-            _signal(process, signal.SIGTERM)
+            running = list(job.processes)
+        for process in running:
+            processes.signal_group(process, signal.SIGTERM)
         return self.job_json(job)
 
     def stop_all(self) -> None:
         """Stop every test match, as the dashboard ends: their processes have sessions of their
         own and would play on."""
         for job in list(self.jobs):
-            if job.state in ("queued", "running"):
+            if job.state in ACTIVE:
                 self.stop(job.job_id)
         # the worker is a daemon that ends with the dashboard: a process that ignores TERM is killed
         for job in list(self.jobs):
@@ -613,18 +618,9 @@ class TestMatches:
             if not self.queue:
                 return False
             job = self.queue.pop(0)
-            job.state = "running"
+            job.state = RUNNING
         try:
-            self._play(job)
-        except Stopped:
-            job.state = "stopped"
-        except (DashboardError, cloud.CloudError, OSError) as error:
-            job.state, job.error = "failed", str(error)
-        except Exception as error:  # a job's bug must not end the worker
-            traceback.print_exc()
-            job.state, job.error = "failed", f"{type(error).__name__}: {error}"
-        else:
-            job.state = "done"
+            run_job(job, lambda: self._play(job))
         finally:
             self._end_all(job)
         return True
@@ -703,9 +699,9 @@ class TestMatches:
             self._wait_all(job, bots, f"a bot of game {game_id}")
             ended.append(time.monotonic())
             game["player_won"] = self._winner(port, game_id) == (
-                BLACK if player_is_black else WHITE
+                BLACK_SYMBOL if player_is_black else WHITE_SYMBOL
             )
-        self._end(server)
+        processes.end(server)
         line = server_line(request, komi, job.games, time.monotonic() - started, self.clock())
         _append(test_log_path(self.models, request.size), line)
         job.result = line
@@ -727,7 +723,7 @@ class TestMatches:
             strategy = ["--strategy", opponent["strategy"]]
         seed = bot_seed(request.seed, game["number"], color)
         return [
-            *("--server", "127.0.0.1", "--port", str(port), "--game-id", game["game_id"]),
+            *("--server", SERVER_HOST, "--port", str(port), "--game-id", game["game_id"]),
             *("--color", color, *strategy, "--seed", str(seed)),
         ]
 
@@ -742,7 +738,7 @@ class TestMatches:
             process = self._spawn(job, command, out)
         code = process.wait()
         text = _read(output)
-        with self._appending(job) as log:
+        with job.log.open("ab") as log:
             log.write(text.encode())
         self._check(job, code, "sbt's export of the classpath")
         lines = [line for line in text.splitlines() if line.strip() and not line.startswith("[")]
@@ -791,7 +787,7 @@ class TestMatches:
         else:
             status = _get(port, f"/status/{game_id}")
         winner = (status.get("winner") or {}).get("color")
-        if status.get("over") is not True or winner not in (BLACK, WHITE):
+        if status.get("over") is not True or winner not in (BLACK_SYMBOL, WHITE_SYMBOL):
             raise DashboardError(
                 f"game {game_id} ended without a winner: over {status.get('over')}"
             )
@@ -806,31 +802,21 @@ class TestMatches:
         job's log (or to `output`)."""
         if job.stop.is_set():
             raise Stopped()
-        with contextlib.ExitStack() as stack:
-            out = output if output is not None else stack.enter_context(self._appending(job))
-            process = subprocess.Popen(
-                command,
-                cwd=self.repository,
-                stdin=subprocess.DEVNULL,
-                stdout=out,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+        if output is not None:
+            process = processes.spawn(command, self.repository, output)
+        else:
+            assert job.log is not None
+            process = processes.spawn_to_log(command, self.repository, job.log)
         with self.lock:
             job.processes.append(process)
         if job.stop.is_set():
-            _signal(process, signal.SIGTERM)
+            processes.signal_group(process, signal.SIGTERM)
         return process
 
-    @staticmethod
-    def _appending(job: TestJob) -> Any:
-        assert job.log is not None
-        return job.log.open("ab")
-
-    def _wait_all(self, job: TestJob, processes: list[subprocess.Popen[bytes]], what: str) -> None:
-        """Wait until every one of `processes` has ended; one that fails fails the job."""
+    def _wait_all(self, job: TestJob, waited: list[subprocess.Popen[bytes]], what: str) -> None:
+        """Wait until every one of `waited` has ended; one that fails fails the job."""
         while True:
-            codes = [process.poll() for process in processes]
+            codes = [process.poll() for process in waited]
             for code in codes:
                 if code not in (None, 0):
                     self._check(job, code, what)
@@ -846,32 +832,16 @@ class TestMatches:
             last = _read(job.log).splitlines()[-ERROR_LINES:] if job.log else []
             raise DashboardError(f"{what} exited with code {code}: " + "\n".join(last))
 
-    def _end(self, process: subprocess.Popen[bytes]) -> None:
-        """TERM to a process's group, KILL if it has not ended `STOP_SECONDS` later."""
-        if process.poll() is not None:
-            return
-        _signal(process, signal.SIGTERM)
-        try:
-            process.wait(STOP_SECONDS)
-        except subprocess.TimeoutExpired:
-            _signal(process, signal.SIGKILL)
-            process.wait()
-
     def _end_all(self, job: TestJob) -> None:
         with self.lock:
-            processes = list(job.processes)
-        for process in processes:
-            self._end(process)
-
-
-def _signal(process: subprocess.Popen[bytes], sig: signal.Signals) -> None:
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(process.pid, sig)
+            running = list(job.processes)
+        for process in running:
+            processes.end(process)
 
 
 def _get(port: int, path: str) -> dict[str, Any]:
     """The JSON answer of the test match's server to a GET of `path`."""
-    url = f"http://127.0.0.1:{port}{path}"
+    url = f"http://{SERVER_HOST}:{port}{path}"
     try:
         with urllib.request.urlopen(url, timeout=HTTP_SECONDS) as response:  # noqa: S310
             value = json.loads(response.read() or b"null")

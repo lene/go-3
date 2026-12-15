@@ -42,6 +42,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any, NoReturn, TextIO
 
+from go3d_training.processes import STOP_SECONDS
 from go3d_training.records import record_paths
 from go3d_training.store import (
     candidate_dir,
@@ -75,8 +76,6 @@ LOG_SUFFIX = ".log"
 LOCAL_LABEL = "local"
 RUN_ID_TIME = "%Y%m%dT%H%M%SZ"
 LOG_TIME = "%Y-%m-%dT%H:%M:%SZ"
-# a step that does not end this long after TERM is killed
-STOP_SECONDS = 20
 # the exit code of a loop stopped by TERM or Ctrl-C: 128 plus the signal number
 STOPPED_EXIT_CODE = 128 + signal.SIGTERM
 INTERRUPTED_EXIT_CODE = 128 + signal.SIGINT

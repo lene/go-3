@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { canStopTest, jobResult } from "../lib/evaluation";
+  import { jobResult } from "../lib/evaluation";
+  import { isActive } from "../lib/format";
   import type { TestsView } from "../lib/types";
 
   interface Props {
@@ -16,10 +17,10 @@
     <h2>Test matches</h2>
     {#if error}<p class="error">{error}</p>{/if}
     {#each view?.jobs ?? [] as job (job.job_id)}
-      {#if canStopTest(job)}
+      {#if isActive(job)}
         <button class="danger" onclick={() => onstop(job.job_id)}>stop</button>
       {/if}
-      <details open={canStopTest(job)}>
+      <details open={isActive(job)}>
         <summary>{job.description}: <strong>{job.state}</strong>, {jobResult(job)}</summary>
         {#if job.error}<pre class="error">{job.error}</pre>{/if}
         {#if job.games.length}

@@ -7,9 +7,21 @@ import go3d.Position
 
 import scala.annotation.tailrec
 import scala.collection.parallel.CollectionConverters._
-import scala.util.{Failure, Success, Try}
+import scala.util.{Failure, Random, Success, Try}
 
 object SetStrategy:
+  /** The strategies that [[SetStrategy.narrowDown]] knows. */
+  val Names: Seq[String] = Seq(
+    "random",
+    "closestToCenter",
+    "onStarPoints",
+    "closestToStarPoints",
+    "maximizeOwnLiberties",
+    "minimizeOpponentLiberties",
+    "maximizeDistance",
+    "prioritiseCapture"
+  )
+
   def create(
       gameSize: Int,
       strategies: Array[String],
@@ -55,6 +67,14 @@ case class SetStrategy(gameSize: Int, strategies: Array[String], maxThinkingTime
 
     val subset = thinkingTimeLimiter.subsetToSatisfyMaxThinkingTime(possible)
     thinkingTimeLimiter.recordThinkingTime(iterateThroughStrategies(subset, game, strategies))
+
+  /** A bot's move: one of `possible` that the strategies keep, drawn uniformly from `random`; None,
+    * a pass, when none is left.
+    */
+  def choose(possible: Seq[Position], game: Game, random: Random): Try[Option[Position]] =
+    narrowDown(possible, game).map(kept =>
+      Option.when(kept.nonEmpty)(kept(random.nextInt(kept.length)))
+    )
 
   def closestToCenter(possible: Seq[Position]): Seq[Position] =
     val center = Position(gameSize / 2 + 1, gameSize / 2 + 1, gameSize / 2 + 1)

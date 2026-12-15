@@ -1,11 +1,11 @@
 package go3d.engine
 
 import cats.syntax.all.*
-import go3d.{Black, Game, White}
+import go3d.Game
+import go3d.client.SetStrategy
 import io.circe.Json
 
-import java.nio.charset.StandardCharsets
-import java.nio.file.{Files, Path, Paths, StandardOpenOption}
+import java.nio.file.{Path, Paths}
 import java.time.Instant
 import scala.util.{Failure, Success, Try, Using}
 
@@ -38,7 +38,7 @@ object Versus:
     )
 
   /** The test log of size `size`: one JSON object per line, one line per test match. */
-  def logPath(store: Path, size: Int): Path = store.resolve(size.toString).resolve(LogFileName)
+  def logPath(store: Path, size: Int): Path = JsonLines.path(store, size, LogFileName)
 
   /** The seed of game `number` of a test match with `options`: other than any seed of self-play
     * and of a promotion match.
@@ -55,76 +55,74 @@ object Versus:
       store <- Try(Paths.get(options.modelStore))
       player <- load(store, options.generation)
       report <- Using(player) { player =>
-        val outcome = options.opponent match
-          case Opponent.Generation(generation) =>
-            load(store, generation).flatMap(opponent =>
-              Using(opponent)(model =>
-                run(options, store, player, Some(model), player.komi)
-              ).flatten
-            )
-          case Opponent.Strategies(_) => run(options, store, player, None, player.komi)
-        outcome.map(_.report(options, store, player.device, player.komi))
+        withRival(options.opponent, load(store, _))(run(options, store, player, _, player.komi))
+          .map(_.report(options, store, player.device, player.komi))
       }.flatten
     yield report
 
-  /** Plays the test match of `options` in the model store `store`: `player` against
-    * `opponentModel`, which is there if and only if the opponent is a generation, else against
-    * the bot of the strategies, at `komi`, `parallel` games at a time with one
-    * [[BatchingEvaluator]] per model, and appends its line to the test log. Unknown strategies
-    * fail before a game is played.
+  /** `play` against the rival of `opponent`: the model of its generation, closed after the
+    * games, or its bot.
+    */
+  private def withRival[A](opponent: Opponent, load: Int => Try[OnnxModel])(
+      play: Rival => Try[A]
+  ): Try[A] = opponent match
+    case Opponent.Generation(generation) =>
+      load(generation).flatMap(model => Using(model)(model => play(Rival.Model(model))).flatten)
+    case Opponent.Strategies(names) => play(Rival.Bot(names))
+
+  /** Plays the test match of `options` in the model store `store`: `player` against `rival` at
+    * `komi`, `parallel` games at a time with one [[BatchingEvaluator]] per model, and appends its
+    * line to the test log. Unknown strategies fail before a game is played.
     */
   def run(
       options: VersusOptions,
       store: Path,
       player: Evaluator,
-      opponentModel: Option[Evaluator],
+      rival: Rival,
       komi: Double
   ): Try[VersusOutcome] =
     val started = System.nanoTime
     for
       start <- Game.start(options.size, komi)
-      _ <- knownStrategies(options.opponent, start)
-      (games, batches) <- playGames(options, player, opponentModel, start)
+      _ <- knownStrategies(rival)
+      (games, batches) <- playGames(options, player, rival, start)
       outcome = VersusOutcome(MatchResult(games), System.nanoTime - started, batches)
-      _ <- appendToLog(store, options, komi, outcome)
+      line = outcome.logLine(options, komi, Instant.now)
+      _ <- JsonLines.append(logPath(store, options.size), line)
     yield outcome
 
-  /** A failure if the bot's strategies cannot choose the first move of `start`. */
-  private def knownStrategies(opponent: Opponent, start: Game): Try[Unit] = opponent match
-    case Opponent.Strategies(names) => StrategyPlayer(names).move(start, scala.util.Random(0L)).void
-    case Opponent.Generation(_) => Success(())
+  /** A failure if `SetStrategy` does not know a strategy of the bot. */
+  private def knownStrategies(rival: Rival): Try[Unit] = rival match
+    case Rival.Bot(names) =>
+      names.filterNot(SetStrategy.Names.contains) match
+        case Seq() => Success(())
+        case unknown =>
+          Failure(IllegalArgumentException(s"unknown strategies: ${unknown.mkString(", ")}"))
+    case Rival.Model(_) => Success(())
 
   private def playGames(
       options: VersusOptions,
       player: Evaluator,
-      opponentModel: Option[Evaluator],
+      rival: Rival,
       start: Game
   ): Try[(Seq[GameResult], MeanBatches)] =
-    (options.opponent, opponentModel) match
-      case (Opponent.Strategies(names), None) =>
-        Using(BatchingEvaluator(player, options.parallel)) { players =>
-          val bot = StrategyPlayer(names)
-          playAll(options, start, SearchPlayer(players, options.simulations), bot).map(
-            _ -> MeanBatches(players.meanBatch, 0.0)
+    Using.Manager { use =>
+      val players = use(BatchingEvaluator(player, options.parallel))
+      def against(opponent: => Player) =
+        playAll(options, start, SearchPlayer(players, options.simulations), opponent)
+      rival match
+        case Rival.Bot(names) =>
+          against(StrategyPlayer(names)).map(_ -> MeanBatches(players.meanBatch, 0.0))
+        case Rival.Model(model) =>
+          val opponents = use(BatchingEvaluator(model, options.parallel))
+          against(SearchPlayer(opponents, options.simulations)).map(
+            _ -> MeanBatches(players.meanBatch, opponents.meanBatch)
           )
-        }.flatten
-      case (Opponent.Generation(_), Some(opponent)) =>
-        Using.Manager { use =>
-          val players = use(BatchingEvaluator(player, options.parallel))
-          val opponents = use(BatchingEvaluator(opponent, options.parallel))
-          playAll(
-            options,
-            start,
-            SearchPlayer(players, options.simulations),
-            SearchPlayer(opponents, options.simulations)
-          ).map(_ -> MeanBatches(players.meanBatch, opponents.meanBatch))
-        }.flatten
-      case (opponent, _) =>
-        Failure(IllegalArgumentException(s"no model for the opponent ${opponent.argument}"))
+    }.flatten
 
-  /** Every game of `options` from `start`, in their order, `parallel` at a time; the player is
-    * Black in the even ones. A search of its own per game: a search keeps no state between moves,
-    * but a game must not wait for another one's.
+  /** Every game of `options` from `start`, in their order, `parallel` at a time. A search of its
+    * own per game: a search keeps no state between moves, but a game must not wait for another
+    * one's.
     */
   private def playAll(
       options: VersusOptions,
@@ -133,30 +131,13 @@ object Versus:
       opponent: => Player
   ): Try[Seq[GameResult]] =
     Parallel.games(0 until options.games, options.parallel) { number =>
-      val playerIsBlack = number % 2 == 0
-      val (black, white) = if playerIsBlack then (player, opponent) else (opponent, player)
-      val playerColor = if playerIsBlack then Black else White
-      MatchGame.play(black, white, start, gameSeed(options, number)).map(game =>
-        GameResult(playerIsBlack, game.winner.contains(playerColor))
-      )
+      MatchGame.playAlternating(number, player, opponent, start, gameSeed(options, number))
     }.sequence
 
-  private def appendToLog(
-      store: Path,
-      options: VersusOptions,
-      komi: Double,
-      outcome: VersusOutcome
-  ): Try[Unit] =
-    val line = outcome.logLine(options, komi, Instant.now).noSpaces
-    Try(Files.createDirectories(logPath(store, options.size).getParent)).flatMap(_ =>
-      Try(Files.writeString(
-        logPath(store, options.size),
-        s"$line\n",
-        StandardCharsets.UTF_8,
-        StandardOpenOption.CREATE,
-        StandardOpenOption.APPEND
-      )).void
-    )
+/** The opponent of a test match as it plays: the model of a generation, or a bot. */
+enum Rival:
+  case Model(evaluator: Evaluator)
+  case Bot(strategies: Seq[String])
 
 /** A test match that was played: the player's wins (the "candidate" of [[MatchResult]] is the
   * generation that plays), the wall-clock time, and the batches its models evaluated; the

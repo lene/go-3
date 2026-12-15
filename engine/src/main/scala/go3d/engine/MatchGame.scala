@@ -1,6 +1,6 @@
 package go3d.engine
 
-import go3d.{Black, Game}
+import go3d.{Black, Game, White}
 
 import scala.annotation.tailrec
 import scala.util.{Failure, Random, Success, Try}
@@ -22,6 +22,23 @@ object MatchGame:
       seed: Long
   ): Try[Game] =
     play(SearchPlayer(black, simulations), SearchPlayer(white, simulations), start, seed)
+
+  /** Game `number` of a match between `player` and `opponent` from `start` with `seed`: the
+    * player is Black in the even games, so that each side is Black in half of them.
+    */
+  def playAlternating(
+      number: Int,
+      player: Player,
+      opponent: Player,
+      start: Game,
+      seed: Long
+  ): Try[GameResult] =
+    val playerIsBlack = number % 2 == 0
+    val (black, white) = if playerIsBlack then (player, opponent) else (opponent, player)
+    val playerColor = if playerIsBlack then Black else White
+    play(black, white, start, seed).map(game =>
+      GameResult(playerIsBlack, game.winner.contains(playerColor))
+    )
 
   /** `black` and `white` play from `start` until the game is over, each the moves of its colour,
     * both drawing from one random generator of `seed`.

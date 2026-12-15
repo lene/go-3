@@ -3,7 +3,6 @@ import {
   MAX_GAMES,
   MAX_SIMULATIONS,
   SERVER_MAX_GAMES,
-  canStopTest,
   count,
   finalLoss,
   jobResult,
@@ -18,7 +17,7 @@ import {
   where,
 } from "./evaluation";
 import { generationRow, matchSummary, testJob, testLine, trainingSummary } from "./fixtures";
-import { NONE } from "./format";
+import { NONE, isActive } from "./format";
 import type { TestForm } from "./types";
 
 describe("evaluation", () => {
@@ -123,10 +122,8 @@ describe("evaluation", () => {
   });
 
   it("stops only a test match that has not ended", () => {
-    expect(canStopTest(testJob({ state: "queued" }))).toBe(true);
-    expect(canStopTest(testJob({ state: "running" }))).toBe(true);
-    expect(canStopTest(testJob({ state: "stopped" }))).toBe(false);
-    expect(canStopTest(testJob({ state: "done" }))).toBe(false);
+    const states = ["queued", "running", "stopped", "done"] as const;
+    expect(states.map((state) => isActive(testJob({ state })))).toEqual([true, true, false, false]);
   });
 
   it("gives a test match's result, or its server games so far", () => {

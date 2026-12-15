@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from go3d_training import cloud, loop, runs
+from go3d_training import cloud, loop, processes, runs
 from go3d_training.store import match_log_path
 
 # what the page polls is read from the bucket at most this often
@@ -184,16 +184,7 @@ class LocalProcesses:
         self.lock = threading.Lock()
 
     def start(self, args: Sequence[str], cwd: Path, log: Path) -> int:
-        log.parent.mkdir(parents=True, exist_ok=True)
-        with log.open("ab") as output:
-            process = subprocess.Popen(
-                list(args),
-                cwd=cwd,
-                stdin=subprocess.DEVNULL,
-                stdout=output,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+        process = processes.spawn_to_log(args, cwd, log)
         with self.lock:
             self.started[process.pid] = process
         return process.pid

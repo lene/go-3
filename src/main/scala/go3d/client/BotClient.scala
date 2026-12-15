@@ -122,9 +122,11 @@ object BotClient extends Client with LazyLogging:
   /// A random one of the server's possible moves that `strategy` keeps, or a pass if none is left.
   private[client] def heuristicChoice(strategy: Option[SetStrategy]): MoveChoice =
     status =>
-      strategy.fold[Try[Seq[Position]]](Success(status.moves))(
-        _.narrowDown(status.moves, status.game)
-      ).map(possible => if possible.nonEmpty then Some(randomMove(possible)) else None)
+      strategy.getOrElse(SetStrategy(status.game.size, Array.empty)).choose(
+        status.moves,
+        status.game,
+        random
+      )
 
   /// The move that `engine` chooses in the game of the status.
   private[client] def engineChoice(engine: MoveEngine): MoveChoice =
@@ -191,9 +193,6 @@ object BotClient extends Client with LazyLogging:
         false
       }
     }
-
-  private def randomMove(possible: Seq[Position]): Position =
-    possible(random.nextInt(possible.length))
 
   def executionTimeString: String =
     if executionTimes.isEmpty then ""

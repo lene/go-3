@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { Api, errorText } from "./lib/api";
-  import { canStopTest } from "./lib/evaluation";
   import { MAX_RELAUNCHES, isActive } from "./lib/format";
   import type { Defaults, GenerationsView, Job, Month, RunsView, TestsView } from "./lib/types";
   import GenerationsPanel from "./components/GenerationsPanel.svelte";
@@ -79,7 +78,7 @@
     const timer = setInterval(refresh, POLL_MS);
     const jobTimer = setInterval(() => {
       if (jobs.some(isActive)) refreshJobs();
-      if (tests?.jobs.some(canStopTest)) {
+      if (tests?.jobs.some(isActive)) {
         refreshTests();
         // a test match that has just ended shows in its generation's row and rating
         refreshGenerations();

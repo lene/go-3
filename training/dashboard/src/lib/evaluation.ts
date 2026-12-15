@@ -117,10 +117,6 @@ export function testProblem(form: TestForm, limits: FormLimits): string | null {
   return null;
 }
 
-export function canStopTest(job: TestJob): boolean {
-  return job.state === "queued" || job.state === "running";
-}
-
 /** A test match's result so far: the logged line, or the games a server played. */
 export function jobResult(job: TestJob): string {
   if (job.result) return testResult(job.result);

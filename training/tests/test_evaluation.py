@@ -1,4 +1,5 @@
 import json
+import re
 import shlex
 import sys
 import threading
@@ -10,11 +11,12 @@ import pytest
 from test_cloud import BUCKET, NOW
 from test_dashboard import BucketAws, Clock
 
-from go3d_training import evaluation
+from go3d_training import evaluation, processes
 from go3d_training.cloud import CloudError
 from go3d_training.evaluation import (
     ENGINE,
     SERVER,
+    STRATEGIES,
     Generations,
     StoredGeneration,
     TestMatches,
@@ -650,7 +652,7 @@ def test_stopping_all_kills_a_process_that_ignores_term(
     models, runs, fake_sbt, monkeypatch
 ) -> None:
     monkeypatch.setenv("FAKE_VERSUS", "stubborn")
-    monkeypatch.setattr(evaluation, "STOP_SECONDS", 1)
+    monkeypatch.setattr(processes, "STOP_SECONDS", 1)
     fake_model(models, 1)
     matches = matches_of(models, runs, sbt=fake_sbt)
     matches.start(form())
@@ -664,3 +666,13 @@ def test_stopping_all_kills_a_process_that_ignores_term(
     assert running.processes
     assert all(process.poll() is not None for process in running.processes)
     assert not log_of_tests(models, SIZE).exists()
+
+
+SET_STRATEGY = Path(__file__).resolve().parents[2] / "src/main/scala/go3d/client/SetStrategy.scala"
+
+
+def test_the_strategies_are_those_that_set_strategy_knows() -> None:
+    source = SET_STRATEGY.read_text(encoding="utf-8")
+    names = re.search(r"val Names: Seq\[String\] = Seq\(([^)]*)\)", source)
+    assert names is not None
+    assert tuple(re.findall(r'"(\w+)"', names.group(1))) == STRATEGIES

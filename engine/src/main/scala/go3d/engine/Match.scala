@@ -1,11 +1,10 @@
 package go3d.engine
 
 import cats.syntax.all.*
-import go3d.{Black, Game, White}
+import go3d.Game
 import io.circe.Json
 
-import java.nio.charset.StandardCharsets
-import java.nio.file.{Files, Path, Paths, StandardCopyOption, StandardOpenOption}
+import java.nio.file.{Files, Path, Paths, StandardCopyOption}
 import java.time.Instant
 import scala.jdk.CollectionConverters.*
 import scala.util.{Failure, Success, Try, Using}
@@ -45,7 +44,7 @@ object Match:
     store.resolve(size.toString).resolve(RejectedDirName).resolve(s"$generation-$attempt")
 
   /** The match log of size `size`: one JSON object per line, one line per match. */
-  def logPath(store: Path, size: Int): Path = store.resolve(size.toString).resolve(LogFileName)
+  def logPath(store: Path, size: Int): Path = JsonLines.path(store, size, LogFileName)
 
   /** Plays the match of `options` with the models of the store and returns the report. */
   private def playWithModels(options: MatchOptions): Try[String] =
@@ -124,24 +123,15 @@ object Match:
       val candidates = use(BatchingEvaluator(candidate, options.parallel))
       val opponents = use(BatchingEvaluator(opponent, options.parallel))
       val games = Parallel.games(numbers, options.parallel) { number =>
-        playGame(options, candidates, opponents, start, number).flatTap(progress.append(number, _))
+        val seed = gameSeed(options, number)
+        val candidate = SearchPlayer(candidates, options.simulations)
+        val opponent = SearchPlayer(opponents, options.simulations)
+        MatchGame.playAlternating(number, candidate, opponent, start, seed).flatTap(
+          progress.append(number, _)
+        )
       }.sequence
       games.map(_ -> MeanBatches(candidates.meanBatch, opponents.meanBatch))
     }.flatten
-
-  private def playGame(
-      options: MatchOptions,
-      candidate: Evaluator,
-      opponent: Evaluator,
-      start: Game,
-      number: Int
-  ): Try[GameResult] =
-    val candidateIsBlack = number % 2 == 0
-    val (black, white) = if candidateIsBlack then (candidate, opponent) else (opponent, candidate)
-    val candidateColor = if candidateIsBlack then Black else White
-    MatchGame.play(black, white, start, options.simulations, gameSeed(options, number)).map(game =>
-      GameResult(candidateIsBlack, game.winner.contains(candidateColor))
-    )
 
   private def notPromoted(store: Path, options: MatchOptions): Try[Unit] =
     val promoted = OnnxModel.generationDir(store, options.size, options.generation)
@@ -175,14 +165,10 @@ object Match:
       komi: Double,
       outcome: MatchOutcome
   ): Try[Unit] =
-    val line = outcome.logLine(options, store, komi, Instant.now).noSpaces
-    Try(Files.writeString(
+    JsonLines.append(
       logPath(store, options.size),
-      s"$line\n",
-      StandardCharsets.UTF_8,
-      StandardOpenOption.CREATE,
-      StandardOpenOption.APPEND
-    ))
+      outcome.logLine(options, store, komi, Instant.now)
+    )
 
 /** A game of a match: whether the candidate was Black and whether it won. */
 final case class GameResult(candidateIsBlack: Boolean, candidateWon: Boolean)

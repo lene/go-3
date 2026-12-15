@@ -279,14 +279,9 @@ export interface TestGame {
   replay: string;
 }
 
-export interface TestJob {
-  job_id: string;
+export interface TestJob extends Omit<Job, "kind" | "state"> {
   kind: "test";
-  description: string;
-  state: "queued" | "running" | "done" | "failed" | "stopped";
-  lines: string[];
-  run_id: string | null;
-  error: string | null;
+  state: Job["state"] | "stopped";
   request: TestRequest | null;
   result: TestLine | null;
   games: TestGame[];

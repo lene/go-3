@@ -40,7 +40,7 @@ class TestVersus:
     game.goban.neighbors(position).count(game.at(_) == !game.moveColor).toFloat
   )
 
-  private val bot = Opponent.Strategies(Seq("closestToCenter"))
+  private val bot: Opponent.Strategies = Opponent.Strategies(Seq("closestToCenter"))
 
   private def options(opponent: Opponent, games: Int): VersusOptions =
     VersusOptions(5, 2, opponent, games, 1, 1L, 1, store.toString, Device.Cpu)
@@ -103,15 +103,21 @@ class TestVersus:
     }
 
   @Test def testUnknownStrategyFailsBeforeAGameIsPlayed(): Unit =
-    val unknown = Opponent.Strategies(Seq("closestToCenter", "cheat"))
-    val error = Versus.run(options(unknown, 2), store, filler, None, komi).failure.exception
+    val unknown: Opponent.Strategies = Opponent.Strategies(Seq("closestToCenter", "cheat"))
+    val error = Versus.run(
+      options(unknown, 2),
+      store,
+      filler,
+      Rival.Bot(unknown.names),
+      komi
+    ).failure.exception
     Assertions.assertTrue(error.getMessage.contains("cheat"), error.getMessage)
     Assertions.assertEquals(List(), logLines(store))
 
   @Test def testEachSideIsBlackInHalfTheGames(): Unit =
     val opponent = Opponent.Generation(0)
     val outcome =
-      Versus.run(options(opponent, 4), store, attacker, Some(filler), komi).success.value
+      Versus.run(options(opponent, 4), store, attacker, Rival.Model(filler), komi).success.value
     Assertions.assertEquals(4, outcome.result.wins)
     Assertions.assertEquals(2, outcome.result.winsAsBlack)
     Assertions.assertEquals(2, outcome.result.winsAsWhite)
@@ -121,7 +127,8 @@ class TestVersus:
     )
 
   @Test def testLogLineCarriesTheTestMatch(): Unit =
-    val outcome = Versus.run(options(bot, 2), store, filler, None, komi).success.value
+    val outcome =
+      Versus.run(options(bot, 2), store, filler, Rival.Bot(bot.names), komi).success.value
     val line = logLines(store) match
       case List(only) => only
       case lines => Assertions.fail(lines.toString)
@@ -150,7 +157,8 @@ class TestVersus:
 
   @Test def testGenerationOpponentIsLoggedAsAGeneration(): Unit =
     val opponent = Opponent.Generation(0)
-    val _ = Versus.run(options(opponent, 2), store, attacker, Some(filler), komi).success.value
+    val _ =
+      Versus.run(options(opponent, 2), store, attacker, Rival.Model(filler), komi).success.value
     val line = logLines(store).head
     Assertions.assertEquals(
       0,
@@ -158,20 +166,15 @@ class TestVersus:
     )
 
   @Test def testEachTestMatchAppendsALineAndNeverTheMatchLog(): Unit =
-    val _ = Versus.run(options(bot, 2), store, filler, None, komi).success.value
-    val _ = Versus.run(options(bot, 2), store, attacker, None, komi).success.value
+    val _ = Versus.run(options(bot, 2), store, filler, Rival.Bot(bot.names), komi).success.value
+    val _ = Versus.run(options(bot, 2), store, attacker, Rival.Bot(bot.names), komi).success.value
     Assertions.assertEquals(2, logLines(store).length)
     Assertions.assertFalse(Files.exists(Match.logPath(store, 5)))
 
-  @Test def testOpponentWithoutItsModelFails(): Unit =
-    val error =
-      Versus.run(options(Opponent.Generation(0), 2), store, filler, None, komi).failure.exception
-    Assertions.assertTrue(error.getMessage.contains("no model"), error.getMessage)
-    Assertions.assertEquals(List(), logLines(store))
-
   @Test def testGameThatFailsLogsNothing(): Unit =
     val failing: Evaluator = _ => scala.util.Failure(IllegalStateException("network failed"))
-    val error = Versus.run(options(bot, 2), store, failing, None, komi).failure.exception
+    val error =
+      Versus.run(options(bot, 2), store, failing, Rival.Bot(bot.names), komi).failure.exception
     Assertions.assertEquals("network failed", error.getMessage)
     Assertions.assertEquals(List(), logLines(store))
 
@@ -240,7 +243,7 @@ class TestVersus:
   @Test def testWhiteWinsAreThoseOfTheGamesThePlayerIsWhite(): Unit =
     // the attacker as the opponent beats the filler in every game, whatever its colour
     val outcome =
-      Versus.run(options(Opponent.Generation(0), 2), store, filler, Some(attacker), komi)
+      Versus.run(options(Opponent.Generation(0), 2), store, filler, Rival.Model(attacker), komi)
         .success.value
     Assertions.assertEquals(0, outcome.result.wins)
     Assertions.assertEquals(0, outcome.result.winsAsBlack)
@@ -254,7 +257,13 @@ class TestVersus:
       filler.evaluate(game)
     val otherKomi = 6.5
     val _ =
-      Versus.run(options(Opponent.Generation(0), 4), store, recording, Some(recording), otherKomi)
+      Versus.run(
+        options(Opponent.Generation(0), 4),
+        store,
+        recording,
+        Rival.Model(recording),
+        otherKomi
+      )
         .success.value
     Assertions.assertFalse(komis.isEmpty)
     Assertions.assertTrue(komis.asScala.forall(_ == otherKomi), komis.toString)
