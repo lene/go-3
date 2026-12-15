@@ -33,10 +33,12 @@ import math
 import mimetypes
 import re
 import shlex
-import subprocess
 import sys
 import threading
 import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -88,6 +90,11 @@ REQUEST_HEADER = "X-Training-Dashboard"
 # the largest body of a request, far above any form's
 MAX_BODY = 64 * 1024
 AUTO_RELAUNCH_NOTE = "auto-relaunch works only while the dashboard runs"
+# a launch without a commit runs the head of this branch, as GitHub has it when it is planned
+DEFAULT_BRANCH = "master"
+GITHUB_REPOSITORY = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?")
+GITHUB_COMMITS = "https://api.github.com/repos/{repository}/commits/{ref}"
+GITHUB_TIMEOUT_SECONDS = 10
 STOP_IGNORED = (
     "no stop in the host's log 3 min after the marker: a host launched with a bootstrap "
     "before the stop marker ignores it; terminate it by hand (aws ec2 terminate-instances "
@@ -111,17 +118,24 @@ class Config:
     parallel: int = loop.DEFAULT_PARALLEL
 
 
-def _git_head(repository: Path) -> str | None:
+def github_commit(repository: str, ref: str) -> str:
+    """The full hash of `ref`, a branch or a commit, in `repository` on GitHub. The host clones it
+    from there, so a commit that was never pushed would fail on the host, after its boot."""
+    match = GITHUB_REPOSITORY.fullmatch(repository)
+    if not match:
+        raise DashboardError(f"{repository} is not a GitHub repository")
+    url = GITHUB_COMMITS.format(repository=match[1], ref=urllib.parse.quote(ref))
+    request = urllib.request.Request(url, headers={"Accept": "application/vnd.github.sha"})
     try:
-        result = subprocess.run(
-            ["git", "-C", str(repository), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    return result.stdout.strip() if result.returncode == 0 else None
+        # an https URL to GitHub's API, built above
+        with urllib.request.urlopen(request, timeout=GITHUB_TIMEOUT_SECONDS) as answer:  # noqa: S310  # nosec B310
+            return str(answer.read().decode()).strip()
+    except urllib.error.HTTPError as error:
+        if error.code in (HTTPStatus.NOT_FOUND, HTTPStatus.UNPROCESSABLE_ENTITY):
+            raise DashboardError(f"{ref} is not on GitHub ({repository}): push it first") from error
+        raise DashboardError(f"GitHub answers {error.code} for {ref}: {error.reason}") from error
+    except OSError as error:
+        raise DashboardError(f"GitHub does not answer for {ref}: {error}") from error
 
 
 class Dashboard:
@@ -133,13 +147,13 @@ class Dashboard:
         aws: cloud.Aws,
         clock: cloud.Clock = utc_now,
         processes: LocalProcesses | None = None,
-        git_head: Callable[[Path], str | None] = _git_head,
+        github: Callable[[str, str], str] = github_commit,
     ) -> None:
         self.config = config
         self.aws = aws
         self.clock = clock
         self.processes = processes or LocalProcesses()
-        self.git_head = git_head
+        self.github = github
         self.settings = Settings(config.runs / SETTINGS_FILE)
         self.sources = RunSources(config.stack, config.runs, aws, clock, self.processes)
         self.launches = Launches(config.stack, aws, self.sources, self.settings)
@@ -282,7 +296,6 @@ class Dashboard:
 
     def defaults(self) -> dict[str, Any]:
         return {
-            "commit": self.git_head(self.config.repository),
             "sizes": list(TRAINING_SIZES),
             "environment": self.config.stack.environment,
             "note": AUTO_RELAUNCH_NOTE,
@@ -295,9 +308,9 @@ class Dashboard:
         }
 
     def _launch_options(self, form: dict[str, Any]) -> tuple[cloud.RunOptions, int]:
-        commit = str(form.get("commit", "")).strip()
-        if not cloud.COMMIT.fullmatch(commit):
-            raise DashboardError(f"{commit!r} is not a commit hash (7 to 40 hex digits)")
+        given = str(form.get("commit", "")).strip()
+        if given and not cloud.COMMIT.fullmatch(given):
+            raise DashboardError(f"{given!r} is not a commit hash (7 to 40 hex digits)")
         hours = _number(form.get("hours"), "hours")
         if not 0 < hours < math.inf:
             raise DashboardError("the hours must be more than 0")
@@ -308,6 +321,7 @@ class Dashboard:
         except cloud.CloudError as error:
             raise DashboardError(f"loop arguments: {error}") from error
         stack = self.config.stack
+        commit = self.github(stack.repository, given or DEFAULT_BRANCH)
         options = replace(stack, commit=commit, hours=hours, loop_args=tuple(args), size=size)
         return options, relaunches
 
