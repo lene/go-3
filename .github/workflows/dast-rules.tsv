@@ -1,0 +1,3 @@
+# ZAP rules for dast.yml: <rule id> TAB IGNORE TAB (<rule name>) TAB <reason>. Ignore only false
+# positives for this API, never a real finding. No blank lines: the action stops reading at one.
+90004	IGNORE	(Cross-Origin-Resource-Policy Header Missing or Invalid)	JSON API without cookies: a cross-origin read gets only what a direct request gets

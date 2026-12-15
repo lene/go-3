@@ -423,6 +423,10 @@ class TestLambdaHandler:
   @Test def testRegisterNonexistentGameReturns404(): Unit =
     Assertions.assertEquals(404, call("/register/NOGAME/@").getStatusCode)
 
+  @Test def testRegisterNonexistentGameTwiceReturns404AndRegistersNobody(): Unit =
+    for _ <- 1 to 2 do Assertions.assertEquals(404, call(registerPath(GameId, "@")).getStatusCode)
+    Assertions.assertFalse(store.openGames().success.value.contains(GameId))
+
   @Test def testRegisterDuplicateColorReturns400(): Unit =
     val (gameId, _, _) = startedGame()
     Assertions.assertEquals(400, call(registerPath(gameId, "@")).getStatusCode)

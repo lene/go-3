@@ -102,6 +102,17 @@ class TestGoban:
       empty.checkValid(Move(2, 2, TestSize + 1, White)).failure.exception
     )
 
+  @Test def testMoveBelowTheBoardIsOutsideBoard(): Unit =
+    val empty = Goban.start(TestSize).success.value
+    for
+      coordinate <- List(0, -1, -2, Int.MinValue)
+      move <- List(
+        Move(coordinate, 2, 2, White),
+        Move(2, coordinate, 2, White),
+        Move(2, 2, coordinate, White)
+      )
+    do Assertions.assertInstanceOf(classOf[OutsideBoard], empty.checkValid(move).failure.exception)
+
   @Test def testSetStoneLeavesTheBoardUnchanged(): Unit =
     val original = Goban.start(TestSize).success.value
     val changed = original.setStone(1, 1, 1, Black)
