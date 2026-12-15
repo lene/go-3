@@ -97,14 +97,18 @@ object BotClient extends Client with LazyLogging:
   /// The move choice is made once, from the first status, before waiting for the opponent, so
   /// that a strategy that cannot play fails at once and a model is loaded only once.
   def mainLoop(client: BaseClient): Try[Unit] =
-    val token = client.token.fold("")((str) => str)
-    logger.info(s"server: ${client.serverURL} game: ${client.id} token: $token")
+    logger.info(connectionLine(client))
     for
       status <- client.status
       choice <- moveChoice(status.game)
       ready <- pollFrom(client, status)
       played <- playMoves(client, Some(ready), choice)
     yield played
+
+  /// The line the bot starts its log with: the server, the game and the start of the token.
+  private[client] def connectionLine(client: BaseClient): String =
+    val token = client.token.fold("")(Redacted.token)
+    s"server: ${client.serverURL} game: ${client.id} token: $token"
 
   /// The move choice of the --strategy options for `game`: a move engine, or the heuristics.
   private[client] def moveChoice(game: Game): Try[MoveChoice] =

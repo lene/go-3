@@ -22,7 +22,7 @@ trait ClientTrait:
 abstract class Client extends ClientTrait with LazyLogging:
 
   protected def getPlayerColor(serverURL: String, gameId: String, token: String): Option[Color] =
-    logger.info(s"getPlayerColor called with serverURL=$serverURL, gameId=$gameId, token=$token")
+    logger.info(Client.playerColorRequest(serverURL, gameId, token))
     val tempClient = BaseClient(serverURL, gameId, Some(token), None)
     val color = tempClient.status.map(_.playerColor).getOrElse(None)
     logger.info(s"getPlayerColor returning: $color")
@@ -62,6 +62,11 @@ abstract class Client extends ClientTrait with LazyLogging:
   def exit(status: Int): Unit = exit("", status)
 
 object Client:
+  /** The line a client logs when it asks the server for the color of the player of `token`. */
+  def playerColorRequest(serverURL: String, gameId: String, token: String): String =
+    val shown = Redacted.token(token)
+    s"getPlayerColor called with serverURL=$serverURL, gameId=$gameId, token=$shown"
+
   /** The message a client exits with when it fails with `e`: one line, except for an unexpected
     * error, which comes with its stack trace.
     */

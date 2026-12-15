@@ -22,9 +22,7 @@ object AsciiClient extends InteractiveClient with LazyLogging:
 
   @tailrec
   def mainLoop(client: BaseClient): Try[Unit] =
-    logger.info(
-      s"server: ${client.serverURL} game: ${client.id} token: ${client.token.fold("")(str => str)}"
-    )
+    logger.info(statusLine(client))
     waitUntilReady(client) match
       case Failure(e) => Failure(e)
       case Success(status) =>
@@ -54,10 +52,7 @@ object AsciiClient extends InteractiveClient with LazyLogging:
       case "status" | "st" => getStatus(client).map(Some(_))
       case "exit" =>
         logger.info("Exiting. If you want to reconnect to the game, enter")
-        logger.info(
-          "$ sbt \"runMain go3d.client.AsciiClient " +
-            s"--server ${client.serverURL} --game-id ${client.id} --token ${client.token}\""
-        )
+        logger.info(reconnectCommand(client))
         exit(0)
         Success(None)
       case _ =>
@@ -65,6 +60,20 @@ object AsciiClient extends InteractiveClient with LazyLogging:
           s"\"$command\" not understood - use \"set|s\", \"pass|p\", \"status|st\" or \"exit\"!"
         )
         Success(None)
+
+  /// The line shown before each move: the server, the game and the token, which the player needs
+  /// to reconnect to the game after a dropped connection (README.md), so it is shown in full.
+  private[client] def statusLine(client: BaseClient): String =
+    s"server: ${client.serverURL} game: ${client.id} token: ${client.token.getOrElse("")}"
+
+  /// The command that reconnects the player of `client` to its game.
+  private[client] def reconnectCommand(client: BaseClient): String =
+    s"$$ sbt \"runMain go3d.client.AsciiClient ${reconnectOptions(client).mkString(" ")}\""
+
+  /// The options that reconnect the player of `client` to its game: with the whole token.
+  private[client] def reconnectOptions(client: BaseClient): List[String] =
+    List("--url", client.serverURL, "--game-id", client.id) ++
+      client.token.toList.flatMap(token => List("--token", token))
 
   def set(client: BaseClient, args: String): Try[StatusResponse] =
     val Array(x, y, z) = args.split("\\s+", 3).map(s => s.trim.toInt)
