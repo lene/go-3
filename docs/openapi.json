@@ -1,0 +1,643 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "3D Go game server",
+    "version": "1.0.0",
+    "description": "The HTTP API of the 3D Go server. Two transports serve it: the http4s server (`go-server`, `src/main/scala/go3d/server/http4s/GoHttpService.scala`) and the AWS Lambda handler behind API Gateway (`src/main/scala/go3d/server/lambda/LambdaHandler.scala`). `x-transports` on each path lists the transports that route it; `TestOpenApiContract` checks this document against both routers.\n\nDifferences between the transports:\n- Error bodies: http4s answers a JSON string with the message (`\"1 is too small\"`), Lambda a JSON object (`{\"error\": \"BadBoardSize: 1 is too small\"}`). A 401 or 429 from http4s has no body; a 401 from Lambda is `{\"error\": \"unauthorized\"}`.\n- A path that no route matches: http4s answers 404 with the text/plain body `Not found`, Lambda 404 with `{\"error\": \"Not found: <path>\"}`.\n- Methods: http4s routes GET only (any other method gets the 404 of an unmatched path); Lambda routes every path whatever the method.\n- The `/d` debug variants exist on http4s only.\n- http4s limits `/new` and `/register` to 10 requests per minute per client IP (429); Lambda has no such limit. Lambda answers 409 when a move lost a race with another request (refetch the status) and 503 when it has no game store configured.\n- `/status/{gameId}` with an `Authentication` header that is not `Bearer <token>`, or with a token not registered in the game: http4s ignores the header and answers the board only, Lambda answers 401.\n\nThe bearer token from `/register` is sent in the non-standard `Authentication` header (not `Authorization`) as `Bearer <token>`.",
+    "license": {
+      "name": "See LICENSE in the repository"
+    }
+  },
+  "servers": [
+    {
+      "url": "http://localhost:6030",
+      "description": "http4s server on its default port"
+    }
+  ],
+  "paths": {
+    "/health": {
+      "x-transports": ["http4s", "lambda"],
+      "get": {
+        "operationId": "health",
+        "summary": "Liveness check",
+        "responses": {
+          "200": {
+            "description": "The server is up; the body is the number 1.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "integer", "const": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/openGames": {
+      "x-transports": ["http4s", "lambda"],
+      "get": {
+        "operationId": "listOpenGames",
+        "summary": "The games waiting for a white player",
+        "description": "Without a game store configured, Lambda lists no games.",
+        "responses": {
+          "200": {
+            "description": "The open games.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OpenGamesResponse" }
+              }
+            }
+          },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/new/{size}": {
+      "x-transports": ["http4s", "lambda"],
+      "parameters": [
+        {
+          "name": "size",
+          "in": "path",
+          "required": true,
+          "description": "The board size: odd, from 3 to 25. A segment that is not an integer matches no route.",
+          "schema": { "type": "integer", "format": "int32" }
+        },
+        {
+          "name": "komi",
+          "in": "query",
+          "required": false,
+          "description": "The komi: a plain decimal half-integer such as 0.5 or -6.5, at most size^3 in magnitude. Absent: 0.5. Given without a value, more than once, as text that is not a plain decimal number, or out of range: 400.",
+          "schema": { "type": "string", "pattern": "^-?\\d+(\\.\\d+)?$" }
+        }
+      ],
+      "get": {
+        "operationId": "newGame",
+        "summary": "Start a new game",
+        "responses": {
+          "200": {
+            "description": "The game was created.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/GameCreatedResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" },
+          "500": { "$ref": "#/components/responses/InternalServerError" },
+          "503": { "$ref": "#/components/responses/ServiceUnavailable" }
+        }
+      }
+    },
+    "/register/{gameId}/{color}": {
+      "x-transports": ["http4s", "lambda"],
+      "parameters": [
+        { "$ref": "#/components/parameters/GameId" },
+        {
+          "name": "color",
+          "in": "path",
+          "required": true,
+          "description": "The first character is the color, the rest of the segment is ignored: `@` black, `O` white. The other stone characters ` ` and `·` are routed and answered with 400; a segment starting with any other character matches no route.",
+          "schema": { "type": "string", "pattern": "^[@O ·]" }
+        }
+      ],
+      "get": {
+        "operationId": "registerPlayer",
+        "summary": "Join a game as black or white",
+        "description": "The response carries the bearer token for `/set`, `/pass` and `/status`. On http4s, registering in a game that does not exist answers 404 but still reserves the color for that id, so a second request for the color answers 400.",
+        "responses": {
+          "200": {
+            "description": "The player was registered.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PlayerRegisteredResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "410": { "$ref": "#/components/responses/Gone" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" },
+          "500": { "$ref": "#/components/responses/InternalServerError" },
+          "503": { "$ref": "#/components/responses/ServiceUnavailable" }
+        }
+      }
+    },
+    "/status/{gameId}": {
+      "x-transports": ["http4s", "lambda"],
+      "parameters": [
+        { "$ref": "#/components/parameters/GameId" }
+      ],
+      "get": {
+        "operationId": "getStatus",
+        "security": [{}, { "bearerInAuthentication": [] }],
+        "summary": "The current state of a game",
+        "description": "Without a token: the board, no moves, `ready` false and `playerColor` null. With the token of a player: also that player's possible moves, `ready` (their turn with both players registered) and `playerColor`.",
+        "responses": {
+          "200": { "$ref": "#/components/responses/Status" },
+          "401": {
+            "description": "Lambda only: the `Authentication` header is not `Bearer <token>`, or the token is not registered in the game. http4s ignores such a header and answers the board only.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LambdaError" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/status/{gameId}/d": {
+      "x-transports": ["http4s"],
+      "parameters": [
+        { "$ref": "#/components/parameters/GameId" }
+      ],
+      "get": {
+        "operationId": "getStatusDebug",
+        "security": [{}, { "bearerInAuthentication": [] }],
+        "summary": "The current state of a game, with debug information",
+        "description": "As `/status/{gameId}`; with an `Authentication: Bearer <token>` header (the token is not checked for this) `debug` echoes the request's headers, query and path.",
+        "responses": {
+          "200": { "$ref": "#/components/responses/Status" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/status/{gameId}/{moveCount}": {
+      "x-transports": ["http4s", "lambda"],
+      "parameters": [
+        { "$ref": "#/components/parameters/GameId" },
+        {
+          "name": "moveCount",
+          "in": "path",
+          "required": true,
+          "description": "The number of moves to replay, clamped to the moves played so far.",
+          "schema": { "type": "integer", "format": "int32" }
+        }
+      ],
+      "get": {
+        "operationId": "getStatusAtMove",
+        "summary": "A game after its first moves, for replaying it",
+        "description": "No moves, `ready` false and `playerColor` null; `over` and `winner` are those of the replayed position.",
+        "responses": {
+          "200": { "$ref": "#/components/responses/Status" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/set/{gameId}/{x}/{y}/{z}": {
+      "x-transports": ["http4s", "lambda"],
+      "parameters": [
+        { "$ref": "#/components/parameters/GameId" },
+        { "$ref": "#/components/parameters/X" },
+        { "$ref": "#/components/parameters/Y" },
+        { "$ref": "#/components/parameters/Z" }
+      ],
+      "get": {
+        "operationId": "setStone",
+        "security": [{ "bearerInAuthentication": [] }],
+        "summary": "Place a stone",
+        "responses": {
+          "200": { "$ref": "#/components/responses/MoveStatus" },
+          "400": { "$ref": "#/components/responses/MoveRejected" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "410": { "$ref": "#/components/responses/Gone" },
+          "500": { "$ref": "#/components/responses/InternalServerError" },
+          "503": { "$ref": "#/components/responses/ServiceUnavailable" }
+        }
+      }
+    },
+    "/set/{gameId}/{x}/{y}/{z}/d": {
+      "x-transports": ["http4s"],
+      "parameters": [
+        { "$ref": "#/components/parameters/GameId" },
+        { "$ref": "#/components/parameters/X" },
+        { "$ref": "#/components/parameters/Y" },
+        { "$ref": "#/components/parameters/Z" }
+      ],
+      "get": {
+        "operationId": "setStoneDebug",
+        "security": [{ "bearerInAuthentication": [] }],
+        "summary": "Place a stone, with debug information",
+        "description": "As `/set/{gameId}/{x}/{y}/{z}`, with `debug` echoing the request's headers, query and path.",
+        "responses": {
+          "200": { "$ref": "#/components/responses/MoveStatus" },
+          "400": { "$ref": "#/components/responses/MoveRejected" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "410": { "$ref": "#/components/responses/Gone" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/pass/{gameId}": {
+      "x-transports": ["http4s", "lambda"],
+      "parameters": [
+        { "$ref": "#/components/parameters/GameId" }
+      ],
+      "get": {
+        "operationId": "pass",
+        "security": [{ "bearerInAuthentication": [] }],
+        "summary": "Pass",
+        "description": "Two passes in a row end the game: the response then has `over` true and the `winner`.",
+        "responses": {
+          "200": { "$ref": "#/components/responses/MoveStatus" },
+          "400": { "$ref": "#/components/responses/MoveRejected" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "410": { "$ref": "#/components/responses/Gone" },
+          "500": { "$ref": "#/components/responses/InternalServerError" },
+          "503": { "$ref": "#/components/responses/ServiceUnavailable" }
+        }
+      }
+    },
+    "/pass/{gameId}/d": {
+      "x-transports": ["http4s"],
+      "parameters": [
+        { "$ref": "#/components/parameters/GameId" }
+      ],
+      "get": {
+        "operationId": "passDebug",
+        "security": [{ "bearerInAuthentication": [] }],
+        "summary": "Pass, with debug information",
+        "description": "As `/pass/{gameId}`, with `debug` echoing the request's headers, query and path.",
+        "responses": {
+          "200": { "$ref": "#/components/responses/MoveStatus" },
+          "400": { "$ref": "#/components/responses/MoveRejected" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "410": { "$ref": "#/components/responses/Gone" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/archived/{gameId}": {
+      "x-transports": ["http4s", "lambda"],
+      "parameters": [{ "$ref": "#/components/parameters/GameId" }],
+      "get": {
+        "operationId": "getArchivedGame",
+        "summary": "The archive of a finished game",
+        "responses": {
+          "200": {
+            "description": "http4s only: the game from the server's local archive. The body is the JSON of the saved game, sent as text/plain.",
+            "content": {
+              "text/plain": {
+                "schema": { "$ref": "#/components/schemas/SaveGame" }
+              }
+            }
+          },
+          "302": {
+            "description": "A redirect to a short-lived pre-signed S3 URL of the archive. http4s answers it when the game is not in its local archive and S3 is configured.",
+            "headers": {
+              "Location": {
+                "description": "The pre-signed URL.",
+                "schema": { "type": "string", "format": "uri" }
+              }
+            }
+          },
+          "404": {
+            "description": "The game has no archive. http4s: text/plain `Game <id> not found in archive`; Lambda: `{\"error\": \"no archive of game <id>\"}`, or the error object of a game that does not exist when no game store is configured.",
+            "content": {
+              "text/plain": { "schema": { "type": "string" } },
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LambdaError" }
+              }
+            }
+          },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerInAuthentication": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authentication",
+        "description": "`Bearer <token>`, with the token from `/register`. The header is `Authentication`, not `Authorization`."
+      }
+    },
+    "parameters": {
+      "GameId": {
+        "name": "gameId",
+        "in": "path",
+        "required": true,
+        "description": "The game id: six base-62 digits. A segment of another form matches no route.",
+        "schema": { "type": "string", "pattern": "^[0-9A-Za-z]{6}$" }
+      },
+      "X": {
+        "name": "x",
+        "in": "path",
+        "required": true,
+        "description": "The x coordinate, from 1 to the board size.",
+        "schema": { "type": "integer", "format": "int32" }
+      },
+      "Y": {
+        "name": "y",
+        "in": "path",
+        "required": true,
+        "description": "The y coordinate, from 1 to the board size.",
+        "schema": { "type": "integer", "format": "int32" }
+      },
+      "Z": {
+        "name": "z",
+        "in": "path",
+        "required": true,
+        "description": "The z coordinate, from 1 to the board size.",
+        "schema": { "type": "integer", "format": "int32" }
+      }
+    },
+    "responses": {
+      "Status": {
+        "description": "The state of the game.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/StatusResponse" }
+          }
+        }
+      },
+      "MoveStatus": {
+        "description": "The move was made: the game after it, with the mover's next possible moves and `ready` false.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/StatusResponse" }
+          }
+        }
+      },
+      "BadRequest": {
+        "description": "The request was rejected: a bad board size or komi, a bad or already registered color.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorBody" }
+          }
+        }
+      },
+      "MoveRejected": {
+        "description": "It is not the player's turn, or the move is illegal (outside the board, occupied, suicide, ko).",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorBody" }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "The token is missing, malformed or not registered in the game. http4s sends no body.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/LambdaError" }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "The game does not exist.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorBody" }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "Lambda only: the move lost a race with another request; refetch the status.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/LambdaError" }
+          }
+        }
+      },
+      "Gone": {
+        "description": "The game is over.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorBody" }
+          }
+        }
+      },
+      "TooManyRequests": {
+        "description": "http4s only: more than 10 requests to `/new` and `/register` from this IP in the last minute. No body."
+      },
+      "InternalServerError": {
+        "description": "An unexpected error, such as a failing game store or a coordinate below 1. Lambda does not echo the details of an unexpected error: `{\"error\": \"internal error\"}`.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorBody" }
+          }
+        }
+      },
+      "ServiceUnavailable": {
+        "description": "Lambda only: no game store is configured, so the server accepts no writes.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/LambdaError" }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ErrorBody": {
+        "description": "http4s answers the message as a JSON string, Lambda as an `{\"error\": ...}` object.",
+        "oneOf": [
+          { "type": "string" },
+          { "$ref": "#/components/schemas/LambdaError" }
+        ]
+      },
+      "LambdaError": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "The exception's class and message (`BadBoardSize: 1 is too small`); `unauthorized` for a 401 and `internal error` for an unexpected error."
+          }
+        }
+      },
+      "Color": {
+        "type": "object",
+        "required": ["color"],
+        "properties": {
+          "color": {
+            "type": "string",
+            "enum": ["@", "O", " ", "·"],
+            "description": "`@` black, `O` white, ` ` an empty point, `·` a point outside the board."
+          }
+        }
+      },
+      "Position": {
+        "type": "object",
+        "required": ["x", "y", "z"],
+        "properties": {
+          "x": { "type": "integer", "format": "int32", "minimum": 1 },
+          "y": { "type": "integer", "format": "int32", "minimum": 1 },
+          "z": { "type": "integer", "format": "int32", "minimum": 1 }
+        }
+      },
+      "Move": {
+        "type": "object",
+        "required": ["position", "color"],
+        "properties": {
+          "position": { "$ref": "#/components/schemas/Position" },
+          "color": { "$ref": "#/components/schemas/Color" }
+        }
+      },
+      "Pass": {
+        "type": "object",
+        "required": ["pass", "color"],
+        "properties": {
+          "pass": { "type": "boolean", "const": true },
+          "color": { "$ref": "#/components/schemas/Color" }
+        }
+      },
+      "Goban": {
+        "type": "object",
+        "required": ["size", "stones"],
+        "properties": {
+          "size": { "type": "integer", "format": "int32" },
+          "stones": {
+            "type": "array",
+            "description": "One string per z level, its rows (y) separated by newlines, one color character per x.",
+            "items": { "type": "string" }
+          }
+        }
+      },
+      "Game": {
+        "type": "object",
+        "required": ["size", "goban", "moves", "captures", "komi"],
+        "properties": {
+          "size": { "type": "integer", "format": "int32" },
+          "goban": { "$ref": "#/components/schemas/Goban" },
+          "moves": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                { "$ref": "#/components/schemas/Move" },
+                { "$ref": "#/components/schemas/Pass" }
+              ]
+            }
+          },
+          "captures": {
+            "type": "object",
+            "description": "The stones captured, keyed by the index of the capturing move in `moves`.",
+            "additionalProperties": {
+              "type": "array",
+              "items": { "$ref": "#/components/schemas/Move" }
+            }
+          },
+          "komi": { "type": "number" }
+        }
+      },
+      "RequestInfo": {
+        "type": "object",
+        "description": "The request as the server saw it, in the `/d` debug variants with a bearer token; otherwise empty headers and empty strings.",
+        "required": ["headers", "query", "pathInfo"],
+        "properties": {
+          "headers": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
+          "query": { "type": "string" },
+          "pathInfo": { "type": "string" }
+        }
+      },
+      "GameCreatedResponse": {
+        "type": "object",
+        "required": ["id", "size"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[0-9A-Za-z]{6}$" },
+          "size": { "type": "integer", "format": "int32" }
+        }
+      },
+      "PlayerRegisteredResponse": {
+        "type": "object",
+        "required": ["game", "color", "authToken", "ready", "debug"],
+        "properties": {
+          "game": { "$ref": "#/components/schemas/Game" },
+          "color": { "$ref": "#/components/schemas/Color" },
+          "authToken": {
+            "type": "string",
+            "pattern": "^[0-9A-Za-z]{10}$",
+            "description": "The bearer token for the `Authentication` header."
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "True when black registers after white, so black can move at once."
+          },
+          "debug": { "$ref": "#/components/schemas/RequestInfo" }
+        }
+      },
+      "StatusResponse": {
+        "type": "object",
+        "required": ["game", "moves", "ready", "over", "playerColor", "debug"],
+        "properties": {
+          "game": { "$ref": "#/components/schemas/Game" },
+          "moves": {
+            "type": "array",
+            "description": "The positions the authenticated player can play.",
+            "items": { "$ref": "#/components/schemas/Position" }
+          },
+          "ready": { "type": "boolean" },
+          "over": { "type": "boolean" },
+          "winner": {
+            "$ref": "#/components/schemas/Color",
+            "description": "Present if and only if `over` is true."
+          },
+          "playerColor": {
+            "description": "The color of the authenticated player; null without one.",
+            "oneOf": [
+              { "$ref": "#/components/schemas/Color" },
+              { "type": "null" }
+            ]
+          },
+          "debug": { "$ref": "#/components/schemas/RequestInfo" }
+        }
+      },
+      "OpenGame": {
+        "type": "object",
+        "required": ["id", "komi"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[0-9A-Za-z]{6}$" },
+          "komi": { "type": "number" }
+        }
+      },
+      "OpenGamesResponse": {
+        "type": "object",
+        "required": ["ids", "games"],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "description": "The ids of `games`, in the same order.",
+            "items": { "type": "string" }
+          },
+          "games": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/OpenGame" }
+          }
+        }
+      },
+      "Player": {
+        "type": "object",
+        "required": ["color", "gameId"],
+        "properties": {
+          "color": { "$ref": "#/components/schemas/Color" },
+          "gameId": { "type": "string" }
+        }
+      },
+      "SaveGame": {
+        "type": "object",
+        "required": ["game", "players"],
+        "properties": {
+          "game": { "$ref": "#/components/schemas/Game" },
+          "players": {
+            "type": "object",
+            "description": "The players keyed by their color character.",
+            "additionalProperties": { "$ref": "#/components/schemas/Player" }
+          }
+        }
+      }
+    }
+  }
+}

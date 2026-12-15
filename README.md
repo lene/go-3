@@ -60,6 +60,12 @@ Depending on your Docker configuration, the `--net=host` may be necessary or not
 $ go-server [--port $PORT] [--save-dir $SAVE_DIR]
 ```
 
+### HTTP API
+
+[`docs/openapi.json`](docs/openapi.json) describes the server's HTTP API as an OpenAPI 3.1
+document, for the http4s server and the AWS Lambda deployment, including where the two differ.
+`TestOpenApiContract` checks that both route exactly the paths it lists.
+
 ## Client
 
 ### Docker
