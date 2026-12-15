@@ -96,7 +96,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-jvm
         with:
-          cache-group: full
+          engine: true
       - run: ci/sbt-retry.sh test
       - name: Publish test report
         if: always()
@@ -127,7 +127,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-jvm
         with:
-          cache-group: full
+          engine: true
       - name: Download coverage of last successful master build
         uses: dawidd6/action-download-artifact@a92c7ae74cf1df8810783758581e485ac3aaa309 # v28
         with:
@@ -177,7 +177,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-jvm
         with:
-          cache-group: full
+          engine: true
       - name: Download warning count of last successful master build
         uses: dawidd6/action-download-artifact@a92c7ae74cf1df8810783758581e485ac3aaa309 # v28
         with:
@@ -224,7 +224,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-jvm
         with:
-          cache-group: full
+          engine: true
       - run: ci/sbt-retry.sh compile
       - name: Run benchmark and check user time
         run: |
@@ -593,7 +593,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-jvm
         with:
-          cache-group: full
-      # resolves every dependency with retries, so that the action's own sbt finds them cached
-      - run: ci/sbt-retry.sh update
+          engine: true
       - uses: scalacenter/sbt-dependency-submission@7b2f7e1418cb4a77fee99f9eb07c3f7577b9a867 # v3

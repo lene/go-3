@@ -781,9 +781,10 @@ download error the script waits 2, 5 and 10 minutes and tries again; a compile e
 test fails at once. The `CI scripts` job runs its self-test (`ci/test-sbt-retry.sh`) and fails
 on an sbt step that does not use it. `.github/actions/setup-jvm` caches the coursier, ivy and sbt
 directories with `coursier/cache-action`, which falls back to the newest earlier cache, so a PR
-that bumps the version in `build.sbt` starts from master's cache. Jobs share one cache per
-`cache-group` input: `full` for those that resolve the engine (its ONNX Runtime jar dominates),
-`root` for the rest; a cache per job would overflow the repository's 10 GB cache limit.
+that bumps the version in `build.sbt` starts from master's cache. All jobs share one cache, and
+only those with the `engine: true` input save it: they resolve every dependency, ONNX Runtime
+included, in a retried `update` step before their tests. A job that saved a smaller cache would
+spoil the fallback, which takes any `coursier-` cache of the PR before trying master's.
 
 ## Testing and development workflow
 
