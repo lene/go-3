@@ -24,7 +24,7 @@ val ValidGameId = "ABCDEF"
 /** A bearer token of the form the server gives out, which the log lines must not show in full. */
 val TestToken = "abcdEFGHIJ"
 
-/** A client of the player of [[TestToken]] in game [[ValidGameId]], for the lines it is shown in. */
+/** A client of the player of [[TestToken]] in game [[ValidGameId]], for the lines it shows. */
 def tokenClient(serverURL: String): BaseClient =
   BaseClient(serverURL, ValidGameId, Some(TestToken), None)
 
