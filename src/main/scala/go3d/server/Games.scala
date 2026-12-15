@@ -3,6 +3,7 @@ package go3d.server
 import com.typesafe.scalalogging.Logger
 import go3d.Color
 import go3d.Game
+import go3d.GameOver
 import go3d.server.aws.S3Client
 import go3d.server.given // Circe encoders for SaveGame serialisation
 import io.circe.parser._
@@ -33,12 +34,13 @@ object Games:
     */
   @SuppressWarnings(Array("org.wartremover.warts.Throw"))
   def apply(gameId: String): Game =
-    activeGame(gameId).orElse(
-      fileIO.flatMap(io => io.loadArchivedGame(gameId).toOption).map(_.game)
-    ).getOrElse(throw NoSuchElementException(gameId))
+    activeGame(gameId).orElse(archivedGame(gameId)).getOrElse(throw NoSuchElementException(gameId))
 
   /** The game while it is active; None for an unknown game and once it is archived or deleted. */
   def activeGame(gameId: String): Option[Game] = activeGames.get(gameId).map(_.get())
+
+  private def archivedGame(gameId: String): Option[Game] =
+    fileIO.flatMap(io => io.loadArchivedGame(gameId).toOption).map(_.game)
 
   def loadGames(baseDir: String): Unit =
     // logger declared locally to avoid conflict with slf4j.Logger.ROOT_LOGGER_NAME in TestServer
@@ -64,8 +66,12 @@ object Games:
       gameId
     }
 
+  /** Registers a black or white player in the active game `gameId`. An unknown game fails with
+    * [[NonexistentGame]] and an archived one with [[GameOver]], and neither registers a player.
+    */
   def registerPlayer(gameId: String, color: Color): Try[Unit] =
-    Players.register(gameId, color)
+    if activeGames.contains(gameId) then Players.register(gameId, color)
+    else Failure(archivedGame(gameId).fold[Throwable](NonexistentGame(gameId, List()))(GameOver(_)))
 
   /** Add or update a game (thread-safe).
     * Use this for restoring games from disk or updating after moves.

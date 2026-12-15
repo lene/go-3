@@ -96,14 +96,14 @@
           "name": "color",
           "in": "path",
           "required": true,
-          "description": "The first character is the color, the rest of the segment is ignored: `@` black, `O` white. The other stone characters ` ` and `·` are routed and answered with 400; a segment starting with any other character matches no route.",
+          "description": "The first character is the color, the rest of the segment is ignored: `@` black, `O` white. The other stone characters ` ` and `·` are routed and answered with 400; a segment starting with any other character matches no route. http4s answers an empty segment (`/register/{gameId}/`) with a 500.",
           "schema": { "type": "string", "pattern": "^[@O ·]" }
         }
       ],
       "get": {
         "operationId": "registerPlayer",
         "summary": "Join a game as black or white",
-        "description": "The response carries the bearer token for `/set`, `/pass` and `/status`. On http4s, registering in a game that does not exist answers 404 but still reserves the color for that id, so a second request for the color answers 400.",
+        "description": "The response carries the bearer token for `/set`, `/pass` and `/status`. Registering in a game that does not exist answers 404 and in a finished one 410, and neither registers a player or a token.",
         "responses": {
           "200": {
             "description": "The player was registered.",
@@ -422,7 +422,7 @@
         "description": "http4s only: more than 10 requests to `/new` and `/register` from this IP in the last minute. No body."
       },
       "InternalServerError": {
-        "description": "An unexpected error, such as a failing game store or a coordinate below 1. Lambda does not echo the details of an unexpected error: `{\"error\": \"internal error\"}`.",
+        "description": "An unexpected error, such as a failing game store. Lambda does not echo the details of an unexpected error: `{\"error\": \"internal error\"}`.",
         "content": {
           "application/json": {
             "schema": { "$ref": "#/components/schemas/ErrorBody" }

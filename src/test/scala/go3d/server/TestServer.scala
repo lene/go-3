@@ -780,6 +780,18 @@ class TestServer:
     if moves < count && System.currentTimeMillis() < deadline then
       awaitMoves(gameId, count, deadline)
 
+  @Test def testRegisterInArchivedGameIsGoneAndRegistersNobody(): Unit =
+    val gameData: GameData = setUpGame(3)
+    gameData.pass(Black)
+    gameData.pass(White)
+    for color <- List("@", "O") do
+      assertFailsWithStatus(
+        s"http://localhost:$TestPort/register/${gameData.id}/$color",
+        Status.Gone.code
+      )
+    Assertions.assertEquals(None, Players.get(gameData.id))
+    Assertions.assertFalse(Tokens.allTokens.values.exists(_.gameId == gameData.id))
+
   @Test def testCursorPositioningInRealGame(): Unit =
     import go3d.client.gdx.playerLastMove
     val gameData: GameData = setUpGame(3)
