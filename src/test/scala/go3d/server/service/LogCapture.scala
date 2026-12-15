@@ -1,11 +1,12 @@
 package go3d.server.service
 
-import ch.qos.logback.classic.{Level, Logger}
+import ch.qos.logback.classic.{Level, LoggerContext}
 import ch.qos.logback.classic.spi.ILoggingEvent
-import ch.qos.logback.core.read.ListAppender
+import ch.qos.logback.core.UnsynchronizedAppenderBase
 import org.junit.jupiter.api.Assertions
 import org.slf4j.LoggerFactory
 
+import java.util.concurrent.{ConcurrentLinkedQueue, CopyOnWriteArrayList}
 import scala.annotation.tailrec
 import scala.jdk.CollectionConverters.*
 
@@ -16,26 +17,44 @@ object LogCapture:
     * for its own message instead of counting them.
     */
   def errorsDuring[T](loggerClass: Class[?])(action: => T): (T, List[String]) =
-    val logger = logbackLogger(loggerClass, attemptsLeft = 500)
-    val appender = ListAppender[ILoggingEvent]()
-    appender.start()
-    logger.addAppender(appender)
-    try
-      val result = action
-      val errors = appender.list.asScala.toList.filter(_.getLevel == Level.ERROR)
-      (result, errors.map(_.getFormattedMessage))
-    finally
-      val _ = logger.detachAppender(appender)
+    messagesDuring(loggerClass.getName, Level.ERROR)(action)
 
-  /** The logback logger of `loggerClass`. While SLF4J is still initialising, which a suite running
-    * in parallel can be doing, it hands out a substitute logger (this failed a test in #183), so
-    * wait for the real one, for at most 5 seconds.
+  /** The result of `action` and the messages that the logger `loggerName` logged at `level` while
+    * it ran; as in [[errorsDuring]], a caller looks for its own message.
+    */
+  def messagesDuring[T](loggerName: String, level: Level)(action: => T): (T, List[String]) =
+    awaitLogback(attemptsLeft = 500)
+    val events = ConcurrentLinkedQueue[ILoggingEvent]()
+    val listener: ILoggingEvent => Unit = event =>
+      if event.getLoggerName == loggerName && event.getLevel == level then events.add(event)
+    listeners.add(listener)
+    val result =
+      try action
+      finally
+        val _ = listeners.remove(listener)
+    (result, events.asScala.toList.map(_.getFormattedMessage))
+
+  /** The captures running now. Logback cannot attach an appender for each capture: when another
+    * thread logs through the same logger at that moment, its cached appender array can miss the new
+    * one until the next change. So logback-test.xml attaches one [[CapturingAppender]] for good.
+    */
+  private val listeners = CopyOnWriteArrayList[ILoggingEvent => Unit]()
+
+  private[service] def publish(event: ILoggingEvent): Unit = listeners.forEach(_(event))
+
+  /** Waits until SLF4J hands out logback's loggers. While it is still initialising, which a suite
+    * running in parallel can be doing, it queues the events and replays them later, after the
+    * capture (this failed a test in #183); waits for at most 5 seconds.
     */
   @tailrec
-  private def logbackLogger(loggerClass: Class[?], attemptsLeft: Int): Logger =
-    LoggerFactory.getLogger(loggerClass) match
-      case logger: Logger => logger
+  private def awaitLogback(attemptsLeft: Int): Unit =
+    LoggerFactory.getILoggerFactory match
+      case _: LoggerContext => ()
       case _ if attemptsLeft > 0 =>
         Thread.sleep(10)
-        logbackLogger(loggerClass, attemptsLeft - 1)
-      case other => Assertions.fail(s"not a logback logger: $other")
+        awaitLogback(attemptsLeft - 1)
+      case other => Assertions.fail(s"not logback's logger factory: $other")
+
+/** Hands every event to the running captures of [[LogCapture]]; attached in logback-test.xml. */
+class CapturingAppender extends UnsynchronizedAppenderBase[ILoggingEvent]:
+  override def append(event: ILoggingEvent): Unit = LogCapture.publish(event)

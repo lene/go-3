@@ -6,6 +6,22 @@ import org.scalatest.TryValues.*
 
 class TestSetStrategy:
 
+  @Test def testNamesAreTheStrategiesThatNarrowDownKnows(): Unit =
+    val game = Game.start(5).success.value
+    val possible = game.possibleMoves(Black)
+    SetStrategy.Names.foreach(name =>
+      Assertions.assertTrue(SetStrategy(5, Array(name)).narrowDown(possible, game).isSuccess, name)
+    )
+    val unknown = SetStrategy(5, Array("cheat")).narrowDown(possible, game)
+    Assertions.assertTrue(unknown.failure.exception.getMessage.contains("cheat"))
+
+  @Test def testChooseDrawsAKeptMoveAndPassesWhenNoneIsLeft(): Unit =
+    val game = Game.start(5).success.value
+    val strategy = SetStrategy(5, Array("closestToCenter"))
+    val chosen = strategy.choose(game.possibleMoves(Black), game, scala.util.Random(3L))
+    Assertions.assertEquals(Some(Position(3, 3, 3)), chosen.success.value)
+    Assertions.assertEquals(None, strategy.choose(Seq(), game, scala.util.Random(3L)).success.value)
+
   @Test def testBestBy(): Unit =
     checkBestBy(SetStrategy(3, Array("random")))
 

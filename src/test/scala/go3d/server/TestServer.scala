@@ -7,6 +7,10 @@ import org.http4s.Status
 
 import java.io.IOException
 import java.nio.file.Files
+import scala.annotation.tailrec
+import scala.concurrent.ExecutionContext.global
+import scala.concurrent.duration.DurationInt
+import scala.concurrent.{Await, Future}
 import scala.io.Source
 import scala.util.{Failure, Random, Success, Try}
 
@@ -16,6 +20,11 @@ import org.scalatest.TryValues.*
 import org.scalatest.OptionValues.*
 
 val TestPort = 64555
+// games and board size of the overlapping last moves: before saves were serialized, about one in
+// ten 7x7x7 games ended broken, and each of three runs of 30 games had some
+val OverlappingGames = 30
+val OverlappingSize = 7
+private val Timeout = 1.minute
 
 object TestServer:
 
@@ -718,6 +727,58 @@ class TestServer:
       s"${fileIO.getArchivedGames} does not contain ${gameData.id}"
     )
     Assertions.assertFalse(fileIO.getActiveGames.contains(gameData.id))
+
+  /** White's move and Black's last move right after it, as two bots play: Black's move ends and
+    * archives the game while White's move may still be saving it. The finished game stays
+    * loadable, which it was not when the two saves overlapped (a 404 for its status).
+    */
+  @Test def testLastMoveDuringSaveOfPreviousMoveLeavesFinishedGame(): Unit =
+    val before = gameBeforeLastTwoMoves(OverlappingSize)
+    val failures = (1 to OverlappingGames).flatMap(_ => overlapLastTwoMoves(before))
+    Assertions.assertEquals(List(), failures.toList)
+
+  /** Plays the last two moves after `before` overlapping, the first in another thread and the
+    * second as soon as the first is made; a description of what went wrong, if anything did.
+    */
+  private def overlapLastTwoMoves(before: Game): Option[String] =
+    RateLimiter.reset()
+    val gameData = setUpGame(before.size)
+    Games.add(gameData.id, before)
+    val previous = Future(Games.update(gameData.id)(_.makeMove(Pass(White))))(using global)
+    awaitMoves(gameData.id, before.moves.length + 1, System.currentTimeMillis() + Timeout.toMillis)
+    val lastMove = Move(fillingPosition(before, before.moves.length + 1), Black)
+    val last = Games.update(gameData.id)(_.makeMove(lastMove))
+    val previousResult = Await.result(previous, Timeout)
+    val status = Try(gameData.status(White))
+    val archived = Try(Games(gameData.id).moves.length)
+    val strayFile = fileIO.getActiveGames.contains(gameData.id)
+    if previousResult.isSuccess && last.isSuccess && status.toOption.exists(_.over) &&
+      archived == Success(before.moves.length + 2) && !strayFile
+    then None
+    else
+      val results = s"${previousResult.isSuccess}, ${last.isSuccess}"
+      val over = status.map(_.over)
+      Some(s"${gameData.id}: moves $results, over $over, archive $archived, stray $strayFile")
+
+  /** A game of `size` before its last two moves: Black fills the board in order while White
+    * passes, so that White's pass and Black's stone after it end the game by the number of moves.
+    */
+  private def gameBeforeLastTwoMoves(size: Int): Game =
+    val start = Game.start(size).success.value
+    (0 until size * size * size - 2).foldLeft(start) { (game, index) =>
+      if index % 2 == 0 then game.makeMove(Move(fillingPosition(game, index), Black)).success.value
+      else game.makeMove(Pass(White)).success.value
+    }
+
+  /** The point that Black takes at move `index` of [[gameBeforeLastTwoMoves]]. */
+  private def fillingPosition(game: Game, index: Int): Position =
+    game.goban.allPositions(index / 2)
+
+  /** Waits until the active game `gameId` has `count` moves, is no longer active, or `deadline`. */
+  @tailrec private def awaitMoves(gameId: String, count: Int, deadline: Long): Unit =
+    val moves = Games.activeGame(gameId).fold(count)(_.moves.length)
+    if moves < count && System.currentTimeMillis() < deadline then
+      awaitMoves(gameId, count, deadline)
 
   @Test def testRegisterInArchivedGameIsGoneAndRegistersNobody(): Unit =
     val gameData: GameData = setUpGame(3)

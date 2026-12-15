@@ -936,6 +936,41 @@ resource "aws_cloudwatch_query_definition" "lambda_baseline" {
   EOT
 }
 
+# Over the JSON access line that LambdaHandler logs per invocation (go3d.server.AccessLog): route
+# template, status, durationMs, coldStart and the source IP.
+resource "aws_cloudwatch_query_definition" "route_latency" {
+  name = "go3d/read/route-latency${local.name_suffix}"
+
+  log_group_names = [
+    aws_cloudwatch_log_group.lambda.name,
+  ]
+
+  query_string = <<-EOT
+    filter ispresent(route) and ispresent(durationMs)
+    | stats
+        pct(durationMs, 50) as duration_p50_ms,
+        pct(durationMs, 95) as duration_p95_ms,
+        max(durationMs) as duration_max_ms,
+        count(*) as requests
+      by route
+    | sort requests desc
+  EOT
+}
+
+resource "aws_cloudwatch_query_definition" "route_errors" {
+  name = "go3d/read/route-errors${local.name_suffix}"
+
+  log_group_names = [
+    aws_cloudwatch_log_group.lambda.name,
+  ]
+
+  query_string = <<-EOT
+    filter ispresent(route) and status >= 400
+    | stats count(*) as errors by route, status
+    | sort errors desc
+  EOT
+}
+
 # One page for the monitoring gates: API errors and latency, Lambda errors and duration,
 # DynamoDB throttles, system errors and latency, failed archives and (production) account spend.
 resource "aws_cloudwatch_dashboard" "go3d" {

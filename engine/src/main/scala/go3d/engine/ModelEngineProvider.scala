@@ -10,8 +10,10 @@ import scala.util.{Failure, Success, Try, Using}
 
 /** The strategy `model:<generation>`: a [[Search]] with generation `generation` of the game's
   * size from the model store, a local directory or `s3://<bucket>` ([[ModelBucket]]), whose
-  * model is downloaded with a client from `client`. Registered in `META-INF/services` for
-  * `BotClient` to find, which creates it with the AWS SDK's default chain.
+  * model is downloaded with a client from `client`. With a seed, the opening is sampled as in a
+  * match ([[SearchPlayer]]), so that the server games of a test match differ. Registered in
+  * `META-INF/services` for `BotClient` to find, which creates it with the AWS SDK's default
+  * chain.
   */
 final class ModelEngineProvider(client: () => S3Client) extends MoveEngineProvider
     with LazyLogging:
@@ -29,7 +31,9 @@ final class ModelEngineProvider(client: () => S3Client) extends MoveEngineProvid
       if model.komi != game.komi then
         val komi = s"was made at komi ${model.komi}, the game has komi ${game.komi}"
         logger.warn(s"model $location $komi")
-      Search(model, settings.simulations)
+      settings.seed.fold[MoveEngine](Search(model, settings.simulations))(seed =>
+        SeededEngine(SearchPlayer(model, settings.simulations), seed)
+      )
 
   /** Generation `generation` of `size` from the model store `store`, and where it came from. */
   private def load(store: String, size: Int, generation: Int): Try[(OnnxModel, String)] =

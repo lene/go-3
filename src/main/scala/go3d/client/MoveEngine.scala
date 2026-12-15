@@ -14,10 +14,15 @@ import scala.util.{Failure, Try}
 trait MoveEngine:
   def move(game: Game): Try[Move | Pass]
 
-/** The options of `BotClient` that a [[MoveEngine]] reads: the directory of the model store and
-  * the search simulations per move.
+/** The options of `BotClient` that a [[MoveEngine]] reads: the directory of the model store, the
+  * search simulations per move, and the seed of its random choices, if any.
   */
-final case class MoveEngineSettings(modelStore: String, simulations: Int)
+final case class MoveEngineSettings(modelStore: String, simulations: Int, seed: Option[Long])
+
+object MoveEngineSettings:
+  /** The settings of an engine without a seed, which makes no random choice. */
+  def apply(modelStore: String, simulations: Int): MoveEngineSettings =
+    MoveEngineSettings(modelStore, simulations, None)
 
 /** Creates the [[MoveEngine]] of a strategy such as `model:3`. Providers are found through
   * [[java.util.ServiceLoader]] by their [[prefix]], so the root project, which never depends on

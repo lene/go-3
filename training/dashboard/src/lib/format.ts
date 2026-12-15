@@ -1,6 +1,6 @@
 // What the page shows of the API's values.
 
-import type { Job, Progress, Relaunch, Run } from "./types";
+import type { Job, Progress, Relaunch, Run, TestJob } from "./types";
 
 export const NONE = "—";
 
@@ -63,7 +63,8 @@ export function canStop(run: Run): boolean {
   return run.running && !(run.stop_requested_at && run.kind === "local");
 }
 
-export function isActive(job: Job): boolean {
+/** Whether a job, a launch or a test match, is queued or running: it can still be stopped. */
+export function isActive(job: Pick<Job, "state"> | Pick<TestJob, "state">): boolean {
   return job.state === "queued" || job.state === "running";
 }
 

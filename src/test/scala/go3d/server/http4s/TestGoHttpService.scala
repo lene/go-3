@@ -1,8 +1,9 @@
 package go3d.server.http4s
 
 import go3d.server.{
-  GameCreatedResponse, Games, OpenGame, OpenGamesResponse, Players, RateLimiter, Tokens,
-  decodeOpenGamesResponse, IdGenerator, PlayerRegisteredResponse, StatusAssertions, StatusResponse,
+  AccessLogAssertions, GameCreatedResponse, Games, OpenGame, OpenGamesResponse, Players,
+  RateLimiter, Tokens, decodeOpenGamesResponse, IdGenerator, PlayerRegisteredResponse,
+  StatusAssertions, StatusResponse,
   decodeGameCreatedResponse, decodePlayerRegisteredResponse, decodeStatusResponse
 }
 import cats.effect.IO
@@ -48,6 +49,17 @@ class TestGoHttpService extends LazyLogging:
       classOf[IllegalArgumentException],
       () => GoHttpService(-1).server.use(_ => IO.unit).unsafeRunSync()
     )
+
+  @Test def testRunningServerWithInvalidHostThrows(): Unit =
+    Assertions.assertThrows(
+      classOf[IllegalArgumentException],
+      () => GoHttpService(0, "not a host").server.use(_ => IO.unit).unsafeRunSync()
+    )
+
+  @Test def testServerListensOnTheHostGiven(): Unit =
+    val address = GoHttpService(0, "127.0.0.1").server.use(server => IO(server.address))
+      .unsafeRunSync()
+    Assertions.assertEquals("127.0.0.1", address.host.toString)
 
   @Test def testHealth(): Unit =
     val actual = runRequest(uri"/health")
@@ -432,6 +444,31 @@ class TestGoHttpService extends LazyLogging:
     val blackToken = checkedRegisterPlayer(gameId, Black)
     checkedRegisterPlayer(gameId, White)
     StatusAssertions.assertNotOver(authorizedGet(s"/status/$gameId", blackToken))
+
+  @Test def testAccessLineHasTheRequestAndNoToken(): Unit =
+    val gameId = createGameWithId()
+    val blackToken = checkedRegisterPlayer(gameId, Black)
+    val ip = "203.0.113.7"
+    val headers = authHeader(blackToken).put(("X-Forwarded-For", ip))
+    val (response, lines) = AccessLogAssertions.accessLinesDuring(
+      goHttpService.httpApp.run(httpRequest(s"/status/$gameId", headers)).unsafeRunSync()
+    )
+    Assertions.assertEquals(Status.Ok, response.status)
+    Assertions.assertFalse(lines.exists(_.contains(blackToken)), lines.toString)
+    val line = AccessLogAssertions.lineFrom(ip, lines).hcursor
+    Assertions.assertEquals(Right("GET"), line.get[String]("method"))
+    Assertions.assertEquals(Right(s"/status/$gameId"), line.get[String]("path"))
+    Assertions.assertEquals(Right(200), line.get[Int]("status"))
+
+  @Test def testAccessLineHasTheStatusOfAnUnknownPath(): Unit =
+    val ip = "203.0.113.8"
+    val request = httpRequest("/nowhere", Headers(("X-Forwarded-For", ip)))
+    val (response, lines) = AccessLogAssertions.accessLinesDuring(
+      goHttpService.httpApp.run(request).unsafeRunSync()
+    )
+    Assertions.assertEquals(Status.NotFound, response.status)
+    val line = AccessLogAssertions.lineFrom(ip, lines).hcursor
+    Assertions.assertEquals(Right(404), line.get[Int]("status"))
 
   private def statusOf(path: String, headers: Headers): Status =
     goHttpService.httpApp.run(httpRequest(path, headers)).unsafeRunSync().status
