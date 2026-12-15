@@ -38,7 +38,7 @@ Managed resources:
   `GET /archived/{gameId}` and `GET /openGames`, throttled to
   `api_throttling_rate_limit` requests per second (burst `api_throttling_burst_limit`); clients
   over the limit get HTTP 429
-- CloudWatch log groups, alarms, the `go3d` dashboard and a Logs Insights baseline query
+- CloudWatch log groups, alarms, the `go3d` dashboard and Logs Insights queries (baseline, per-route latency and errors)
 - With `enable_write_routes`: the Lambda function `go3d-read-archive-recovery` (see Archive
   recovery) and the alarms on DynamoDB write operations
 
@@ -251,6 +251,14 @@ query definition for:
 - Lambda cold start p50, p95, p99, and max from `@initDuration`
 - Lambda warm duration p50, p95, p99, and max from `@duration`
 - Invocation report count
+
+The Lambda logs one JSON access line per invocation (`go3d.server.AccessLog`): `time`, `ip` (the
+`requestContext.identity.sourceIp` of the event), `method`, `path`, `route` (the route template,
+`unmatched` for none), `status`, `durationMs` and `coldStart` (true at the first invocation in the
+JVM). It never contains the `Authentication` header. Two query definitions read it:
+
+- `go3d/read/route-latency`: p50, p95 and max of `durationMs` and the request count per route
+- `go3d/read/route-errors`: the count of responses with status 400 or above per route and status
 
 Use CloudWatch metrics and alarms for:
 

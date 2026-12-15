@@ -3,6 +3,7 @@ package go3d.server
 import com.typesafe.scalalogging.Logger
 import go3d.Color
 import go3d.Game
+import go3d.GameOver
 import go3d.server.aws.S3Client
 import go3d.server.given // Circe encoders for SaveGame serialisation
 import io.circe.parser._
@@ -33,12 +34,13 @@ object Games:
     */
   @SuppressWarnings(Array("org.wartremover.warts.Throw"))
   def apply(gameId: String): Game =
-    activeGame(gameId).orElse(
-      fileIO.flatMap(io => io.loadArchivedGame(gameId).toOption).map(_.game)
-    ).getOrElse(throw NoSuchElementException(gameId))
+    activeGame(gameId).orElse(archivedGame(gameId)).getOrElse(throw NoSuchElementException(gameId))
 
   /** The game while it is active; None for an unknown game and once it is archived or deleted. */
   def activeGame(gameId: String): Option[Game] = activeGames.get(gameId).map(_.get())
+
+  private def archivedGame(gameId: String): Option[Game] =
+    fileIO.flatMap(io => io.loadArchivedGame(gameId).toOption).map(_.game)
 
   def loadGames(baseDir: String): Unit =
     // logger declared locally to avoid conflict with slf4j.Logger.ROOT_LOGGER_NAME in TestServer
@@ -64,8 +66,12 @@ object Games:
       gameId
     }
 
+  /** Registers a black or white player in the active game `gameId`. An unknown game fails with
+    * [[NonexistentGame]] and an archived one with [[GameOver]], and neither registers a player.
+    */
   def registerPlayer(gameId: String, color: Color): Try[Unit] =
-    Players.register(gameId, color)
+    if activeGames.contains(gameId) then Players.register(gameId, color)
+    else Failure(archivedGame(gameId).fold[Throwable](NonexistentGame(gameId, List()))(GameOver(_)))
 
   /** Add or update a game (thread-safe).
     * Use this for restoring games from disk or updating after moves.
@@ -75,8 +81,7 @@ object Games:
       case Some(state) => state.set(game) // Update existing
       case None => activeGames.put(gameId, new ConcurrentState(game)) // Create new
     lastActivity(gameId) = System.currentTimeMillis()
-    fileIO.foreach(_.saveGame(gameId))
-    if game.isOver then archive(gameId)
+    persist(gameId)
 
   /** Thread-safe atomic game update using a Try-returning function.
     *
@@ -90,8 +95,7 @@ object Games:
   def update(gameId: String)(f: Game => Try[Game]): Try[Game] =
     activeGames(gameId).update(f).map { newGame =>
       lastActivity(gameId) = System.currentTimeMillis()
-      fileIO.foreach(_.saveGame(gameId))
-      if newGame.isOver then archive(gameId)
+      persist(gameId)
       newGame
     }
 
@@ -134,10 +138,35 @@ object Games:
         archive(gameId)
     }
 
-  private def archive(gameId: String): Unit =
-    // logger declared inline to avoid conflict with slf4j.Logger.ROOT_LOGGER_NAME in TestServer
-    Logger(Games.getClass).info(s"Archiving $gameId")
+  /** Saves the game as it is now, and archives it if it is over.
+    *
+    * The opponent can move as soon as a move is made, while the move is still being saved, so the
+    * saves of two moves can overlap. Overlapping, the save of the earlier move could overwrite the
+    * later one, and its write could even mix into the file that the last move archives. So a game
+    * is saved by one thread at a time, always as it is then, and no more once it is archived. It
+    * is archived when the game that was saved is over: a move made meanwhile saves it again.
+    */
+  private def persist(gameId: String): Unit =
+    withActiveGameLocked(gameId) { state =>
+      val game = state.get()
+      fileIO.foreach(_.saveGame(gameId, game))
+      if game.isOver then archive(gameId)
+    }
+
+  /** Runs `body` with the state of the game if it is active, holding the lock of that state, and
+    * only while the game is still active once the lock is held.
+    */
+  private def withActiveGameLocked(gameId: String)(body: ConcurrentState[Game] => Unit): Unit =
     activeGames.get(gameId).foreach { state =>
+      state.synchronized {
+        if activeGames.get(gameId).exists(_ eq state) then body(state)
+      }
+    }
+
+  private def archive(gameId: String): Unit =
+    withActiveGameLocked(gameId) { state =>
+      // logger declared inline to avoid conflict with slf4j.Logger.ROOT_LOGGER_NAME in TestServer
+      Logger(Games.getClass).info(s"Archiving $gameId")
       val game = state.get()
       // archive first: removed before that, the game is unknown and its status a 404 meanwhile
       fileIO.foreach(io =>

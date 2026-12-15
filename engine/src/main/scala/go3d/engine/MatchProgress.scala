@@ -5,7 +5,7 @@ import io.circe.parser.parse
 import io.circe.{Decoder, HCursor, Json}
 
 import java.nio.charset.StandardCharsets
-import java.nio.file.{Files, Path, StandardCopyOption, StandardOpenOption}
+import java.nio.file.{Files, Path, StandardCopyOption}
 import scala.util.{Failure, Success, Try}
 
 /** The games of a match that finished, one JSON line per game in the candidate's directory
@@ -19,16 +19,8 @@ final class MatchProgress private (val path: Path, options: MatchOptions):
     * so each line is written whole under the lock of this file.
     */
   def append(number: Int, result: GameResult): Try[Unit] =
-    val line = MatchProgress.line(options, number, result).noSpaces
-    synchronized {
-      Try(Files.writeString(
-        path,
-        s"$line\n",
-        StandardCharsets.UTF_8,
-        StandardOpenOption.CREATE,
-        StandardOpenOption.APPEND
-      )).void
-    }
+    val line = MatchProgress.line(options, number, result)
+    synchronized(JsonLines.append(path, line))
 
 object MatchProgress:
   val FileName: String = "match-progress.jsonl"

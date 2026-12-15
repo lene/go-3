@@ -29,6 +29,13 @@ RELAUNCH_TRIES = 9
 MAX_RELAUNCHES = 20
 
 
+# the states of a job
+QUEUED, RUNNING, DONE, FAILED, STOPPED = "queued", "running", "done", "failed", "stopped"
+ACTIVE = (QUEUED, RUNNING)
+# the errors a job reports by their message alone; any other is a bug, reported with its type
+KNOWN_ERRORS: tuple[type[Exception], ...] = (cloud.CloudError, DashboardError, OSError)
+
+
 @dataclass
 class Job:
     """A launch or a relaunch in the worker thread, with the lines `cloud.py` reports."""
@@ -36,10 +43,31 @@ class Job:
     job_id: str
     kind: str
     description: str
-    state: str = "queued"
+    state: str = QUEUED
     lines: list[str] = field(default_factory=list)
     run_id: str | None = None
     error: str | None = None
+
+
+class Stopped(Exception):
+    """A job that was stopped before it ended."""
+
+
+def run_job(job: Job, action: Callable[[], None]) -> None:
+    """Run `action` as `job`: its state ends as done, stopped or failed with the error, and no
+    error ends the worker that runs it."""
+    job.state = RUNNING
+    try:
+        action()
+    except Stopped:
+        job.state = STOPPED
+    except KNOWN_ERRORS as error:
+        job.state, job.error = FAILED, str(error)
+    except Exception as error:  # a job's bug must not end the worker
+        traceback.print_exc()
+        job.state, job.error = FAILED, f"{type(error).__name__}: {error}"
+    else:
+        job.state = DONE
 
 
 @dataclass(frozen=True)
@@ -181,16 +209,7 @@ class Launches:
             job, action = self.work.get(timeout=timeout)
         except queue.Empty:
             return False
-        job.state = "running"
-        try:
-            action(job)
-        except (cloud.CloudError, DashboardError) as error:
-            job.state, job.error = "failed", str(error)
-        except Exception as error:  # a job's bug must not end the worker
-            traceback.print_exc()
-            job.state, job.error = "failed", f"{type(error).__name__}: {error}"
-        else:
-            job.state = "done"
+        run_job(job, lambda: action(job))
         return True
 
     def watch(self) -> None:
@@ -243,7 +262,7 @@ class Launches:
             cloud.start_host(options, self.aws, now, plan, job.lines.append)
         except Exception as error:
             # any failure is a try, so that none retries forever
-            known = isinstance(error, cloud.CloudError | DashboardError)
+            known = isinstance(error, KNOWN_ERRORS)
             message = str(error) if known else f"{type(error).__name__}: {error}"
             job.lines.append(f"relaunch failed: {message}")
             tries = settings.get("tries", 0) + 1

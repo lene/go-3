@@ -40,6 +40,7 @@ from go3d_training.dashboard import (
     serve,
 )
 from go3d_training.loop import LoopOptions
+from go3d_training.sources import TtlCache
 from go3d_training.store import generation_dir, match_log_path
 
 RUN_ID = "20261209T120000Z-7-be4b25e"
@@ -196,6 +197,27 @@ def test_a_region_that_cannot_be_asked_leaves_its_runs_unknown(board, aws) -> No
     shown = {run["run_id"]: run for run in board.runs_view()["runs"]}
     assert (shown[RUN_ID]["host_state"], shown[RUN_ID]["outcome"]) == ("unknown", "running")
     assert shown[other]["host_state"] == "terminated"
+
+
+def test_a_slow_fetch_of_one_key_does_not_hold_up_another(clock) -> None:
+    # a page waited for every listing of the bucket while the generations listed theirs
+    cache: TtlCache[str] = TtlCache(clock, 30)
+    started, release = threading.Event(), threading.Event()
+
+    def slow() -> str:
+        started.set()
+        release.wait(10)
+        return "slow"
+
+    waiting = threading.Thread(target=lambda: cache.get("slow", slow))
+    waiting.start()
+    assert started.wait(5)
+    begun = time.monotonic()
+    assert cache.get("other", lambda: "fast") == "fast"
+    assert time.monotonic() - begun < 1
+    release.set()
+    waiting.join(5)
+    assert cache.get("slow", lambda: "again") == "slow"
 
 
 def test_bucket_reads_are_cached_for_30_seconds(board, aws, clock) -> None:
@@ -753,6 +775,37 @@ def test_the_api_names_a_refusal(server, aws) -> None:
     assert "per-run limit" in json.loads(body)["error"]
 
 
+def test_the_generations_and_test_matches_are_served(server, config) -> None:
+    make_model(generation_dir(config.models, 5, 0))
+    make_model(generation_dir(config.models, 5, 1))
+    status, _, body = request(server, "GET", "/api/generations")
+    assert status == 200
+    sizes = {size["size"]: size for size in json.loads(body)["sizes"]}
+    assert [row["generation"] for row in sizes[5]["generations"]] == [0, 1]
+    # the fake AWS's bucket has generation 0 of size 7
+    assert [row["bucket"] for row in sizes[7]["generations"]] == [True]
+    test = {"size": 5, "generation": 1, "opponent": {"generation": 1}, "games": 2}
+    status, _, body = request(server, "POST", "/api/tests", test, POST)
+    assert (status, json.loads(body)) == (400, {"error": "generation 1 cannot play itself"})
+    test = {**test, "opponent": {"strategy": "closestToCenter"}, "simulations": 4}
+    status, _, body = request(server, "POST", "/api/tests", test, POST)
+    assert status == 200
+    job = json.loads(body)
+    assert (job["state"], job["request"]["opponent"]) == ("queued", {"strategy": "closestToCenter"})
+    status, _, body = request(server, "POST", f"/api/tests/{job['job_id']}/stop", {}, POST)
+    assert (status, json.loads(body)["state"]) == (200, "stopped")
+    status, _, body = request(server, "GET", "/api/tests")
+    view = json.loads(body)
+    assert [listed["job_id"] for listed in view["jobs"]] == [job["job_id"]]
+    assert view["replay_server"] == 'sbt "runMain go3d.server.GoServer --save-dir runs/test-games"'
+
+
+def test_the_defaults_name_the_strategies_of_a_test_match(board) -> None:
+    defaults = board.defaults()
+    assert "closestToCenter" in defaults["strategies"]
+    assert (defaults["max_games"], defaults["server_max_games"]) == (1000, 10)
+
+
 def test_a_post_needs_the_dashboards_header_and_json(server, aws) -> None:
     status, _, _ = request(server, "POST", "/api/prices", {}, {"Content-Type": "application/json"})
     assert status == 403
@@ -835,6 +888,48 @@ def test_main_serves_until_interrupted(monkeypatch, tmp_path, capsys) -> None:
     )
     assert served == [("127.0.0.1", port)]
     assert "auto-relaunch works only while the dashboard runs" in capsys.readouterr().out
+
+
+def test_main_runs_the_test_matches_with_its_options_and_stops_them(monkeypatch, tmp_path) -> None:
+    worked = threading.Event()
+    made: list[Any] = []
+
+    class SpyMatches(dashboard_module.TestMatches):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self.stopped = False
+            made.append(self)
+
+        def work_once(self, timeout: float | None = None) -> bool:
+            worked.set()
+            time.sleep(0.05)
+            return False
+
+        def stop_all(self) -> None:
+            self.stopped = True
+
+    def interrupted(self) -> None:
+        # the worker of the test matches runs while the dashboard serves
+        assert worked.wait(10)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(dashboard_module, "TestMatches", SpyMatches)
+    monkeypatch.setattr(dashboard_module.ThreadingHTTPServer, "serve_forever", interrupted)
+    options = ["--sbt", "sbt -batch", "--device", "cpu", "--parallel", "4"]
+    dashboard_module.main(
+        ["--port", "0", "--runs", str(tmp_path / "runs"), *options],
+        aws_factory=lambda p: BucketAws(),
+    )
+    [matches] = made
+    assert (matches.sbt, matches.device, matches.parallel) == ("sbt -batch", "cpu", 4)
+    assert matches.runs == (tmp_path / "runs").resolve()
+    assert matches.stopped
+
+
+@pytest.mark.parametrize("parallel", ["0", "-1", "x"])
+def test_main_refuses_a_parallel_that_is_not_positive(tmp_path, parallel) -> None:
+    with pytest.raises(SystemExit):
+        dashboard_module.main(["--runs", str(tmp_path / "runs"), "--parallel", parallel])
 
 
 def test_main_refuses_a_second_dashboard_on_the_same_runs(monkeypatch, tmp_path) -> None:
