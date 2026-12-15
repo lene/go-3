@@ -250,6 +250,27 @@ class TestBotClient:
     BotClient.parseArgs(gameArgs("--model-store", "store", "--simulations", "100")).success.value
     Assertions.assertEquals(MoveEngineSettings("store", 100), BotClient.engineSettings)
 
+  @Test def testSeedGoesToTheEngine(): Unit =
+    val _ = BotClient.parseArgs(gameArgs("--seed", "3")).success.value
+    Assertions.assertEquals(MoveEngineSettings("models", 800, Some(3L)), BotClient.engineSettings)
+    val _ = BotClient.parseArgs(gameArgs()).success.value
+    Assertions.assertEquals(None, BotClient.engineSettings.seed)
+
+  @Test def testSeedMakesTheSameRandomMoves(): Unit =
+    val moves = (1 to 3).flatMap(x => (1 to 3).map(Position(x, _, 1))).toList
+    val status = mockStatus(ready = true, moves = moves)
+    def played(seed: String): List[String] =
+      val _ = BotClient.parseArgs(gameArgs("--seed", seed)).success.value
+      val client = new RecordingClient
+      (1 to 6).foreach(_ =>
+        BotClient.makeOneMove(client, status, BotClient.heuristicChoice(None)).success.value
+      )
+      client.sent
+    Assertions.assertEquals(played("3"), played("3"))
+    Assertions.assertNotEquals(played("3"), played("4"))
+    // the seed of later tests' bots is not this one
+    val _ = BotClient.parseArgs(gameArgs()).success.value
+
   @Test def testSimulationsMustBePositive(): Unit =
     assertParseFails(classOf[ValidationFailure], BotClient.parseArgs, gameArgs(SimOpt, "0")*)
 

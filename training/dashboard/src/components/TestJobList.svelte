@@ -1,0 +1,51 @@
+<script lang="ts">
+  import { canStopTest, jobResult } from "../lib/evaluation";
+  import type { TestsView } from "../lib/types";
+
+  interface Props {
+    view: TestsView | null;
+    error: string | null;
+    onstop: (jobId: string) => void;
+  }
+
+  let { view, error, onstop }: Props = $props();
+</script>
+
+{#if view?.jobs.length || error}
+  <section>
+    <h2>Test matches</h2>
+    {#if error}<p class="error">{error}</p>{/if}
+    {#each view?.jobs ?? [] as job (job.job_id)}
+      {#if canStopTest(job)}
+        <button class="danger" onclick={() => onstop(job.job_id)}>stop</button>
+      {/if}
+      <details open={canStopTest(job)}>
+        <summary>{job.description}: <strong>{job.state}</strong>, {jobResult(job)}</summary>
+        {#if job.error}<pre class="error">{job.error}</pre>{/if}
+        {#if job.games.length}
+          <p>
+            Replay a game: serve the saved games with <code>{view?.replay_server}</code> in the
+            repository root, then:
+          </p>
+          <table>
+            <thead>
+              <tr><th>game</th><th>id</th><th>generation</th><th>result</th><th>replay</th></tr>
+            </thead>
+            <tbody>
+              {#each job.games as game (game.game_id)}
+                <tr>
+                  <td>{game.number}</td>
+                  <td>{game.game_id}</td>
+                  <td>{game.player_is_black ? "Black" : "White"}</td>
+                  <td>{game.player_won === null ? "playing" : game.player_won ? "won" : "lost"}</td>
+                  <td><code>{game.replay}</code></td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {/if}
+        {#if job.lines.length}<pre>{job.lines.join("\n")}</pre>{/if}
+      </details>
+    {/each}
+  </section>
+{/if}

@@ -15,7 +15,7 @@ import requests.RequestFailedException
 import java.security.SecureRandom
 import java.util.NoSuchElementException
 import scala.annotation.tailrec
-import scala.util.{Failure, Success, Try}
+import scala.util.{Failure, Random, Success, Try}
 
 class BotClientCLIConf(arguments: Seq[String]) extends ScallopConf(arguments):
   val size = opt[Int](required = false)
@@ -32,6 +32,7 @@ class BotClientCLIConf(arguments: Seq[String]) extends ScallopConf(arguments):
   val modelStore = opt[String](required = false, default = Some(BotClient.DefaultModelStore))
   val simulations =
     opt[Int](required = false, default = Some(BotClient.DefaultSimulations), validate = _ > 0)
+  val seed = opt[Long](required = false)
   requireOne(size, gameId)
   mutuallyExclusive(url, server)
   mutuallyExclusive(url, port)
@@ -59,7 +60,10 @@ object BotClient extends Client with LazyLogging:
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private[client] var pollIntervalMs: Int = 10
   var executionTimes: List[Long] = List()
-  private val random: SecureRandom = SecureRandom()
+  // set from --seed, like the other options kept in this object: a seeded bot plays the same
+  // game against the same moves, as the test matches of the training dashboard need
+  @SuppressWarnings(Array("org.wartremover.warts.Var"))
+  private[client] var random: Random = Random(SecureRandom())
   private[client] var strategies: Array[String] = Array()
   private var maxThinkingTimeMs: Int = 0
   private var parallel: Boolean = false
@@ -81,6 +85,9 @@ object BotClient extends Client with LazyLogging:
   /// needs the engine on the classpath: sbt "engine/runMain go3d.client.BotClient ..."
   /// --model-store is the directory of the model generations (default models) or s3://<bucket>,
   /// --simulations the search simulations per move (default 800)
+  /// --seed N draws the moves of the strategies from a generator of seed N, and a model samples its
+  /// opening moves from the root visits with it, as in a match (default: unseeded, a model plays
+  /// its most visited moves)
 
   /// A game that ends without an error exits with code 0, as one that ends on a move does.
   override def main(args: Array[String]): Unit =
@@ -201,7 +208,9 @@ object BotClient extends Client with LazyLogging:
       maxThinkingTimeMs = conf.maxThinkingTimeMs()
       parallel = conf.parallel()
       pollIntervalMs = conf.pollIntervalMs()
-      engineSettings = MoveEngineSettings(conf.modelStore(), conf.simulations())
+      engineSettings =
+        MoveEngineSettings(conf.modelStore(), conf.simulations(), conf.seed.toOption)
+      random = conf.seed.toOption.fold(Random(SecureRandom()))(Random(_))
       Client.serverUrl(conf.url.toOption, conf.server.toOption, conf.port.toOption)
         .flatMap(connect(conf, _))
     }

@@ -20,12 +20,20 @@ from pathlib import Path
 from typing import Any
 
 from go3d_training import cloud, loop, runs
+from go3d_training.store import match_log_path
 
 # what the page polls is read from the bucket at most this often
 CACHE_SECONDS = 30
 # a host is looked up until this long after its deadline; its schedule has terminated it then
 HOST_LOOKUP_MARGIN = cloud.TERMINATE_GRACE + timedelta(minutes=10)
 RUN_ID = re.compile(r"[0-9A-Za-z-]{1,80}")
+# a cloud host mirrors its store there, the generations that are not published yet among them
+STATE_PREFIX = "training/state"
+
+
+def state_match_log_key(size: int) -> str:
+    """The key of a size's match log in the cloud state of the bucket."""
+    return f"{STATE_PREFIX}/{size}/models/{match_log_path(Path(), size).name}"
 
 
 class DashboardError(Exception):

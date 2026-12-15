@@ -1,11 +1,12 @@
 package go3d.engine
 
-import go3d.{Game, Move, Pass}
+import go3d.{Black, Game, Move, Pass}
 import go3d.client.{MoveEngine, MoveEngineError, MoveEngineSettings}
 import org.junit.jupiter.api.{Assertions, Test}
 import org.scalatest.TryValues.*
 
 import java.nio.file.Files
+import scala.annotation.tailrec
 
 class TestModelEngineProvider:
 
@@ -49,3 +50,33 @@ class TestModelEngineProvider:
   @Test def testGenerationMustBeANumber(): Unit =
     Assertions.assertTrue(errorMessage("model:x", Game.start(5).success.value).contains("model:x"))
     Assertions.assertTrue(errorMessage("model:-1", Game.start(5).success.value).contains("-1"))
+
+  /** The opening of a game between two seeded model bots, Black of `seed`, White of `seed + 1`. */
+  private def seededOpening(seed: Long): Seq[Move | Pass] =
+    val start = Game.start(5, 4.5).success.value
+    def engine(of: Long) =
+      MoveEngine.create("model:0", MoveEngineSettings(fixtureStore.toString, 4, Some(of)), start)
+        .success.value
+    val (black, white) = (engine(seed), engine(seed + 1))
+    @tailrec def play(game: Game): Game =
+      if game.moves.length >= SelfPlayGame.openingMoves(5) then game
+      else
+        val engine = if game.moveColor == Black then black else white
+        play(game.makeMove(engine.move(game).success.value).success.value)
+    play(start).moves.toList
+
+  @Test def testSeededModelBotsSampleTheirOpeningFromTheSeed(): Unit =
+    Assertions.assertEquals(seededOpening(3), seededOpening(3))
+    Assertions.assertNotEquals(seededOpening(3), seededOpening(5))
+
+  @Test def testSeededEngineMovesAreThoseOfASearchPlayer(): Unit =
+    val game = Game.start(5, 4.5).success.value
+    val seeded = MoveEngine.create(
+      "model:0",
+      MoveEngineSettings(fixtureStore.toString, 4, Some(7L)),
+      game
+    ).success.value
+    val model = OnnxModel.load(fixtureModelPath, 5).success.value
+    val expected = SearchPlayer(model, 4).move(game, scala.util.Random(7L)).success.value
+    model.close()
+    Assertions.assertEquals(expected, seeded.move(game).success.value)

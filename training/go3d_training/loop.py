@@ -270,7 +270,7 @@ def next_step(options: LoopOptions) -> Step:
 
 def command(step: Step, options: LoopOptions) -> Command:
     """The process that runs `step` with `options`."""
-    models = _absolute(options.models)
+    models = absolute(options.models)
     common = ["--size", str(options.size), "--generation", str(step.generation)]
     engine = [
         *("--simulations", str(options.simulations), "--parallel", str(options.parallel)),
@@ -278,11 +278,11 @@ def command(step: Step, options: LoopOptions) -> Command:
     ]
     match step:
         case SelfPlayStep(seed=seed):
-            out = _absolute(options.records)
+            out = absolute(options.records)
             games = ["--games", str(options.selfplay_games), "--seed", str(seed)]
             return _engine(step, options, "SelfPlay", [*common, *games, *engine, "--out", out])
         case TrainStep():
-            records = _absolute(options.records)
+            records = absolute(options.records)
             stores = ["--models", models, "--records", records, "--device", options.device]
             return Command(step, [sys.executable, "-m", TRAINING_MODULE, *common, *stores], None)
         case MatchStep(attempt=attempt):
@@ -294,7 +294,7 @@ def command(step: Step, options: LoopOptions) -> Command:
             return _engine(step, options, "PublishModels", publish)
 
 
-def _absolute(path: Path) -> str:
+def absolute(path: Path) -> str:
     """`path` as the JVM gets it in an sbt command, which splits its arguments at spaces."""
     absolute = str(path.resolve())
     if any(character.isspace() for character in absolute):
@@ -302,11 +302,16 @@ def _absolute(path: Path) -> str:
     return absolute
 
 
+def engine_command(sbt: str, main: str, args: Sequence[str]) -> list[str]:
+    """The command that runs `go3d.engine.<main>` with `args` through `sbt`, in the repository
+    root; sbt takes the program and its arguments as one argument."""
+    return [*shlex.split(sbt), " ".join([f"{ENGINE_MAIN}.{main}", *args])]
+
+
 def _engine(step: Step, options: LoopOptions, main: str, args: list[str]) -> Command:
     # self-play and the match go on where an interrupted run of the same step stopped
     resume = ["--resume"] if isinstance(step, SelfPlayStep | MatchStep) else []
-    arguments = " ".join([f"{ENGINE_MAIN}.{main}", *args, *resume])
-    return Command(step, [*shlex.split(options.sbt), arguments], options.repository)
+    return Command(step, engine_command(options.sbt, main, [*args, *resume]), options.repository)
 
 
 def last_match(options: LoopOptions, step: MatchStep) -> dict[str, Any]:
@@ -359,7 +364,7 @@ def _run(command: Command, runner: Runner, output: LoopOutput) -> None:
     output.line(f"{PROGRAM}: {description} took {time.monotonic() - started:.0f} s")
 
 
-def _positive_int(text: str) -> int:
+def positive_int(text: str) -> int:
     value = int(text)
     if value < 1:
         raise argparse.ArgumentTypeError(f"{value} is not 1 or more")
@@ -394,10 +399,10 @@ def option_parser(
     )
     sizes = ", ".join(map(str, TRAINING_SIZES))
     parser.add_argument("--size", type=int, required=True, choices=TRAINING_SIZES, help=sizes)
-    parser.add_argument("--promotions", type=_positive_int, required=True, help="1 or more")
+    parser.add_argument("--promotions", type=positive_int, required=True, help="1 or more")
     parser.add_argument(
         "--max-rejections",
-        type=_positive_int,
+        type=positive_int,
         default=DEFAULT_MAX_REJECTIONS,
         help="stop with an error after this many rejections in a row",
     )
@@ -410,21 +415,21 @@ def option_parser(
     )
     parser.add_argument(
         "--selfplay-games",
-        type=_positive_int,
+        type=positive_int,
         default=DEFAULT_SELFPLAY_GAMES,
         help="games of a self-play batch; keep it the same across runs",
     )
-    parser.add_argument("--match-games", type=_positive_int, default=DEFAULT_MATCH_GAMES)
+    parser.add_argument("--match-games", type=positive_int, default=DEFAULT_MATCH_GAMES)
     parser.add_argument(
         "--threshold",
         type=int,
         default=DEFAULT_THRESHOLD,
         help="a candidate is promoted with more wins than this",
     )
-    parser.add_argument("--simulations", type=_positive_int, default=DEFAULT_SIMULATIONS)
+    parser.add_argument("--simulations", type=positive_int, default=DEFAULT_SIMULATIONS)
     parser.add_argument(
         "--parallel",
-        type=_positive_int,
+        type=positive_int,
         default=DEFAULT_PARALLEL,
         help="games at the same time in the JVM; 1 to reproduce a run on the CPU",
     )

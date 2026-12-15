@@ -47,31 +47,37 @@ object GoServer extends LazyLogging:
       game
     }
 
+  private val DefaultSaveDir = "saves"
+
+  /// The command line of the server: --host and --port it listens on, --save-dir, the game timeout,
+  /// or --benchmark.
+  private[server] class Conf(args: Seq[String]) extends ScallopConf(args):
+    val benchmark: ScallopOption[Int] = opt[Int](descr = "Benchmark game of given size")
+    val printStepSize: ScallopOption[Int] = opt[Int](
+      default = Some(100),
+      descr = "Print information every N steps"
+    )
+    val host: ScallopOption[String] = opt[String](
+      default = Some(GoHttpService.DefaultHost),
+      descr = "Address to listen on, e.g. 127.0.0.1 for this machine only (default: every one)"
+    )
+    val port: ScallopOption[Int] = opt[Int](
+      default = Some(DefaultPort),
+      descr = "Port to listen on"
+    )
+    val saveDir: ScallopOption[String] = opt[String](
+      default = Some(DefaultSaveDir),
+      descr = "Directory to save games to"
+    )
+    val inactiveGameTimeoutMinutes: ScallopOption[Int] = opt[Int](
+      default = Some(120),
+      descr = "Minutes of inactivity before an active game is expired"
+    )
+    conflicts(benchmark, List(host, port, saveDir, inactiveGameTimeoutMinutes))
+    dependsOnAll(printStepSize, List(benchmark))
+    verify()
+
   def main(args: Array[String]): Unit =
-
-    val DefaultSaveDir = "saves"
-
-    class Conf(args: Seq[String]) extends ScallopConf(args):
-      val benchmark: ScallopOption[Int] = opt[Int](descr = "Benchmark game of given size")
-      val printStepSize: ScallopOption[Int] = opt[Int](
-        default = Some(100),
-        descr = "Print information every N steps"
-      )
-      val port: ScallopOption[Int] = opt[Int](
-        default = Some(DefaultPort),
-        descr = "Port to listen on"
-      )
-      val saveDir: ScallopOption[String] = opt[String](
-        default = Some(DefaultSaveDir),
-        descr = "Directory to save games to"
-      )
-      val inactiveGameTimeoutMinutes: ScallopOption[Int] = opt[Int](
-        default = Some(120),
-        descr = "Minutes of inactivity before an active game is expired"
-      )
-      conflicts(benchmark, List(port, saveDir, inactiveGameTimeoutMinutes))
-      dependsOnAll(printStepSize, List(benchmark))
-      verify()
 
     val conf = Conf(args.toList)
     if conf.benchmark.isSupplied then
@@ -83,10 +89,11 @@ object GoServer extends LazyLogging:
       val port = conf.port()
       val saveDir = conf.saveDir()
       val timeoutMs = conf.inactiveGameTimeoutMinutes() * 60 * 1000L
-      logger.info(s"Starting server on port $port, saving games to $saveDir")
+      val host = conf.host()
+      logger.info(s"Starting server on $host port $port, saving games to $saveDir")
       logger.info(s"Inactive game timeout: ${conf.inactiveGameTimeoutMinutes()} minutes")
       GoServer.loadGames(saveDir)
-      val shutdown = GoHttpService(port).server.allocated.unsafeRunSync()._2
+      val shutdown = GoHttpService(port, host).server.allocated.unsafeRunSync()._2
       val cleanupIntervalMs = 5 * 60 * 1000L
       var lastCleanup = System.currentTimeMillis()
       while true do
