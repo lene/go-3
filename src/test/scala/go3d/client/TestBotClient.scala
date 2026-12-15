@@ -10,6 +10,18 @@ import scala.util.{Failure, Success, Try}
 
 class TestBotClient:
 
+  /** The bot's log goes to files and the training dashboard: it must not let anyone move for it. */
+  @Test def testConnectionLineShowsOnlyTheStartOfTheToken(): Unit =
+    val line = BotClient.connectionLine(tokenClient("http://localhost:6030"))
+    Assertions.assertFalse(line.contains(TestToken), line)
+    val expected = s"server: http://localhost:6030 game: $ValidGameId token: abcd…"
+    Assertions.assertEquals(expected, line)
+
+  @Test def testConnectionLineWithoutTokenHasAnEmptyToken(): Unit =
+    val line =
+      BotClient.connectionLine(BaseClient("http://localhost:6030", ValidGameId, None, None))
+    Assertions.assertTrue(line.endsWith(" token: "), line)
+
   @Test def testBadColor(): Unit =
     assertParseFails(
       classOf[BadColor],

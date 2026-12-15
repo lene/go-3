@@ -21,6 +21,13 @@ val ColorOpt = "--color"
 /** A game id of the form the server gives out, for the tests that need no game behind it. */
 val ValidGameId = "ABCDEF"
 
+/** A bearer token of the form the server gives out, which the log lines must not show in full. */
+val TestToken = "abcdEFGHIJ"
+
+/** A client of the player of [[TestToken]] in game [[ValidGameId]], for the lines it shows. */
+def tokenClient(serverURL: String): BaseClient =
+  BaseClient(serverURL, ValidGameId, Some(TestToken), None)
+
 /// Asserts that parsing `args` with `parse` fails with an exception of type `expected`.
 def assertParseFails[E <: Throwable](
     expected: Class[E],
@@ -32,6 +39,28 @@ def assertParseFails[E <: Throwable](
 private val LocalUrl = "http://localhost:" + ClientTestPort.toString
 
 class TestAsciiClient:
+
+  /** The player needs the token to reconnect after a dropped connection (README.md). */
+  @Test def testStatusLineShowsTheWholeToken(): Unit =
+    val line = AsciiClient.statusLine(tokenClient(LocalUrl))
+    Assertions.assertEquals(s"server: $LocalUrl game: $ValidGameId token: $TestToken", line)
+
+  @Test def testReconnectCommandReconnectsThePlayer(): Unit =
+    val command = AsciiClient.reconnectCommand(tokenClient(LocalUrl))
+    val expected = s"--url $LocalUrl --game-id $ValidGameId --token $TestToken"
+    Assertions.assertEquals(s"$$ sbt \"runMain go3d.client.AsciiClient $expected\"", command)
+
+  @Test def testReconnectOptionsConnectToTheSameGameAsTheSamePlayer(): Unit =
+    val client = tokenClient(LocalUrl)
+    val reconnected = AsciiClient.parseArgs(AsciiClient.reconnectOptions(client).toArray)
+    Assertions.assertEquals(
+      (client.serverURL, client.id, client.token),
+      reconnected.map(c => (c.serverURL, c.id, c.token)).success.value
+    )
+
+  @Test def testReconnectCommandOfAWatcherHasNoToken(): Unit =
+    val command = AsciiClient.reconnectCommand(BaseClient(LocalUrl, ValidGameId, None, None))
+    Assertions.assertTrue(command.endsWith(s"--game-id $ValidGameId\""), command)
 
   @Test def testUrlReplacesServerAndPort(): Unit =
     val client = AsciiClient.parseArgs(Array(UrlOpt, LocalUrl + "/", GameIdOpt, ValidGameId))

@@ -11,6 +11,14 @@ import java.util.NoSuchElementException
 
 class TestClient:
 
+  @Test def testRedactedTokenShowsItsFirstCharacters(): Unit =
+    Assertions.assertEquals("abcd…", Redacted.token(TestToken))
+
+  @Test def testPlayerColorRequestShowsOnlyTheStartOfTheToken(): Unit =
+    val line = Client.playerColorRequest("http://localhost:6030", ValidGameId, TestToken)
+    Assertions.assertFalse(line.contains(TestToken), line)
+    Assertions.assertTrue(line.endsWith(", token=abcd…"), line)
+
   @Test def testServerAndPortMakeHttpUrl(): Unit =
     Assertions.assertEquals(
       "http://localhost:6030",
