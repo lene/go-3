@@ -236,6 +236,19 @@ def test_the_local_store_and_the_bucket_give_the_generations(models: Path) -> No
     assert [row["generation"] for row in sizes[7]["generations"]] == [0]
 
 
+def test_the_bucket_is_listed_once_per_prefix_not_per_generation(models: Path) -> None:
+    # every AWS CLI call takes about a second: a listing per generation made the panel take
+    # 15 to 40 s on the real bucket
+    aws = BucketAws()
+    for generation in range(1, 6):
+        aws.objects[f"s3://{BUCKET}/5/{generation}/model.onnx"] = "model"
+        aws.objects[f"s3://{BUCKET}/5/{generation}/training.json"] = json.dumps(METRICS)
+    Generations(models, lambda: bucket_of(aws)).view()
+    prefixes = [call[call.index("--prefix") + 1] for call in aws.calls if "--prefix" in call]
+    assert sorted(prefixes) == sorted(set(prefixes))
+    assert not [prefix for prefix in prefixes if prefix[0].isdigit() and prefix.count("/") > 1]
+
+
 def test_a_bucket_listing_that_fails_leaves_the_local_generations_to_show(models: Path) -> None:
     fake_model(models, 0)
 

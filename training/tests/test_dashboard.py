@@ -40,6 +40,7 @@ from go3d_training.dashboard import (
     serve,
 )
 from go3d_training.loop import LoopOptions
+from go3d_training.sources import TtlCache
 from go3d_training.store import generation_dir, match_log_path
 
 RUN_ID = "20261209T120000Z-7-be4b25e"
@@ -196,6 +197,27 @@ def test_a_region_that_cannot_be_asked_leaves_its_runs_unknown(board, aws) -> No
     shown = {run["run_id"]: run for run in board.runs_view()["runs"]}
     assert (shown[RUN_ID]["host_state"], shown[RUN_ID]["outcome"]) == ("unknown", "running")
     assert shown[other]["host_state"] == "terminated"
+
+
+def test_a_slow_fetch_of_one_key_does_not_hold_up_another(clock) -> None:
+    # a page waited for every listing of the bucket while the generations listed theirs
+    cache: TtlCache[str] = TtlCache(clock, 30)
+    started, release = threading.Event(), threading.Event()
+
+    def slow() -> str:
+        started.set()
+        release.wait(10)
+        return "slow"
+
+    waiting = threading.Thread(target=lambda: cache.get("slow", slow))
+    waiting.start()
+    assert started.wait(5)
+    begun = time.monotonic()
+    assert cache.get("other", lambda: "fast") == "fast"
+    assert time.monotonic() - begun < 1
+    release.set()
+    waiting.join(5)
+    assert cache.get("slow", lambda: "again") == "slow"
 
 
 def test_bucket_reads_are_cached_for_30_seconds(board, aws, clock) -> None:

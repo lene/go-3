@@ -60,9 +60,13 @@ class TtlCache[T]:
         self.seconds = seconds
         self.values: dict[str, tuple[datetime, T]] = {}
         self.lock = threading.Lock()
+        # a lock per key: a slow fetch holds up only the requests for its own key
+        self.locks: dict[str, threading.Lock] = {}
 
     def get(self, key: str, fetch: Callable[[], T]) -> T:
         with self.lock:
+            key_lock = self.locks.setdefault(key, threading.Lock())
+        with key_lock:
             now = self.clock()
             cached = self.values.get(key)
             if cached is not None and (now - cached[0]).total_seconds() < self.seconds:
@@ -117,9 +121,10 @@ class Bucket:
         listed = self._listed(key)
         return listed.modified if listed is not None else None
 
-    def read(self, key: str) -> str | None:
-        """The object at `key`, None if there is none."""
-        listed = self._listed(key)
+    def read(self, key: str, listing: dict[str, Listed] | None = None) -> str | None:
+        """The object at `key`, None if there is none; looked up in `listing` if given, a listing
+        that holds the key's prefix, which saves a listing of the key's own prefix."""
+        listed = listing.get(key) if listing is not None else self._listed(key)
         if listed is None:
             return None
         etag = listed.etag

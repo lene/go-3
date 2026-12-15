@@ -36,6 +36,7 @@ import traceback
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from hashlib import sha256
@@ -296,15 +297,23 @@ class Generations:
             bucket, error = self.bucket(), None
         except cloud.CloudError as failure:
             bucket, error = None, str(failure)
+
+        def remote_of(
+            size: int,
+        ) -> tuple[dict[int, StoredGeneration] | None, list[str], str | None]:
+            if bucket is None:
+                return None, [], None
+            try:
+                return *self._bucket(bucket, size), None
+            except cloud.CloudError as failure:
+                return None, [], str(failure)
+
+        # the sizes' bucket reads at once: each AWS CLI call takes about a second
+        with ThreadPoolExecutor(len(TRAINING_SIZES)) as pool:
+            remotes = list(pool.map(remote_of, TRAINING_SIZES))
         sizes = []
-        for size in TRAINING_SIZES:
-            remote: dict[int, StoredGeneration] | None = None
-            remote_logs: list[str] = []
-            if bucket is not None:
-                try:
-                    remote, remote_logs = self._bucket(bucket, size)
-                except cloud.CloudError as failure:
-                    error = str(failure)
+        for size, (remote, remote_logs, problem) in zip(TRAINING_SIZES, remotes, strict=True):
+            error = problem or error
             matches = merged_matches(_read(match_log_path(self.models, size)), *remote_logs)
             tests = jsonl(_read(test_log_path(self.models, size)))
             sizes.append(size_view(size, self.local(size), remote, matches, tests))
@@ -346,7 +355,7 @@ class Generations:
             parts = key.split("/")
             if len(parts) == 3 and parts[1].isdigit() and parts[2] == MODEL_FILE_NAME:
                 metrics_key = f"{size}/{parts[1]}/{METRICS_FILE_NAME}"
-                text = bucket.read(metrics_key) if metrics_key in keys else None
+                text = bucket.read(metrics_key, keys) if metrics_key in keys else None
                 found[int(parts[1])] = StoredGeneration(_object(text or ""))
         published = bucket.read(f"{size}/{MATCH_LOG_FILE_NAME}") or ""
         return found, [published, bucket.read(state_match_log_key(size)) or ""]
