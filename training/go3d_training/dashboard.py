@@ -14,7 +14,14 @@ the local run logs (`runs/`) and the local store, and acts through `cloud.py`:
 - a reclaimed cloud run, one whose log has the spot interruption line, is relaunched with the
   commit, hours and loop arguments of its ledger entry up to the number of relaunches the page
   set for it, by a watcher in this process: it works only while the dashboard runs. Without
-  capacity a relaunch is tried again every 20 minutes, 9 times at most.
+  capacity a relaunch is tried again every 20 minutes, 9 times at most. A relaunch is claimed
+  in the bucket first, so that one dashboard relaunches a run; a claim that its holder did not
+  refresh for 40 minutes is taken over. The watcher also settles each cloud run that ended in
+  the ledger, with its cost: its elapsed time at its max price plus the overhead.
+
+What the dashboard keeps of a cloud run (its relaunches, tries and stop request) is in the
+bucket, `training/control/<run id>/state.json`, so every dashboard on every checkout sees the
+same; on its start the dashboard copies there what its `runs/dashboard.json` held before.
 
 It also lists each size's generations, of the local store and of the bucket, with their
 promotion matches, training metrics and ratings, and plays test matches of a local generation
@@ -33,6 +40,7 @@ import math
 import mimetypes
 import re
 import shlex
+import socket
 import sys
 import threading
 import traceback
@@ -62,6 +70,7 @@ from go3d_training.sources import (
     DashboardError,
     LocalProcesses,
     RunSources,
+    RunStates,
     Settings,
     TtlCache,
     iso,
@@ -154,9 +163,13 @@ class Dashboard:
         self.clock = clock
         self.processes = processes or LocalProcesses()
         self.github = github
-        self.settings = Settings(config.runs / SETTINGS_FILE)
+        # the stop requests of the local runs; the state of the cloud runs is in the bucket
+        self.local_settings = Settings(config.runs / SETTINGS_FILE)
         self.sources = RunSources(config.stack, config.runs, aws, clock, self.processes)
-        self.launches = Launches(config.stack, aws, self.sources, self.settings)
+        self.run_states = RunStates(self.sources.bucket)
+        self.launches = Launches(
+            config.stack, aws, self.sources, self.run_states, dashboard_id(config.runs)
+        )
         self.limits: TtlCache[cloud.Limits] = TtlCache(clock, LIMITS_SECONDS)
         self.price_state: dict[str, Any] | None = None
         self.prices_lock = threading.Lock()
@@ -175,6 +188,14 @@ class Dashboard:
 
     def bucket(self) -> Bucket:
         return self.sources.bucket()
+
+    def migrate(self) -> list[str]:
+        """Copy the state of the cloud runs in `runs/dashboard.json` that have none in the bucket
+        yet; the file stays as it is."""
+        return self.run_states.migrate(self.local_settings.get_all())
+
+    def _states(self, run: runs.Run) -> RunStates | Settings:
+        return self.run_states if run.kind == runs.CLOUD else self.local_settings
 
     def plan_launch(self, form: dict[str, Any]) -> dict[str, Any]:
         """The offers, the reservation and the month of the launch of a form."""
@@ -203,7 +224,7 @@ class Dashboard:
 
     def _run_json(self, run: runs.Run, now: datetime) -> dict[str, Any]:
         fields = runs.to_json(run)
-        settings = self.settings.get(run.run_id)
+        settings = self._states(run).get(run.run_id)
         if run.kind == runs.CLOUD:
             fields["relaunch"] = {
                 "allowed": settings.get("relaunches", 0),
@@ -260,9 +281,14 @@ class Dashboard:
         ledger = self.bucket().read(key) or ""
         stack = self.config.stack
         limits = self.limits.get("limits", lambda: cloud.read_limits(self.aws, stack))
+        # the figure of the one limit check, cloud.check_limits
+        cost = cloud.month_cost(ledger)
         return {
             "month": f"{now:%Y-%m}",
-            "reserved_usd": cloud.reserved_in(ledger),
+            "reserved_usd": cost.reserved_usd,
+            "settled_usd": cost.settled_usd,
+            "counted_usd": cost.usd,
+            "remaining_usd": limits.month_usd - cost.usd,
             "month_limit_usd": limits.month_usd,
             "run_limit_usd": limits.run_usd,
         }
@@ -340,7 +366,7 @@ class Dashboard:
                 raise DashboardError(f"the loop {run.pid} cannot be stopped: {error}") from error
         else:
             raise DashboardError(f"run {run_id} names no process")
-        self.settings.update(run_id, stop_requested_at=iso(now))
+        self._states(run).update(run_id, stop_requested_at=iso(now))
         return {"run_id": run_id, "stop_requested_at": iso(now)}
 
     def set_relaunches(self, run_id: str, form: dict[str, Any]) -> dict[str, Any]:
@@ -348,10 +374,10 @@ class Dashboard:
         if run.kind != runs.CLOUD:
             raise DashboardError("only a cloud run is relaunched")
         count = _count(form.get("count"), "relaunches", MAX_RELAUNCHES)
-        used = self.settings.get(run_id).get("used", 0)
+        used = self.run_states.get(run_id).get("used", 0)
         if count < used:
             raise DashboardError(f"the run's chain has used {used} relaunches already")
-        return self.settings.update(run_id, relaunches=count)
+        return self.run_states.update(run_id, relaunches=count)
 
     def start_local(self, form: dict[str, Any]) -> dict[str, Any]:
         size, args = _loop_args(form)
@@ -370,6 +396,13 @@ class Dashboard:
             command = [sys.executable, "-m", "go3d_training.loop", *args, "--log", str(log)]
             self.local_pid = self.processes.start(command, TRAINING_DIR, log)
         return {"run_id": log.stem, "pid": self.local_pid}
+
+
+def dashboard_id(runs_dir: Path) -> str:
+    """The name of a dashboard in its relaunch claims: its machine and its runs directory, which
+    one dashboard uses at a time (`single_instance`), so that a dashboard restarted on them goes
+    on with the relaunches it claimed."""
+    return f"{socket.gethostname()}:{runs_dir.resolve()}"
 
 
 def _number(value: Any, name: str) -> float:
@@ -615,7 +648,8 @@ def _parser() -> argparse.ArgumentParser:
 @contextlib.contextmanager
 def single_instance(runs_dir: Path) -> Iterator[None]:
     """Holds the lock of the run logs: a second dashboard on them, even on another port, would
-    keep its own settings and relaunch the same reclaimed runs."""
+    start and stop the same local runs, and would share the name of this one in the relaunch
+    claims (`dashboard_id`), so both would relaunch the runs that it claimed."""
     runs_dir.mkdir(parents=True, exist_ok=True)
     lock = runs_dir / LOCK_FILE
     with lock.open("w") as held:
@@ -652,6 +686,14 @@ def main(
     )
     with single_instance(config.runs):
         dashboard = Dashboard(config, aws_factory(args.profile))
+        try:
+            copied = dashboard.migrate()
+        except cloud.CloudError as error:
+            raise SystemExit(
+                f"{PROGRAM}: cannot copy the run state to the bucket: {error}"
+            ) from None
+        if copied:
+            print(f"{PROGRAM}: copied the state of {', '.join(copied)} to the bucket", flush=True)
         server = serve(dashboard, args.port)
         workers = (
             (dashboard.work_once, 0.0),

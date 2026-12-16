@@ -1,10 +1,10 @@
 """The training runs that the dashboard shows, from what the hosts, `cloud-run` and the loop write.
 
-A cloud run is a ledger entry of `cloud-run` (`training/ledger/<yyyy-mm>.jsonl`), the log its
-host uploads (`training/logs/<run id>.log`, written by `cloud_bootstrap.sh` and the loop) and the
-state of its instance; a local run is the run log of a `promotion-loop` on this machine
-(`runs/<run id>.log`) and whether its process runs. Everything here is pure: the dashboard reads
-the sources and hands their text in.
+A cloud run is a ledger entry of `cloud-run` (`training/ledger/<yyyy-mm>.jsonl`) with the line
+that settled it, if any, the log its host uploads (`training/logs/<run id>.log`, written by
+`cloud_bootstrap.sh` and the loop) and the state of its instance; a local run is the run log of
+a `promotion-loop` on this machine (`runs/<run id>.log`) and whether its process runs.
+Everything here is pure: the dashboard reads the sources and hands their text in.
 """
 
 import json
@@ -15,8 +15,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from go3d_training.cloud import ACTIVE_STATES, OVERHEAD_USD_PER_HOUR, TERMINATE_GRACE
-from go3d_training.loop import LOG_TIME, PROGRAM, RUN_ID_TIME
+from go3d_training.cloud import (
+    ACTIVE_STATES,
+    OVERHEAD_USD_PER_HOUR,
+    TERMINATE_GRACE,
+    bookings,
+    is_settlement,
+    valid_settlement,
+)
+from go3d_training.loop import LOCAL_LABEL, LOG_TIME, PROGRAM, RUN_ID_TIME
 from go3d_training.train import DEFAULT_EPOCHS
 
 CLOUD = "cloud"
@@ -52,6 +59,8 @@ STOP_REQUESTED = "stop requested: "
 DEADLINE_WARNING = "deadline: the run is still going"
 # a host whose log went up this close to its deadline ran until it; it uploads every 5 minutes
 DEADLINE_WINDOW = timedelta(minutes=10)
+# a host is looked up until this long after its deadline; its schedule has terminated it then
+HOST_LOOKUP_MARGIN = TERMINATE_GRACE + timedelta(minutes=10)
 
 LOOP_START = re.compile(rf"{PROGRAM}: pid (\d+) started at (\S+): (.*)")
 LOOP_STEP = re.compile(
@@ -238,6 +247,10 @@ class Run:
     instance_id: str | None = None
     stop_requested: bool = False
     pid: int | None = None
+    # a cloud run whose end can no longer change: its host logged its last line, or its
+    # termination by the schedule is past
+    final: bool = False
+    settled: bool = False
 
     @property
     def running(self) -> bool:
@@ -245,17 +258,33 @@ class Run:
 
 
 def ledger_entries(ledgers: Iterable[str]) -> list[dict[str, Any]]:
-    """The run entries of the ledgers; a line that is not a run's entry is left out."""
-    entries = []
+    """The run entries of the ledgers, the latest of each run, with `settled_usd` and
+    `settled_at` of the line that settled it, if any. A line that is not a run's entry or a
+    valid settlement is left out, and so is an entry released by a failed launch (settled at
+    0)."""
+    entries: dict[str, dict[str, Any]] = {}
     for ledger in ledgers:
-        for line in ledger.splitlines():
+        lines = []
+        for text in ledger.splitlines():
             try:
-                entry = json.loads(line)
+                line = json.loads(text)
             except ValueError:
                 continue
-            if isinstance(entry, dict) and isinstance(entry.get("run_id"), str):
-                entries.append(entry)
-    return entries
+            if not isinstance(line, dict) or not isinstance(line.get("run_id"), str):
+                continue
+            if not is_settlement(line) or valid_settlement(line):
+                lines.append(line)
+        for booking in bookings(lines):
+            if not booking.released:
+                entry = {**booking.entry, **_settled(booking.settlement)}
+                entries[booking.entry["run_id"]] = entry
+    return list(entries.values())
+
+
+def _settled(settlement: dict[str, Any] | None) -> dict[str, Any]:
+    if settlement is None:
+        return {}
+    return {"settled_usd": settlement["settled_usd"], "settled_at": settlement.get("settled_at")}
 
 
 def launched_at(entry: dict[str, Any]) -> datetime:
@@ -270,6 +299,12 @@ def requested_hours(entry: dict[str, Any]) -> float:
 def run_size(run_id: str) -> int | None:
     match = RUN_ID.fullmatch(run_id)
     return int(match.group(2)) if match else None
+
+
+def is_local(run_id: str) -> bool:
+    """Whether a run id is that of a loop run on this machine, which runs no particular commit."""
+    match = RUN_ID.fullmatch(run_id)
+    return match is not None and match.group(3) == LOCAL_LABEL
 
 
 def run_started(run_id: str) -> datetime | None:
@@ -344,10 +379,15 @@ def cloud_run(
     deadline = started + timedelta(hours=hours)
     end = _cloud_end(log, host_state, deadline, now)
     elapsed = max(((end.at or now) - started).total_seconds(), 0.0)
-    rate = float(entry["spot_price_usd"]) + float(
+    # at the max price, not the spot price at the launch: AWS bills each hour's spot price, up
+    # to the max price, so the cost the page shows and settles never falls below the bill
+    rate = float(entry["max_price_usd"]) + float(
         entry.get("overhead_usd_per_hour", OVERHEAD_USD_PER_HOUR)
     )
     summary = log.summary if log is not None else LogSummary()
+    settled = entry.get("settled_usd")
+    logged_end = summary.host_end is not None
+    final = end.outcome in ENDED and (logged_end or now >= deadline + HOST_LOOKUP_MARGIN)
     return Run(
         run_id=entry["run_id"],
         kind=CLOUD,
@@ -360,7 +400,7 @@ def cloud_run(
         elapsed_seconds=elapsed,
         end_line=end.note,
         match_result=summary.match_result,
-        cost_usd=elapsed / 3600 * rate,
+        cost_usd=float(settled) if settled is not None else elapsed / 3600 * rate,
         region=entry.get("region"),
         instance_type=entry.get("instance_type"),
         commit=entry.get("commit"),
@@ -371,6 +411,8 @@ def cloud_run(
         host_state=host_state,
         instance_id=instance_id,
         stop_requested=summary.stop_requested,
+        final=final,
+        settled=settled is not None,
     )
 
 

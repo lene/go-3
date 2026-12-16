@@ -23,6 +23,7 @@ from test_cloud import (
     NOW,
     REGIONS,
     FakeAws,
+    etag,
     launched_host,
 )
 from test_cloud import (
@@ -31,7 +32,7 @@ from test_cloud import (
 from test_loop import SLEEPER, add_records, make_model
 
 from go3d_training import dashboard as dashboard_module
-from go3d_training.cloud import DEFAULT_STACK_REGION, RunOptions
+from go3d_training.cloud import DEFAULT_STACK_REGION, CloudError, RunOptions
 from go3d_training.dashboard import (
     GITHUB_TIMEOUT_SECONDS,
     RELAUNCH_TRIES,
@@ -44,6 +45,7 @@ from go3d_training.dashboard import (
     serve,
 )
 from go3d_training.loop import LoopOptions
+from go3d_training.runs import ledger_entries
 from go3d_training.sources import TtlCache
 from go3d_training.store import generation_dir, match_log_path
 
@@ -51,6 +53,8 @@ RUN_ID = "20261209T120000Z-7-be4b25e"
 MASTER_HEAD = "5af7bc95fb87d576cfdfa448d835b370db1ef693"
 LOG = f"s3://{BUCKET}/training/logs/{RUN_ID}.log"
 MARKER = f"s3://{BUCKET}/training/control/{RUN_ID}/stop"
+STATE = f"s3://{BUCKET}/training/control/{RUN_ID}/state.json"
+CLAIM = f"s3://{BUCKET}/training/control/{RUN_ID}/relaunch"
 
 
 class BucketAws(FakeAws):
@@ -60,7 +64,7 @@ class BucketAws(FakeAws):
         bucket, prefix = (args[args.index(option) + 1] for option in ("--bucket", "--prefix"))
         root = f"s3://{bucket}/"
         keys = [uri[len(root) :] for uri in self.objects if uri.startswith(root + prefix)]
-        etags = {key: f'"{hash(self.objects[root + key])}"' for key in keys}
+        etags = {key: etag(self.objects[root + key]) for key in keys}
         return {"Contents": [{"Key": key, "ETag": etags[key]} for key in sorted(keys)]}
 
 
@@ -198,7 +202,7 @@ def test_a_cloud_run_shows_the_stage_and_games_of_its_log(board, aws, clock) -> 
     assert run["progress"] == {"done": 50, "total": 200, "unit": "games"}
     assert run["host_state"] == "running"
     assert run["instance_id"] == INSTANCE
-    assert run["cost_usd"] == pytest.approx((1 + 31 / 3600) * (0.55 + 0.015959))
+    assert run["cost_usd"] == pytest.approx((1 + 31 / 3600) * (0.66 + 0.015959))
     assert board.runs_view()["note"] == "auto-relaunch works only while the dashboard runs"
 
 
@@ -242,8 +246,9 @@ def test_bucket_reads_are_cached_for_30_seconds(board, aws, clock) -> None:
     assert len(aws.calls) == calls
     clock.advance(seconds=31)
     board.runs_view()
-    # the listings again, but not the objects, which did not change
-    assert [call[1] for call in aws.calls[calls:]] == ["list-objects-v2", "list-objects-v2"]
+    # the listings again (the ledger, the logs and the run state), but not the objects, which
+    # did not change
+    assert [call[1] for call in aws.calls[calls:]] == ["list-objects-v2"] * 3
 
 
 def test_an_ended_run_is_not_looked_up(board, aws) -> None:
@@ -282,9 +287,43 @@ def test_the_month_is_its_reservations_against_the_limit(board, aws) -> None:
     assert board.month() == {
         "month": "2026-12",
         "reserved_usd": pytest.approx(11.98),
+        "settled_usd": 0,
+        "counted_usd": pytest.approx(11.98),
+        "remaining_usd": pytest.approx(18.02),
         "month_limit_usd": 30.0,
         "run_limit_usd": 10.0,
     }
+
+
+def test_the_month_counts_the_settled_cost_of_a_settled_run(board, aws) -> None:
+    # reserved 2.0, reclaimed at a cost of 0.30; a 1.0 run still running
+    write_ledger(
+        aws,
+        ledger_entry(reserved_usd=2.0),
+        ledger_entry("x", reserved_usd=1.0),
+        {"run_id": RUN_ID, "settled_usd": 0.3, "settled_at": "2026-12-09T14:00:00Z"},
+    )
+    month = board.month()
+    assert (month["reserved_usd"], month["settled_usd"]) == (3.0, pytest.approx(0.3))
+    assert month["counted_usd"] == pytest.approx(1.3)
+    assert month["remaining_usd"] == pytest.approx(30 - 1.3)
+
+
+def test_cloud_run_and_the_dashboard_check_the_same_month(board, aws, capsys) -> None:
+    write_ledger(
+        aws,
+        ledger_entry(reserved_usd=20.0),
+        {"run_id": RUN_ID, "settled_usd": 0.3, "settled_at": "2026-12-09T14:00:00Z"},
+    )
+    # 6.20 USD fits the month only if the settled run counts its cost, not its 20 USD
+    plan = board.plan_launch(launch_form())
+    assert plan["month"]["counted_usd"] == board.month()["counted_usd"] == pytest.approx(0.3)
+    cloud_run(
+        ["--dry-run", "--commit", COMMIT, "--hours", "9", "--", "--size", "7", "--promotions", "1"],
+        aws_factory=lambda profile: aws,
+        clock=lambda: NOW,
+    )
+    assert "6.50 of 30.00 USD this month" in capsys.readouterr().out
 
 
 def test_the_spot_prices_are_the_five_cheapest_offers(board, aws) -> None:
@@ -383,7 +422,7 @@ def test_a_confirmed_plan_launches_as_cloud_run_does(board, aws, clock) -> None:
     assert plan["offers"][0]["description"].startswith("g6.xlarge in us-east-1a")
     assert plan["reservation"]["usd"] == pytest.approx((9 + 1 / 6) * (0.66 + 0.015959), abs=1e-4)
     assert plan["month"] == {
-        "reserved_usd": 0,
+        "counted_usd": 0,
         "after_usd": pytest.approx(plan["reservation"]["usd"]),
         "limit_usd": 30.0,
     }
@@ -405,12 +444,10 @@ def test_a_confirmed_plan_launches_as_cloud_run_does(board, aws, clock) -> None:
     assert aws.operations("run-instances") == reference.operations("run-instances")
     assert aws.objects[LEDGER] == reference.objects[LEDGER]
     assert aws.operations("create-schedule") == reference.operations("create-schedule")
-    assert board.settings.get(RUN_ID) == {"relaunches": 2, "used": 0}
+    assert board.run_states.get(RUN_ID) == {"relaunches": 2, "used": 0}
 
 
 def test_a_refused_plan_launches_nothing(board, aws) -> None:
-    from go3d_training.cloud import CloudError
-
     with pytest.raises(CloudError, match="per-run limit of 10.00 USD"):
         board.plan_launch(launch_form(hours=16))
     aws.hosts["us-west-2"] = [launched_host("i-0running", "20261208T090000Z-5-abcdef0")]
@@ -528,7 +565,7 @@ def reclaimed(aws: BucketAws, board: Dashboard, relaunches: int, **settings: Any
     aws.objects[LOG] = RECLAIMED
     board.set_relaunches(RUN_ID, {"count": relaunches})
     if settings:
-        board.settings.update(RUN_ID, **settings)
+        board.run_states.update(RUN_ID, **settings)
 
 
 def test_a_reclaimed_run_is_relaunched_with_its_ledger_entry(board, aws, clock) -> None:
@@ -548,8 +585,8 @@ def test_a_reclaimed_run_is_relaunched_with_its_ledger_entry(board, aws, clock) 
     assert f"DEADLINE={int(clock.now.timestamp()) + 4 * 3600}\n" in script
     relaunched = "20261209T130000Z-7-be4b25e"
     assert job["run_id"] == relaunched
-    assert board.settings.get(RUN_ID)["relaunched_as"] == relaunched
-    assert board.settings.get(relaunched) == {"relaunches": 2, "used": 1, "parent": RUN_ID}
+    assert board.run_states.get(RUN_ID)["relaunched_as"] == relaunched
+    assert board.run_states.get(relaunched) == {"relaunches": 2, "used": 1, "parent": RUN_ID}
     # relaunched once only
     clock.advance(minutes=1)
     board.watch()
@@ -585,8 +622,8 @@ def test_a_failed_relaunch_that_keeps_its_ledger_entry_is_tried_again(board, aws
     aws.host_after_failure = "20261209T130000Z-7-be4b25e"
     board.watch()
     assert board.work_once(timeout=1)
-    assert board.settings.get(RUN_ID)["tries"] == 1
-    assert len(aws.objects[LEDGER].splitlines()) == 2
+    assert board.run_states.get(RUN_ID)["tries"] == 1
+    assert len(ledger_entries([aws.objects[LEDGER]])) == 2
     aws.failing.clear()
     aws.hosts.clear()
     clock.advance(minutes=20)
@@ -594,7 +631,7 @@ def test_a_failed_relaunch_that_keeps_its_ledger_entry_is_tried_again(board, aws
     assert board.work_once(timeout=1)
     job = board.jobs_view()["jobs"][0]
     assert job["state"] == "done", job["error"]
-    assert board.settings.get(RUN_ID)["relaunched_as"] == "20261209T132000Z-7-be4b25e"
+    assert board.run_states.get(RUN_ID)["relaunched_as"] == "20261209T132000Z-7-be4b25e"
 
 
 def test_any_failure_of_a_relaunch_counts_as_a_try(board, aws, monkeypatch) -> None:
@@ -606,10 +643,44 @@ def test_any_failure_of_a_relaunch_counts_as_a_try(board, aws, monkeypatch) -> N
     monkeypatch.setattr(dashboard_module.cloud, "plan_run", broken)
     board.watch()
     assert board.work_once(timeout=1)
-    settings = board.settings.get(RUN_ID)
+    settings = board.run_states.get(RUN_ID)
     assert (settings["tries"], settings["last_error"]) == (1, "RuntimeError: a bug")
     [job] = board.jobs_view()["jobs"]
     assert job["state"] == "failed"
+
+
+def test_a_failed_state_read_of_a_relaunch_counts_as_a_try(board, aws, monkeypatch) -> None:
+    reclaimed(aws, board, 1)
+    board.watch()
+
+    def unreadable(run_id: str) -> dict[str, Any]:
+        raise CloudError("aws s3api: AccessDenied")
+
+    monkeypatch.setattr(board.run_states, "get", unreadable)
+    assert board.work_once(timeout=1)
+    monkeypatch.undo()
+    settings = board.run_states.get(RUN_ID)
+    assert (settings["tries"], settings["last_error"]) == (1, "aws s3api: AccessDenied")
+    assert settings["next_try"] == "2026-12-09T12:20:00Z"
+    assert not aws.operations("run-instances")
+
+
+def test_a_failed_claim_of_a_relaunch_counts_as_a_try(board, aws) -> None:
+    reclaimed(aws, board, 1)
+    board.watch()
+
+    def denied() -> None:
+        raise CloudError("aws s3api: AccessDenied")
+
+    # the claim is the job's first write
+    aws.before_put.append(denied)
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert (job["state"], job["error"]) == ("failed", "aws s3api: AccessDenied")
+    settings = board.run_states.get(RUN_ID)
+    assert (settings["tries"], settings["next_try"]) == (1, "2026-12-09T12:20:00Z")
+    assert CLAIM not in aws.objects
+    assert not aws.operations("run-instances")
 
 
 def test_a_reclaimed_run_waits_for_its_host_to_end(board, aws, clock) -> None:
@@ -631,7 +702,7 @@ def test_without_capacity_a_relaunch_is_tried_every_20_minutes_9_times(board, aw
     for attempt in range(1, RELAUNCH_TRIES + 1):
         board.watch()
         assert board.work_once(timeout=1)
-        settings = board.settings.get(RUN_ID)
+        settings = board.run_states.get(RUN_ID)
         assert settings["tries"] == attempt
         assert "every launch failed" in settings["last_error"]
         clock.advance(minutes=19)
@@ -643,7 +714,8 @@ def test_without_capacity_a_relaunch_is_tried_every_20_minutes_9_times(board, aw
     assert run["relaunch"]["next_try"] is None
     board.watch()
     assert not board.work_once(timeout=0.01)
-    assert len(aws.objects[LEDGER].splitlines()) == 1
+    # every try settled the reservations of its offers at 0
+    assert [entry["run_id"] for entry in ledger_entries([aws.objects[LEDGER]])] == [RUN_ID]
 
 
 @pytest.mark.parametrize(
@@ -674,10 +746,321 @@ def test_relaunches_are_set_on_cloud_runs_from_those_used(board, aws, config) ->
         board.set_relaunches("20261209T120000Z-5-local", {"count": 1})
 
 
+# the run state in the bucket, the relaunch claim and the settlements
+
+
+def other_board(tmp_path: Path, aws: BucketAws, clock: Clock, name: str = "other") -> Dashboard:
+    """A dashboard of another checkout on the same bucket."""
+    elsewhere = Config(stack(), tmp_path / name / "runs", tmp_path / name / "models", tmp_path)
+    return Dashboard(elsewhere, aws, clock, FakeProcesses(), github=fake_github)
+
+
+def test_a_restart_elsewhere_keeps_the_migrated_relaunches(board, config, tmp_path, aws, clock):
+    config.runs.mkdir(parents=True)
+    settings = {RUN_ID: {"relaunches": 3}, "20261209T110000Z-5-local": {"stop_requested_at": "x"}}
+    (config.runs / "dashboard.json").write_text(json.dumps(settings))
+    write_ledger(aws, ledger_entry(loop_args=["--size", "7", "--promotions", "2"], hours=4))
+    aws.objects[LOG] = RECLAIMED
+    migrated = Dashboard(config, aws, clock, FakeProcesses(), github=fake_github)
+    assert migrated.migrate() == [RUN_ID]
+    # the file stays, and the local run's stop stays in it
+    assert json.loads((config.runs / "dashboard.json").read_text()) == settings
+    assert json.loads(aws.objects[STATE]) == {"relaunches": 3}
+    assert not any("-local/" in uri for uri in aws.objects)
+    elsewhere = other_board(tmp_path, aws, clock)
+    assert view(elsewhere)["relaunch"]["allowed"] == 3
+    clock.advance(hours=1)
+    elsewhere.watch()
+    assert elsewhere.work_once(timeout=1)
+    [job] = elsewhere.jobs_view()["jobs"]
+    assert job["state"] == "done", job["error"]
+    assert elsewhere.run_states.get(RUN_ID)["relaunched_as"] == job["run_id"]
+
+
+def test_a_migration_leaves_a_state_in_the_bucket_as_it_is(board, config, aws) -> None:
+    aws.objects[STATE] = '{"relaunches": 1, "used": 1}\n'
+    config.runs.mkdir(parents=True)
+    (config.runs / "dashboard.json").write_text(json.dumps({RUN_ID: {"relaunches": 3}}))
+    again = Dashboard(config, aws, Clock(), FakeProcesses())
+    assert again.migrate() == []
+    assert aws.objects[STATE] == '{"relaunches": 1, "used": 1}\n'
+
+
+def test_a_state_that_appears_while_it_is_migrated_is_kept(board, config, aws) -> None:
+    config.runs.mkdir(parents=True)
+    (config.runs / "dashboard.json").write_text(json.dumps({RUN_ID: {"relaunches": 3}}))
+    aws.before_put.append(lambda: aws.objects.update({STATE: '{"relaunches": 1}\n'}))
+    again = Dashboard(config, aws, Clock(), FakeProcesses())
+    assert again.migrate() == []
+    assert json.loads(aws.objects[STATE]) == {"relaunches": 1}
+
+
+def test_an_update_of_the_run_state_is_seen_at_once(board, aws) -> None:
+    assert board.run_states.get(RUN_ID) == {}
+    board.run_states.update(RUN_ID, relaunches=2)
+    calls = len(aws.calls)
+    assert board.run_states.get(RUN_ID) == {"relaunches": 2}
+    # the listing is read again, the state this dashboard wrote is not
+    assert [call[1] for call in aws.calls[calls:]] == ["list-objects-v2"]
+
+
+def test_concurrent_updates_of_a_run_state_keep_both(board, aws) -> None:
+    board.run_states.update(RUN_ID, relaunches=2)
+    # another dashboard writes between this one's read and its write
+    other = '{"relaunches": 2, "tries": 1}\n'
+    aws.before_put.append(lambda: aws.objects.update({STATE: other}))
+    assert board.run_states.update(RUN_ID, used=1) == {"relaunches": 2, "tries": 1, "used": 1}
+    assert json.loads(aws.objects[STATE]) == {"relaunches": 2, "tries": 1, "used": 1}
+
+
+def test_a_run_state_that_is_not_an_object_is_refused(board, aws) -> None:
+
+    aws.objects[STATE] = "[1]"
+    with pytest.raises(CloudError, match="not a JSON object"):
+        board.run_states.get(RUN_ID)
+    with pytest.raises(CloudError, match="not a JSON object"):
+        board.run_states.update(RUN_ID, relaunches=1)
+    assert aws.objects[STATE] == "[1]"
+
+
+def test_two_machines_on_the_same_runs_path_relaunch_a_run_once(
+    config, aws, clock, monkeypatch
+) -> None:
+    def on(machine: str) -> Dashboard:
+        monkeypatch.setattr(dashboard_module.socket, "gethostname", lambda: machine)
+        return Dashboard(config, aws, clock, FakeProcesses(), github=fake_github)
+
+    first, second = on("machine-a"), on("machine-b")
+    reclaimed(aws, first, 2)
+    clock.advance(hours=1)
+    first.watch()
+    second.watch()
+    assert first.work_once(timeout=1)
+    assert second.work_once(timeout=1)
+    [won] = first.jobs_view()["jobs"]
+    [lost] = second.jobs_view()["jobs"]
+    assert won["state"] == "done", won["error"]
+    assert "claimed by another dashboard" in lost["error"]
+    assert len(aws.operations("run-instances")) == 1
+
+
+def test_two_dashboards_relaunch_a_reclaimed_run_once(board, tmp_path, aws, clock) -> None:
+    reclaimed(aws, board, 2)
+    other = other_board(tmp_path, aws, clock)
+    clock.advance(hours=1)
+    board.watch()
+    other.watch()
+    assert board.work_once(timeout=1)
+    assert other.work_once(timeout=1)
+    [won] = board.jobs_view()["jobs"]
+    [lost] = other.jobs_view()["jobs"]
+    assert won["state"] == "done", won["error"]
+    assert lost["state"] == "failed"
+    assert "claimed by another dashboard" in lost["error"]
+    assert "claimed by another dashboard" in lost["lines"][-1]
+    assert len(aws.operations("run-instances")) == 1
+    assert [entry["run_id"] for entry in ledger_entries([aws.objects[LEDGER]])] == [
+        RUN_ID,
+        won["run_id"],
+    ]
+    # the loser does not count a try, and does not try again
+    assert "tries" not in other.run_states.get(RUN_ID)
+    clock.advance(minutes=1)
+    other.watch()
+    assert not other.work_once(timeout=0.01)
+
+
+def test_the_claim_names_the_dashboard_and_is_created_only_if_there_is_none(board, aws, clock):
+    reclaimed(aws, board, 1)
+    board.watch()
+    assert board.work_once(timeout=1)
+    claim = json.loads(aws.objects[CLAIM])
+    assert claim["dashboard"].endswith(str(board.config.runs.resolve()))
+    assert claim["tried_at"] == "2026-12-09T12:00:00Z"
+    [write] = aws.puts(CLAIM)
+    assert write[write.index("--if-none-match") + 1] == "*"
+    # the claim comes before anything is spent
+    first_claim = next(i for i, call in enumerate(aws.calls) if call in aws.puts(CLAIM))
+    assert first_claim < aws.calls.index(aws.operations("describe-regions")[0])
+
+
+def claimed(aws: BucketAws, dashboard: str, tried_at: str) -> None:
+    aws.objects[CLAIM] = json.dumps({"dashboard": dashboard, "tried_at": tried_at}) + "\n"
+
+
+@pytest.mark.parametrize(("minutes", "taken_over"), [(41, True), (39, False)])
+def test_a_claim_its_holder_left_for_40_minutes_is_taken_over(
+    board, aws, clock, minutes, taken_over
+):
+    reclaimed(aws, board, 1)
+    # the claim of a dashboard that is gone, refreshed at 12:00
+    claimed(aws, "gone:/runs", "2026-12-09T12:00:00Z")
+    clock.advance(minutes=minutes)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    if taken_over:
+        assert job["state"] == "done", job["error"]
+        assert json.loads(aws.objects[CLAIM])["dashboard"] == board.launches.owner
+        assert len(aws.operations("run-instances")) == 1
+    else:
+        assert "claimed by another dashboard (gone:/runs)" in job["error"]
+        assert json.loads(aws.objects[CLAIM])["dashboard"] == "gone:/runs"
+        assert not aws.operations("run-instances")
+        assert "tries" not in board.run_states.get(RUN_ID)
+
+
+def test_a_claim_held_elsewhere_is_tried_again_once_it_is_stale(board, aws, clock) -> None:
+    reclaimed(aws, board, 1)
+    claimed(aws, "other:/runs", "2026-12-09T12:00:00Z")
+    board.watch()
+    assert board.work_once(timeout=1)
+    # not again while the claim is live, without another job
+    clock.advance(minutes=40)
+    board.watch()
+    assert not board.work_once(timeout=0.01)
+    # its holder is gone: the claim is taken over
+    clock.advance(minutes=1)
+    board.watch()
+    assert board.work_once(timeout=1)
+    job = board.jobs_view()["jobs"][0]
+    assert job["state"] == "done", job["error"]
+
+
+def test_the_holder_refreshes_its_claim_on_every_try(board, tmp_path, aws, clock) -> None:
+    reclaimed(aws, board, 1)
+    aws.failing |= {("run-instances", region) for region in REGIONS}
+    board.watch()
+    assert board.work_once(timeout=1)
+    assert json.loads(aws.objects[CLAIM])["tried_at"] == "2026-12-09T12:00:00Z"
+    clock.advance(minutes=20)
+    board.watch()
+    assert board.work_once(timeout=1)
+    assert json.loads(aws.objects[CLAIM])["tried_at"] == "2026-12-09T12:20:00Z"
+    # a live holder is never displaced: another dashboard finds the claim fresh
+    other = other_board(tmp_path, aws, clock)
+    clock.advance(minutes=39)
+    assert board.run_states.get(RUN_ID)["tries"] == 2
+    other.watch()
+    assert other.work_once(timeout=1)
+    assert "claimed by another dashboard" in other.jobs_view()["jobs"][0]["error"]
+
+
+def test_a_settled_run_costs_its_elapsed_time_at_its_max_price(board, aws, clock) -> None:
+    # 2 h at a spot price of 0.10 and a max price of 0.12, with 0.01 overhead
+    prices = {"spot_price_usd": 0.10, "max_price_usd": 0.12, "overhead_usd_per_hour": 0.01}
+    write_ledger(aws, ledger_entry(**prices))
+    aws.objects[LOG] = host_line("14:00:00", "done: promotion-loop finished")
+    clock.advance(hours=3)
+    assert view(board)["cost_usd"] == pytest.approx(0.26)
+    board.watch()
+    assert json.loads(aws.objects[LEDGER].splitlines()[-1])["settled_usd"] == 0.26
+    clock.advance(seconds=31)
+    run = view(board)
+    assert (run["cost_usd"], run["settled"]) == (0.26, True)
+
+
+def test_a_dashboard_restarted_on_its_runs_goes_on_with_its_claim(board, config, aws, clock):
+    reclaimed(aws, board, 1)
+    aws.failing |= {("run-instances", region) for region in REGIONS}
+    board.watch()
+    assert board.work_once(timeout=1)
+    aws.failing.clear()
+    clock.advance(minutes=20)
+    again = Dashboard(config, aws, clock, FakeProcesses(), github=fake_github)
+    again.watch()
+    assert again.work_once(timeout=1)
+    job = again.jobs_view()["jobs"][0]
+    assert job["state"] == "done", job["error"]
+
+
+def test_the_watcher_settles_an_ended_run_once_with_the_cost_the_page_shows(board, aws, clock):
+    write_ledger(aws, ledger_entry())
+    aws.objects[LOG] = RECLAIMED
+    clock.advance(hours=1)
+    cost = view(board)["cost_usd"]
+    # until 13:00:40, the last line of its log
+    assert cost == pytest.approx((1 + 40 / 3600) * (0.66 + 0.015959))
+    board.watch()
+    lines = aws.objects[LEDGER].splitlines()
+    assert json.loads(lines[-1]) == {
+        "run_id": RUN_ID,
+        "settled_usd": round(cost, 4),
+        "settled_at": "2026-12-09T13:00:00Z",
+    }
+    # watched again, before and after the listing of the ledger is read again
+    board.watch()
+    clock.advance(seconds=31)
+    board.watch()
+    assert len(aws.objects[LEDGER].splitlines()) == 2
+    run = view(board)
+    assert (run["cost_usd"], run["settled"]) == (round(cost, 4), True)
+    month = board.month()
+    assert month["counted_usd"] == pytest.approx(round(cost, 4))
+    assert month["remaining_usd"] == pytest.approx(30 - round(cost, 4))
+
+
+def test_two_dashboards_settle_a_run_once(board, tmp_path, aws, clock) -> None:
+    write_ledger(aws, ledger_entry())
+    aws.objects[LOG] = RECLAIMED
+    other = other_board(tmp_path, aws, clock)
+    board.runs_view()
+    other.runs_view()
+    board.watch()
+    other.watch()
+    assert len([line for line in aws.objects[LEDGER].splitlines() if "settled_usd" in line]) == 1
+
+
+@pytest.mark.parametrize(
+    ("log", "host"),
+    [
+        # running
+        (host_line("12:05:00", "promotion-loop") + SELF_PLAY, "running"),
+        # gone without a last line before its deadline: its end may still show up
+        (host_line("12:05:00", "promotion-loop") + SELF_PLAY, None),
+        # gone without a log before its deadline, which a slow host lookup can look like
+        (None, None),
+    ],
+)
+def test_a_run_whose_end_is_not_final_is_not_settled(board, aws, clock, log, host) -> None:
+    write_ledger(aws, ledger_entry())
+    if log is not None:
+        aws.objects[LOG] = log
+    if host is not None:
+        aws.hosts["us-east-1"] = [launched_host(INSTANCE, RUN_ID)]
+    clock.advance(hours=1)
+    board.watch()
+    assert len(aws.objects[LEDGER].splitlines()) == 1
+
+
+def test_a_run_gone_without_a_log_is_settled_after_its_deadline(board, aws, clock) -> None:
+    write_ledger(aws, ledger_entry(hours=1))
+    clock.advance(hours=2)
+    assert view(board)["outcome"] == "failed"
+    board.watch()
+    settled = json.loads(aws.objects[LEDGER].splitlines()[-1])
+    # until its termination by the schedule, 10 minutes after the deadline
+    assert settled["settled_usd"] == pytest.approx((1 + 1 / 6) * (0.66 + 0.015959), abs=1e-4)
+
+
+def test_a_run_launched_in_an_earlier_month_is_settled_in_that_ledger(board, aws, clock) -> None:
+    november = f"s3://{BUCKET}/training/ledger/2026-11.jsonl"
+    late = "20261130T230000Z-7-be4b25e"
+    aws.objects[november] = (
+        json.dumps(ledger_entry(late, launched_at="2026-11-30T23:00:00Z", hours=1)) + "\n"
+    )
+    aws.objects[f"s3://{BUCKET}/training/logs/{late}.log"] = host_line(
+        "00:00:00", "done: promotion-loop finished"
+    ).replace("2026-12-09", "2026-12-01")
+    board.watch()
+    assert json.loads(aws.objects[november].splitlines()[-1])["run_id"] == late
+    assert LEDGER not in aws.objects
+
+
 # local runs
 
 
-def test_a_local_run_starts_with_its_run_log_and_stops_with_term(board, config) -> None:
+def test_a_local_run_starts_with_its_run_log_and_stops_with_term(board, config, aws) -> None:
     started = board.start_local({"size": 5, "loop_args": "--promotions 1 --device cpu"})
     log = config.runs / "20261209T120000Z-5-local.log"
     assert started == {"run_id": log.stem, "pid": 1001}
@@ -693,6 +1076,10 @@ def test_a_local_run_starts_with_its_run_log_and_stops_with_term(board, config) 
         board.start_local({"size": 7, "loop_args": "--promotions 1"})
     board.stop(log.stem)
     assert board.processes.terminated == [1001]
+    # a local run's stop request stays in this checkout, not in the bucket
+    saved = json.loads((config.runs / "dashboard.json").read_text())
+    assert saved[log.stem] == {"stop_requested_at": "2026-12-09T12:00:00Z"}
+    assert not [uri for uri in aws.objects if f"/training/control/{log.stem}/" in uri]
     log.write_text(log.read_text() + "promotion-loop: stopped by TERM: the next run goes on\n")
     [run] = board.runs_view()["runs"]
     assert run["outcome"] == "stopped"
@@ -779,10 +1166,12 @@ def test_the_local_matches_come_from_the_store(board, config) -> None:
     assert detail["log"][0].startswith("promotion-loop: pid 1001")
 
 
-def test_settings_survive_a_restart(board, config, aws, clock) -> None:
-    board.settings.update(RUN_ID, relaunches=3)
-    again = Dashboard(config, aws, clock, FakeProcesses())
-    assert again.settings.get(RUN_ID) == {"relaunches": 3}
+def test_the_run_state_survives_a_restart_elsewhere(board, tmp_path, aws, clock) -> None:
+    board.run_states.update(RUN_ID, relaunches=3)
+    elsewhere = Config(stack(), tmp_path / "other" / "runs", tmp_path / "models", tmp_path)
+    again = Dashboard(elsewhere, aws, clock, FakeProcesses())
+    assert again.run_states.get(RUN_ID) == {"relaunches": 3}
+    assert json.loads(aws.objects[STATE]) == {"relaunches": 3}
 
 
 # HTTP
@@ -950,11 +1339,26 @@ def test_main_serves_until_interrupted(monkeypatch, tmp_path, capsys) -> None:
 
     monkeypatch.setattr(dashboard_module.ThreadingHTTPServer, "serve_forever", interrupted)
     port = free_port()
-    dashboard_module.main(
-        ["--port", str(port), "--runs", str(tmp_path / "runs")], aws_factory=lambda p: BucketAws()
-    )
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    (runs / "dashboard.json").write_text(json.dumps({RUN_ID: {"relaunches": 3}}))
+    aws = BucketAws()
+    dashboard_module.main(["--port", str(port), "--runs", str(runs)], aws_factory=lambda p: aws)
     assert served == [("127.0.0.1", port)]
-    assert "auto-relaunch works only while the dashboard runs" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "auto-relaunch works only while the dashboard runs" in output
+    assert f"copied the state of {RUN_ID} to the bucket" in output
+    assert json.loads(aws.objects[STATE]) == {"relaunches": 3}
+
+
+def test_main_does_not_start_if_the_state_cannot_be_copied(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(
+        dashboard_module.ThreadingHTTPServer, "serve_forever", lambda self: pytest.fail()
+    )
+    aws = BucketAws()
+    aws.failing.add(("list-objects-v2", DEFAULT_STACK_REGION))
+    with pytest.raises(SystemExit, match="cannot copy the run state to the bucket"):
+        dashboard_module.main(["--port", "0", "--runs", str(tmp_path / "runs")], lambda p: aws)
 
 
 def test_main_runs_the_test_matches_with_its_options_and_stops_them(monkeypatch, tmp_path) -> None:

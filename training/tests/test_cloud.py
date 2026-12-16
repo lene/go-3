@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -5,18 +6,20 @@ import signal
 import stat
 import subprocess
 import time
-from collections.abc import Sequence
-from datetime import UTC, datetime
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from go3d_training import runs
 from go3d_training.cloud import (
     ACTIVE_STATES,
     OVERHEAD_USD_PER_HOUR,
     RUN_TAG,
     TERMINATE_TARGET,
+    Claim,
     CloudError,
     HostSettings,
     InstanceSpec,
@@ -26,15 +29,18 @@ from go3d_training.cloud import (
     Survey,
     aws_cli,
     check_limits,
+    claim_relaunch,
     host_loop_options,
     instance_spec,
     launch,
     main,
     max_price,
+    month_cost,
     parse_options,
     ranked,
+    read_claim,
+    relaunch_claim_key,
     request_stop,
-    reserved_in,
     stop_marker_key,
     survey_region,
     user_data,
@@ -87,12 +93,33 @@ TYPES = [
 ]
 
 
+def etag(text: str) -> str:
+    """The ETag of an object, quoted as S3 gives it."""
+    return f'"{hashlib.sha256(text.encode()).hexdigest()[:32]}"'
+
+
+# what S3 answers to a conditional write whose condition failed, or that raced another one
+CONDITION_ERRORS = {
+    "PreconditionFailed": "At least one of the pre-conditions you specified did not hold",
+    "ConditionalRequestConflict": (
+        "A conflicting conditional operation is currently in progress against this resource"
+    ),
+}
+
+
 class FakeAws:
-    """The AWS CLI of an account with three enabled regions, each with a default VPC."""
+    """The AWS CLI of an account with three enabled regions, each with a default VPC, and a
+    bucket whose objects have ETags and take conditional writes."""
 
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
         self.objects: dict[str, str] = {generation_zero(BUCKET, 7): "model"}
+        # run before the next conditional writes, as another writer between a read and a write
+        self.before_put: list[Callable[[], None]] = []
+        # the error code of a conditional write that finds the object changed
+        self.condition_error = "PreconditionFailed"
+        # the next writes that are applied but answered with a failed condition
+        self.lost_answers = 0
         self.parameters = {RUN_LIMIT: "10", MONTH_LIMIT: "30"}
         self.default_vpc = dict.fromkeys(REGIONS, True)
         self.quota = dict.fromkeys(REGIONS, 16.0)
@@ -186,7 +213,60 @@ class FakeAws:
 
     def list_objects_v2(self, region: str, args: list[str]) -> Any:
         bucket, key = (args[args.index(option) + 1] for option in ("--bucket", "--prefix"))
-        return {"Contents": [{"Key": key}]} if f"s3://{bucket}/{key}" in self.objects else {}
+        uri = f"s3://{bucket}/{key}"
+        return (
+            {"Contents": [{"Key": key, "ETag": etag(self.objects[uri])}]}
+            if uri in self.objects
+            else {}
+        )
+
+    def _uri(self, args: list[str]) -> str:
+        bucket, key = (args[args.index(option) + 1] for option in ("--bucket", "--key"))
+        return f"s3://{bucket}/{key}"
+
+    def get_object(self, region: str, args: list[str]) -> Any:
+        uri = self._uri(args)
+        if uri not in self.objects:
+            raise CloudError(
+                "aws s3api: An error occurred (NoSuchKey) when calling the GetObject operation: "
+                "The specified key does not exist."
+            )
+        # the file to write the object to follows the key
+        Path(args[args.index("--key") + 2]).write_text(self.objects[uri])
+        return {"ETag": etag(self.objects[uri]), "ContentLength": len(self.objects[uri])}
+
+    def put_object(self, region: str, args: list[str]) -> Any:
+        uri = self._uri(args)
+        body = Path(args[args.index("--body") + 1]).read_text()
+        if self.before_put:
+            self.before_put.pop(0)()
+        current = self.objects.get(uri)
+        created = "--if-none-match" in args and current is not None
+        replaced = "--if-match" in args and (
+            current is None or etag(current) != args[args.index("--if-match") + 1]
+        )
+        if created or replaced:
+            self._condition_failed()
+        self.objects[uri] = body
+        if self.lost_answers:
+            # S3 applied the write, the answer was lost, and the CLI's retry finds it changed
+            self.lost_answers -= 1
+            self._condition_failed()
+        return {"ETag": etag(body)}
+
+    def _condition_failed(self) -> None:
+        code = self.condition_error
+        message = f"An error occurred ({code}) when calling the PutObject operation"
+        raise CloudError(f"aws s3api: {message}: {CONDITION_ERRORS[code]}")
+
+    def puts(self, uri: str) -> list[list[str]]:
+        """The writes of `uri` that were made, conditional ones that failed included."""
+        bucket, key = uri.removeprefix("s3://").split("/", 1)
+        return [
+            call
+            for call in self.operations("put-object")
+            if call[call.index("--bucket") + 1] == bucket and call[call.index("--key") + 1] == key
+        ]
 
     def describe_security_groups(self, region: str, args: list[str]) -> Any:
         group = self.groups.get(region)
@@ -267,8 +347,14 @@ def offer(region: str, zone: str, price: float, name: str = "g6.xlarge") -> Offe
     return Offer(region, f"{region}{zone}", "subnet", "vpc", spec(name), price, "ami", "/dev/sda1")
 
 
-def ledger_entries(aws: FakeAws) -> list[dict[str, Any]]:
+def ledger_lines(aws: FakeAws) -> list[dict[str, Any]]:
     return [json.loads(line) for line in aws.objects[LEDGER].splitlines()]
+
+
+def ledger_entries(aws: FakeAws) -> list[dict[str, Any]]:
+    """The run entries of the ledger, as the dashboard reads them: none that a failed launch
+    settled at 0."""
+    return runs.ledger_entries([aws.objects[LEDGER]])
 
 
 # offers and limits
@@ -346,13 +432,127 @@ def test_a_run_over_the_monthly_limit_is_refused() -> None:
 
 def test_reserved_costs_of_the_ledger_are_summed() -> None:
     ledger = '{"reserved_usd": 7.02}\n{"reserved_usd": 0.5}\n'
-    assert reserved_in(ledger) == pytest.approx(7.52)
-    assert reserved_in("") == 0
+    assert month_cost(ledger).usd == pytest.approx(7.52)
+    assert month_cost(ledger).reserved_usd == pytest.approx(7.52)
+    assert month_cost("").usd == 0
 
 
-def test_a_ledger_line_that_is_not_an_entry_fails() -> None:
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"run_id": "x"}',
+        '{"run_id": 1, "settled_usd": 0}',
+        '{"settled_usd": "x"}',
+        "[1]",
+        # a settlement's cost is a finite number of USD, 0 or more
+        '{"run_id": "x", "settled_usd": -1}',
+        '{"run_id": "x", "settled_usd": NaN}',
+        '{"run_id": "x", "settled_usd": Infinity}',
+        '{"run_id": "x", "settled_usd": null}',
+        '{"run_id": "x", "settled_usd": "0.3"}',
+        '{"run_id": "x", "settled_usd": true}',
+        # and so is a reservation's
+        '{"run_id": "x", "launched_at": "2026-12-09T12:00:00Z", "reserved_usd": NaN}',
+        '{"reserved_usd": -1}',
+        '{"reserved_usd": Infinity}',
+        '{"reserved_usd": true}',
+    ],
+)
+def test_a_ledger_line_that_is_not_an_entry_fails(line) -> None:
     with pytest.raises(CloudError, match="not an entry"):
-        reserved_in('{"reserved_usd": 1}\n{"run_id": "x"}\n')
+        month_cost(f'{{"reserved_usd": 1}}\n{line}\n')
+
+
+def reserved(run_id: str, usd: float) -> str:
+    return json.dumps(
+        {"run_id": run_id, "launched_at": "2026-12-09T12:00:00Z", "reserved_usd": usd}
+    )
+
+
+def settled(run_id: str, usd: float) -> str:
+    return json.dumps({"run_id": run_id, "settled_usd": usd, "settled_at": "2026-12-09T14:00:00Z"})
+
+
+def test_a_month_counts_the_settled_cost_of_a_settled_run_and_the_reservation_of_others() -> None:
+    # reserved 2.0, reclaimed at a cost of 0.30; a 1.0 run still running
+    ledger = "\n".join([reserved("a", 2.0), reserved("b", 1.0), settled("a", 0.3)]) + "\n"
+    cost = month_cost(ledger)
+    assert cost.usd == pytest.approx(1.3)
+    assert cost.reserved_usd == pytest.approx(3.0)
+    assert cost.settled_usd == pytest.approx(0.3)
+
+
+def test_a_run_counts_its_latest_settlement() -> None:
+    ledger = "\n".join([reserved("a", 2.0), settled("a", 0.5), settled("a", 0.3)])
+    assert month_cost(ledger).usd == pytest.approx(0.3)
+
+
+def test_a_run_that_no_dashboard_settled_counts_its_reservation() -> None:
+    assert month_cost(reserved("a", 2.0)).usd == pytest.approx(2.0)
+
+
+def test_a_settlement_settles_the_latest_reservation_of_its_run_only() -> None:
+    # the offers of one launch share its run id: the first failed and was settled at 0
+    ledger = "\n".join([reserved("a", 2.0), settled("a", 0), reserved("a", 2.5)])
+    cost = month_cost(ledger)
+    assert cost.usd == pytest.approx(2.5)
+    # the reservation released by the failed launch is not one of a run that launched
+    assert cost.reserved_usd == pytest.approx(2.5)
+    assert month_cost(f"{ledger}\n{settled('a', 0.4)}").usd == pytest.approx(0.4)
+
+
+def test_the_runs_view_leaves_out_a_settlement_that_is_not_an_entry() -> None:
+    ledger = "\n".join([reserved("a", 2.0), settled("a", -1), settled("a", float("nan"))])
+    [entry] = runs.ledger_entries([ledger])
+    assert "settled_usd" not in entry
+
+
+# the relaunch claim
+
+CLAIM = f"s3://{BUCKET}/{relaunch_claim_key(RUN_ID)}"
+# twice the interval of the relaunch tries
+STALE = timedelta(minutes=40)
+
+
+def claim(aws: FakeAws, dashboard: str) -> Claim:
+    return claim_relaunch(aws, BUCKET, "eu-central-1", RUN_ID, dashboard, NOW, STALE)
+
+
+def held(aws: FakeAws) -> Claim | None:
+    return read_claim(aws.objects[CLAIM])
+
+
+def test_a_claim_is_created_only_where_there_is_none(aws) -> None:
+    assert claim(aws, "a") == Claim("a", NOW) == held(aws)
+    [write] = aws.puts(CLAIM)
+    assert write[write.index("--if-none-match") + 1] == "*"
+
+
+def test_the_holder_refreshes_its_claim(aws) -> None:
+    aws.objects[CLAIM] = Claim("a", NOW - timedelta(minutes=20)).text()
+    assert claim(aws, "a") == Claim("a", NOW) == held(aws)
+    [write] = aws.puts(CLAIM)
+    assert "--if-match" in write
+
+
+@pytest.mark.parametrize(("minutes", "holder"), [(39, "gone"), (40, "gone"), (41, "a")])
+def test_a_claim_not_refreshed_for_40_minutes_is_taken_over(aws, minutes, holder) -> None:
+    aws.objects[CLAIM] = Claim("gone", NOW - timedelta(minutes=minutes)).text()
+    assert claim(aws, "a").dashboard == holder
+    found = held(aws)
+    assert found is not None and found.dashboard == holder
+
+
+def test_two_dashboards_that_take_over_a_stale_claim_leave_one_holder(aws) -> None:
+    aws.objects[CLAIM] = Claim("gone", NOW - timedelta(minutes=41)).text()
+    # dashboard b takes the claim over between a's read of it and a's write
+    aws.before_put.append(lambda: aws.objects.update({CLAIM: Claim("b", NOW).text()}))
+    assert claim(aws, "a") == Claim("b", NOW) == held(aws)
+
+
+def test_an_object_that_is_no_claim_of_a_dashboard_is_taken_over(aws) -> None:
+    aws.objects[CLAIM] = "not json\n"
+    assert claim(aws, "a") == Claim("a", NOW) == held(aws)
 
 
 def test_survey_keeps_zones_with_a_default_subnet_and_types_within_the_quota(aws) -> None:
@@ -484,7 +684,8 @@ def test_when_no_region_can_schedule_every_host_is_terminated(aws, capsys) -> No
     assert run_failing(aws, *launch_args()) == 1
     assert "every launch failed" in capsys.readouterr().err
     assert len(aws.operations("terminate-instances")) == len(requests(aws)) == 4
-    assert aws.objects[LEDGER] == ""
+    assert [line.get("settled_usd") for line in ledger_lines(aws)] == [None, 0] * 4
+    assert month_cost(aws.objects[LEDGER]).usd == 0
 
 
 def test_an_interruption_before_the_schedule_terminates_the_host(aws) -> None:
@@ -504,9 +705,80 @@ def test_a_host_that_cannot_be_terminated_is_named(aws, capsys) -> None:
 
 def test_the_ledger_is_written_before_the_launch(aws) -> None:
     run(aws, *launch_args())
-    writes = [i for i, call in enumerate(aws.calls) if call[:3] == ["s3", "cp", "-"]]
+    writes = [i for i, call in enumerate(aws.calls) if call[1] == "put-object"]
     [launch] = [i for i, call in enumerate(aws.calls) if call[1] == "run-instances"]
     assert writes and writes[0] < launch
+
+
+def test_the_first_ledger_of_a_month_is_created_only_if_there_is_none(aws) -> None:
+    run(aws, *launch_args())
+    [write] = aws.puts(LEDGER)
+    assert write[write.index("--if-none-match") + 1] == "*"
+
+
+def test_an_append_is_conditional_on_the_ledger_it_read(aws) -> None:
+    aws.objects[LEDGER] = '{"reserved_usd": 5.0}\n'
+    run(aws, *launch_args())
+    [write] = aws.puts(LEDGER)
+    assert write[write.index("--if-match") + 1] == etag('{"reserved_usd": 5.0}\n')
+
+
+@pytest.mark.parametrize("code", ["PreconditionFailed", "ConditionalRequestConflict"])
+def test_concurrent_appends_keep_both_entries(aws, code) -> None:
+    # another launch appends between this one's read of the ledger and its write
+    aws.condition_error = code
+    aws.objects[LEDGER] = '{"reserved_usd": 5.0}\n'
+    other = json.dumps({"run_id": "other", "reserved_usd": 4.0})
+    aws.before_put.append(lambda: aws.objects.update({LEDGER: aws.objects[LEDGER] + other + "\n"}))
+    run(aws, *launch_args())
+    assert [entry["reserved_usd"] for entry in ledger_lines(aws)] == [
+        5.0,
+        4.0,
+        pytest.approx((9 + GRACE_HOURS) * (0.66 + OVERHEAD), abs=1e-4),
+    ]
+    assert len(aws.puts(LEDGER)) == 2
+
+
+def test_a_concurrent_append_over_the_limit_is_refused_after_the_reread(aws, capsys) -> None:
+    # the plan fits 6.20 USD in the month; another launch takes 20 USD before this one writes
+    aws.objects[LEDGER] = '{"reserved_usd": 5.0}\n'
+    other = json.dumps({"run_id": "other", "reserved_usd": 20.0})
+    aws.before_put.append(lambda: aws.objects.update({LEDGER: aws.objects[LEDGER] + other + "\n"}))
+    assert run_failing(aws, *launch_args("9")) == 1
+    error = capsys.readouterr().err
+    assert "25.00 USD settled or reserved this month plus 6.20 USD" in error
+    assert not aws.operations("run-instances")
+    assert aws.objects[LEDGER] == '{"reserved_usd": 5.0}\n' + other + "\n"
+
+
+@pytest.mark.parametrize("ledger", ["", '{"reserved_usd": 5.0}\n'])
+def test_an_append_that_s3_applied_before_a_failed_answer_is_not_appended_again(aws, ledger):
+    if ledger:
+        aws.objects[LEDGER] = ledger
+    aws.lost_answers = 1
+    run(aws, *launch_args())
+    assert len(aws.puts(LEDGER)) == 1
+    assert len(ledger_entries(aws)) == 1
+    assert len(ledger_lines(aws)) == (2 if ledger else 1)
+    assert len(requests(aws)) == 1
+
+
+def test_a_concurrent_first_ledger_of_the_month_is_appended_to(aws) -> None:
+    other = json.dumps({"run_id": "other", "reserved_usd": 4.0}) + "\n"
+    aws.before_put.append(lambda: aws.objects.update({LEDGER: other}))
+    run(aws, *launch_args())
+    assert [entry["reserved_usd"] for entry in ledger_lines(aws)][0] == 4.0
+    assert len(ledger_lines(aws)) == 2
+
+
+def test_a_ledger_that_keeps_changing_fails_the_launch(aws, capsys) -> None:
+    def another() -> None:
+        aws.objects[LEDGER] = aws.objects.get(LEDGER, "") + '{"reserved_usd": 0.1}\n'
+
+    aws.before_put.extend([another] * 10)
+    assert run_failing(aws, *launch_args()) == 1
+    assert "changed 10 times while it was written" in capsys.readouterr().err
+    assert not aws.operations("run-instances")
 
 
 def test_run_reuses_the_security_group_of_the_region(aws) -> None:
@@ -519,7 +791,7 @@ def test_run_reuses_the_security_group_of_the_region(aws) -> None:
 def test_run_appends_to_the_month_ledger(aws) -> None:
     aws.objects[LEDGER] = '{"reserved_usd": 5.0}\n'
     run(aws, *launch_args("1"))
-    assert [entry["reserved_usd"] for entry in ledger_entries(aws)] == [
+    assert [entry["reserved_usd"] for entry in ledger_lines(aws)] == [
         5.0,
         pytest.approx((1 + GRACE_HOURS) * (0.66 + OVERHEAD), abs=1e-4),
     ]
@@ -538,7 +810,7 @@ def test_over_month_launches_nothing(aws, capsys) -> None:
     aws.objects[LEDGER] = '{"reserved_usd": 25.0}\n'
     assert run_failing(aws, *launch_args("9")) == 1
     error = capsys.readouterr().err
-    assert "25.00 USD reserved this month plus 6.20 USD" in error
+    assert "25.00 USD settled or reserved this month plus 6.20 USD" in error
     assert "31.20 USD, over the monthly limit of 30.00 USD" in error
     assert not aws.operations("run-instances")
     assert aws.objects[LEDGER] == '{"reserved_usd": 25.0}\n'
@@ -596,19 +868,22 @@ def test_missing_limits_launch_nothing(aws, capsys) -> None:
     assert not aws.operations("run-instances")
 
 
-def test_a_failed_launch_releases_its_entry_and_tries_the_next_offer(aws, capsys) -> None:
+def test_a_failed_launch_settles_its_entry_at_0_and_tries_the_next_offer(aws, capsys) -> None:
     aws.objects[LEDGER] = '{"reserved_usd": 5.0}\n'
     aws.failing.add(("run-instances", "us-east-1"))
     run(aws, *launch_args())
     assert [request["InstanceType"] for request in requests(aws)] == ["g6.xlarge", "g4dn.xlarge"]
-    entries = ledger_entries(aws)
-    assert [entry.get("region") for entry in entries] == [None, "us-west-2"]
+    lines = ledger_lines(aws)
+    assert [line.get("region") for line in lines] == [None, "us-east-1", None, "us-west-2"]
+    # nothing is removed: the release is a line of its own, and the failed launch counts 0
+    assert lines[2] == {"run_id": RUN_ID, "settled_usd": 0, "settled_at": "2026-12-09T12:00:00Z"}
+    assert month_cost(aws.objects[LEDGER]).usd == pytest.approx(5.0 + lines[3]["reserved_usd"])
     output = capsys.readouterr().out
     assert "launch failed: g6.xlarge in us-east-1a" in output
     assert f"launched {INSTANCE} in us-west-2" in output
 
 
-def test_when_every_launch_fails_the_ledger_is_as_before(aws, capsys) -> None:
+def test_when_every_launch_fails_each_entry_is_settled_at_0(aws, capsys) -> None:
     aws.objects[LEDGER] = '{"reserved_usd": 5.0}\n'
     aws.failing |= {("run-instances", region) for region in REGIONS}
     assert run_failing(aws, *launch_args()) == 1
@@ -616,7 +891,9 @@ def test_when_every_launch_fails_the_ledger_is_as_before(aws, capsys) -> None:
     assert "every launch failed" in error
     for attempt in ("us-east-1a", "us-west-2a", "eu-central-1a", "eu-central-1b"):
         assert attempt in error
-    assert aws.objects[LEDGER] == '{"reserved_usd": 5.0}\n'
+    assert aws.objects[LEDGER].startswith('{"reserved_usd": 5.0}\n')
+    assert [line.get("settled_usd") for line in ledger_lines(aws)] == [None] + [None, 0] * 4
+    assert month_cost(aws.objects[LEDGER]).usd == 5.0
     assert not aws.operations("create-schedule")
 
 

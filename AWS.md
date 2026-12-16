@@ -172,13 +172,15 @@ bucket) describes it.
 
 Cloud GPU training (`cloud-run`, [docs/development.md](docs/development.md), Cloud training)
 uses the same bucket: `training/ledger/<yyyy-mm>.jsonl` holds the cost reservation of every run
-launched in a month, `training/logs/<run-id>.log` the log of each host, and
+launched in a month and, appended later, the settled cost of each that ended,
+`training/logs/<run-id>.log` the log of each host, and
 `training/state/<size>/` the promotion loop's unpublished state (self-play records, candidates,
 rejected candidates, generations not published yet, match log), which a host mirrors every
 few minutes and on a spot interruption notice, so that the next run of the size resumes it, and
 `training/control/<run-id>/stop` the stop marker that the training dashboard (or the operator)
 writes and the host polls every minute (`s3:GetObject`, which its role has) to end the run as on
-a spot interruption. The
+a spot interruption, next to the run's `state.json` and `relaunch` claim, which only the
+dashboards (with the operator's profile) read and write. The
 stack holds only the global parts of it (`infra/terraform/go3d-readonly/training.tf`): the
 instance role and profile `go3d-training` (the model bucket and SSM Session Manager), the role
 `go3d-training-terminate` that each host's one-time EventBridge Scheduler schedule assumes to

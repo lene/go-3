@@ -1,10 +1,11 @@
 """Where the training dashboard reads its runs: the model bucket, the hosts and this machine.
 
 `RunSources` builds the runs of `runs.py` from the ledger and the host logs in the bucket, the
-state of the hosts, and the run logs of `runs/` with the state of their processes. Listings of
-the bucket are read again at most every `CACHE_SECONDS`, objects only when their ETag changes,
-the hosts of a region at most every `CACHE_SECONDS`, and a log is summarized again only when it
-changed.
+state of the hosts, and the run logs of `runs/` with the state of their processes. `RunStates`
+keeps what the dashboards know of each cloud run in the bucket, where every dashboard on every
+checkout sees it. Listings of the bucket are read again at most every `CACHE_SECONDS`, objects
+only when their ETag changes, the hosts of a region at most every `CACHE_SECONDS`, and a log is
+summarized again only when it changed.
 """
 
 import json
@@ -24,8 +25,6 @@ from go3d_training.store import match_log_path
 
 # what the page polls is read from the bucket at most this often
 CACHE_SECONDS = 30
-# a host is looked up until this long after its deadline; its schedule has terminated it then
-HOST_LOOKUP_MARGIN = cloud.TERMINATE_GRACE + timedelta(minutes=10)
 RUN_ID = re.compile(r"[0-9A-Za-z-]{1,80}")
 # a cloud host mirrors its store there, the generations that are not published yet among them
 STATE_PREFIX = "training/state"
@@ -74,6 +73,12 @@ class TtlCache[T]:
             value = fetch()
             self.values[key] = (now, value)
             return value
+
+    def forget(self, stale: Callable[[str], bool]) -> None:
+        """Fetch the values of the keys that are `stale` again on their next `get`."""
+        with self.lock:
+            for key in [key for key in self.values if stale(key)]:
+                del self.values[key]
 
 
 @dataclass(frozen=True)
@@ -137,10 +142,92 @@ class Bucket:
             self.objects[key] = (etag, text)
         return text
 
+    def wrote(self, key: str, written: cloud.Rewritten) -> None:
+        """Take note of an object that this process wrote: the listings that hold it are read
+        again, and the object is not, as long as no one else writes it."""
+        if written.etag is None:
+            return
+        with self.lock:
+            self.objects[key] = (written.etag, written.text)
+        self.listings.forget(key.startswith)
+
+
+def _state(text: str, key: str) -> dict[str, Any]:
+    try:
+        values = json.loads(text) if text else {}
+    except ValueError:
+        values = None
+    if not isinstance(values, dict):
+        raise cloud.CloudError(f"{key} in the model bucket is not a JSON object: fix it by hand")
+    return values
+
+
+def _state_text(values: dict[str, Any]) -> str:
+    return json.dumps(values, indent=2, sort_keys=True) + "\n"
+
+
+def _created(text: str) -> Callable[[str], str | None]:
+    """The change of `cloud.rewrite` that writes `text` only where there is nothing yet."""
+    return lambda found: None if found else text
+
+
+class RunStates:
+    """What the dashboards keep of each cloud run, in `training/control/<run id>/state.json` of
+    the model bucket: the relaunches allowed and used, the relaunch tries, and when a stop was
+    requested. The listing of `training/control/` is read at most every `CACHE_SECONDS`, a
+    state only when its ETag changed; an update writes through, conditional on the state it
+    changed, so that two dashboards that change one run at once lose neither change."""
+
+    def __init__(self, bucket: Callable[[], Bucket]) -> None:
+        self.bucket = bucket
+
+    def get(self, run_id: str) -> dict[str, Any]:
+        bucket = self.bucket()
+        key = cloud.state_key(run_id)
+        text = bucket.read(key, bucket.listing(f"{cloud.CONTROL_PREFIX}/"))
+        return _state(text or "", key)
+
+    def update(self, run_id: str, **changes: Any) -> dict[str, Any]:
+        return self.change(run_id, lambda state: changes)
+
+    def change(
+        self, run_id: str, changes: Callable[[dict[str, Any]], dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Merge `changes` of the run's state as it is in the bucket into it, and return the
+        state written; `changes` sees the state again if another dashboard wrote in between."""
+        bucket = self.bucket()
+        key = cloud.state_key(run_id)
+
+        def change(text: str) -> str:
+            state = _state(text, key)
+            return _state_text({**state, **changes(state)})
+
+        written = cloud.rewrite(bucket.aws, bucket.name, bucket.region, key, change)
+        bucket.wrote(key, written)
+        return _state(written.text, key)
+
+    def migrate(self, values: dict[str, dict[str, Any]]) -> list[str]:
+        """Copy the state of each cloud run of `values`, a dashboard's settings file, that has
+        no state in the bucket yet; the run ids copied."""
+        bucket = self.bucket()
+        listing = bucket.listing(f"{cloud.CONTROL_PREFIX}/")
+        copied = []
+        for run_id, state in sorted(values.items()):
+            key = cloud.state_key(run_id)
+            if not RUN_ID.fullmatch(run_id) or runs.is_local(run_id) or key in listing:
+                continue
+            created = _created(_state_text(state))
+            written = cloud.rewrite(bucket.aws, bucket.name, bucket.region, key, created)
+            bucket.wrote(key, written)
+            if written.etag is not None:
+                copied.append(run_id)
+        return copied
+
 
 class Settings:
-    """What the dashboard keeps of its own, per run, in a JSON file: the relaunches allowed and
-    used, the relaunch tries, and when a stop was requested."""
+    """What the dashboard keeps of its own local runs, per run, in a JSON file of the runs
+    directory: when a stop was requested. Before the state of the cloud runs moved to the
+    bucket (`RunStates`), it held theirs too, which `RunStates.migrate` copies from it."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -152,6 +239,10 @@ class Settings:
     def get(self, run_id: str) -> dict[str, Any]:
         with self.lock:
             return dict(self.values.get(run_id, {}))
+
+    def get_all(self) -> dict[str, dict[str, Any]]:
+        with self.lock:
+            return {run_id: dict(values) for run_id, values in self.values.items()}
 
     def update(self, run_id: str, **changes: Any) -> dict[str, Any]:
         with self.lock:
@@ -280,7 +371,7 @@ class RunSources:
             state, instance = None, None
             deadline = runs.launched_at(entry) + timedelta(hours=runs.requested_hours(entry))
             if summary is None or summary.host_end is None:
-                if now <= deadline + HOST_LOOKUP_MARGIN and entry.get("region"):
+                if now <= deadline + runs.HOST_LOOKUP_MARGIN and entry.get("region"):
                     try:
                         host = self.host(entry["region"], run_id)
                     except cloud.CloudError:

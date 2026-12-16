@@ -1,3 +1,4 @@
+import json
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -171,7 +172,8 @@ def test_a_running_run_has_its_elapsed_time_and_cost_so_far():
     assert run.stage == "self-play of generation 1, batch 1"
     assert run.progress == Progress(20, 200, GAMES)
     assert run.elapsed_seconds == 2 * 3600
-    assert run.cost_usd == pytest.approx(2 * (0.06 + OVERHEAD), abs=1e-5)
+    # at the max price, which AWS may bill, not the spot price at the launch
+    assert run.cost_usd == pytest.approx(2 * (0.072 + OVERHEAD), abs=1e-5)
     assert run.hours == pytest.approx(9)
     assert run.deadline == LAUNCHED + timedelta(hours=9)
 
@@ -229,7 +231,15 @@ def test_the_cost_of_an_ended_run_stops_at_its_last_line():
         log(host_line("09:00:00", "done: promotion-loop finished")), now=LAUNCHED + timedelta(1)
     )
     assert run.elapsed_seconds == 3600
-    assert run.cost_usd == pytest.approx(0.06 + OVERHEAD, abs=1e-5)
+    assert run.cost_usd == pytest.approx(0.072 + OVERHEAD, abs=1e-5)
+
+
+def test_a_run_costs_its_elapsed_time_at_its_max_price_plus_the_overhead():
+    # 2 h at a spot price of 0.10 and a max price of 0.12, with 0.01 overhead
+    prices = {"spot_price_usd": 0.10, "max_price_usd": 0.12, "overhead_usd_per_hour": 0.01}
+    done = log(host_line("10:00:00", "done: promotion-loop finished"))
+    run = cloud_run(entry(**prices), HostLog(summarize(done)), None, LAUNCHED + timedelta(hours=3))
+    assert run.cost_usd == pytest.approx(0.26)
 
 
 def test_a_host_gone_without_a_log_failed():
@@ -281,6 +291,54 @@ def test_ledger_lines_that_are_not_run_entries_are_left_out():
         {"run_id": "a", "x": 1},
         {"run_id": "b"},
     ]
+
+
+def settlement(run_id: str, usd: float) -> str:
+    return f'{{"run_id": "{run_id}", "settled_usd": {usd}, "settled_at": "2026-12-10T10:00:00Z"}}'
+
+
+def test_a_settled_entry_carries_its_settlement_and_the_settlement_line_is_no_run():
+    ledger = "\n".join([json.dumps(entry()), settlement(RUN_ID, 0.12), settlement(RUN_ID, 0.1)])
+    [settled] = ledger_entries([ledger])
+    assert settled == {**entry(), "settled_usd": 0.1, "settled_at": "2026-12-10T10:00:00Z"}
+
+
+def test_an_entry_released_by_a_failed_launch_is_no_run():
+    # the first offer failed and was settled at 0; the second launched; a third run failed
+    other = "20261210T090000Z-9-be4b25e"
+    ledger = "\n".join(
+        [
+            json.dumps(entry(region="us-east-1")),
+            settlement(RUN_ID, 0),
+            json.dumps(entry(region="us-west-2")),
+            json.dumps(entry(run_id=other)),
+            settlement(other, 0),
+        ]
+    )
+    assert [(e["run_id"], e["region"]) for e in ledger_entries([ledger])] == [(RUN_ID, "us-west-2")]
+
+
+def test_a_settled_run_costs_what_it_was_settled_at():
+    settled = entry(settled_usd=0.3, settled_at="2026-12-10T10:00:00Z")
+    text = log(host_line("09:00:00", "done: promotion-loop finished"))
+    run = cloud_run(settled, HostLog(summarize(text)), None, LAUNCHED + timedelta(hours=2))
+    assert (run.cost_usd, run.settled, run.final) == (0.3, True, True)
+
+
+@pytest.mark.parametrize(
+    ("text", "state", "hours", "final"),
+    [
+        (log(host_line("09:00:00", "done: promotion-loop finished")), None, 2, True),
+        (log(SELF_PLAY), "running", 2, False),
+        # gone without a last line: its end may still be uploaded until the schedule is past
+        (log(SELF_PLAY), "terminated", 2, False),
+        (None, "terminated", 2, False),
+        (None, "terminated", 9 + 1 / 3, True),
+    ],
+)
+def test_an_end_is_final_once_it_is_logged_or_the_schedule_is_past(text, state, hours, final):
+    run = run_of(text, state=state, now=LAUNCHED + timedelta(hours=hours))
+    assert (run.final, run.settled) == (final, False)
 
 
 def test_requested_hours_leave_out_the_grace_of_the_schedule():

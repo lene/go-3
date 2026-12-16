@@ -38,6 +38,8 @@ export function cloudRun(changes: Partial<Run> = {}): Run {
     stop_requested_at: null,
     stop_note: null,
     pid: null,
+    final: false,
+    settled: false,
     relaunch: relaunch(),
     ...changes,
   };

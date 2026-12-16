@@ -5,8 +5,12 @@ the limits, and the page shows the offers and the reservation. A confirmed plan 
 and launched on the offers shown at the same or a lower price only. A reclaimed run, one whose
 log has the spot interruption line, is relaunched with the commit, hours and loop arguments of
 its ledger entry while its chain has relaunches left; without capacity it is tried again every
-`RELAUNCH_RETRY`, `RELAUNCH_TRIES` times at most. Launches and relaunches run one at a time, in
-the order they were queued, by `work_once`.
+`RELAUNCH_RETRY`, `RELAUNCH_TRIES` times at most. Before anything is spent, the relaunch is
+claimed in the bucket for this dashboard, so that two dashboards on one bucket relaunch a run
+once; the claim's holder refreshes it on every try, and a claim not refreshed for `CLAIM_STALE`
+is taken over by the next dashboard that finds the run due. A run that ended is settled in the
+ledger with its cost, once. Launches and relaunches run one at a time, in the order they were
+queued, by `work_once`.
 """
 
 import math
@@ -20,12 +24,14 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from go3d_training import cloud, runs
-from go3d_training.sources import DashboardError, RunSources, Settings, iso, parse_iso
+from go3d_training.sources import DashboardError, RunSources, RunStates, iso, parse_iso
 
 # a plan that is not confirmed within this time is planned again
 PLAN_LIFETIME = timedelta(minutes=10)
 RELAUNCH_RETRY = timedelta(minutes=20)
 RELAUNCH_TRIES = 9
+# a relaunch claim that its holder did not refresh for this long, two tries, is taken over
+CLAIM_STALE = 2 * RELAUNCH_RETRY
 MAX_RELAUNCHES = 20
 
 
@@ -51,6 +57,10 @@ class Job:
 
 class Stopped(Exception):
     """A job that was stopped before it ended."""
+
+
+class ClaimedElsewhere(DashboardError):
+    """A relaunch whose claim another dashboard holds: it ends without a try."""
 
 
 def run_job(job: Job, action: Callable[[], None]) -> None:
@@ -119,20 +129,29 @@ def job_json(job: Job) -> dict[str, Any]:
 
 
 class Launches:
-    """The plans shown to the page, the launches and relaunches queued, and the watcher."""
+    """The plans shown to the page, the launches and relaunches queued, and the watcher.
+    `owner` names this dashboard in the relaunch claims it makes."""
 
     def __init__(
-        self, stack: cloud.RunOptions, aws: cloud.Aws, sources: RunSources, settings: Settings
+        self,
+        stack: cloud.RunOptions,
+        aws: cloud.Aws,
+        sources: RunSources,
+        states: RunStates,
+        owner: str,
     ) -> None:
         self.stack = stack
         self.aws = aws
         self.clock = sources.clock
         self.sources = sources
-        self.settings = settings
+        self.states = states
+        self.owner = owner
         self.plans: dict[str, PendingLaunch] = {}
         self.jobs: list[Job] = []
         self.work: queue.Queue[tuple[Job, Callable[[Job], None]]] = queue.Queue()
         self.relaunching: set[str] = set()
+        # the runs whose relaunch another dashboard claimed, until its claim goes stale
+        self.claimed_elsewhere: dict[str, datetime] = {}
         self.lock = threading.Lock()
 
     def plan(self, options: cloud.RunOptions, relaunches: int) -> dict[str, Any]:
@@ -142,7 +161,7 @@ class Launches:
         lines: list[str] = []
         plan = cloud.plan_run(options, self.aws, now, lines.append)
         reservation = cloud.reserve(plan.offers[0], options)
-        month_reserved = cloud.reserved_in(plan.ledger)
+        month = cloud.month_cost(plan.ledger).usd
         plan_id = secrets.token_hex(16)
         pending = PendingLaunch(options, relaunches, plan.offers, now + PLAN_LIFETIME)
         with self.lock:
@@ -163,8 +182,8 @@ class Launches:
                 "description": reservation.describe(),
             },
             "month": {
-                "reserved_usd": month_reserved,
-                "after_usd": month_reserved + reservation.usd,
+                "counted_usd": month,
+                "after_usd": month + reservation.usd,
                 "limit_usd": plan.limits.month_usd,
             },
             "run_limit_usd": plan.limits.run_usd,
@@ -190,7 +209,7 @@ class Launches:
             raise DashboardError("the offers shown are gone or dearer now: plan again")
         cloud.start_host(options, self.aws, now, replace(plan, offers=offers), job.lines.append)
         job.run_id = cloud.host_run_id(now, options.size, options.commit)
-        self.settings.update(job.run_id, relaunches=pending.relaunches, used=0)
+        self.states.update(job.run_id, relaunches=pending.relaunches, used=0)
 
     def jobs_view(self) -> dict[str, Any]:
         with self.lock:
@@ -215,11 +234,12 @@ class Launches:
     def watch(self) -> None:
         """Queue the relaunch of every reclaimed run whose relaunches are not used up and whose
         host is gone, and whose next try is due; not one that the operator stopped or launched
-        again by hand (a later run of the same size and commit)."""
+        again by hand (a later run of the same size and commit). Then settle every run whose end
+        is final in the ledger, with its cost as the page shows it."""
         now = self.clock()
         found = self.sources.cloud_runs()
         for run, entry in found:
-            settings = self.settings.get(run.run_id)
+            settings = self.states.get(run.run_id)
             failed = set(settings.get("failed_runs", []))
             if not self._relaunch_due(run, settings, now) or _followed(run, entry, found, failed):
                 continue
@@ -230,9 +250,24 @@ class Launches:
                 self.relaunching.add(run.run_id)
             description = f"relaunch of {run.run_id}"
             self._submit("relaunch", description, self._relaunch_action(run))
+        self._settle(found, now)
+
+    def _settle(self, found: list[tuple[runs.Run, dict[str, Any]]], now: datetime) -> None:
+        """Settle each run whose end is final and that is not settled yet, with its cost. A run
+        that no dashboard settles counts its reservation, which is the safe side."""
+        bucket = self.sources.bucket()
+        for run, entry in found:
+            if not run.final or run.settled or run.cost_usd is None:
+                continue
+            key = cloud.ledger_key(runs.launched_at(entry))
+            settled = cloud.settlement(run.run_id, run.cost_usd, now)
+            cloud.settle(self.aws, bucket.name, bucket.region, key, settled)
 
     def _relaunch_due(self, run: runs.Run, settings: dict[str, Any], now: datetime) -> bool:
         if run.outcome != runs.RECLAIMED or run.run_id in self.relaunching:
+            return False
+        claimed_until = self.claimed_elsewhere.get(run.run_id)
+        if claimed_until is not None and now <= claimed_until:
             return False
         if settings.get("relaunches", 0) <= settings.get("used", 0):
             return False
@@ -252,36 +287,52 @@ class Launches:
                 self.relaunching.discard(run.run_id)
 
     def _try_relaunch(self, job: Job, run: runs.Run) -> None:
-        """Launch a reclaimed run again as its ledger entry launched it; a failure counts as a
-        try, and after `RELAUNCH_TRIES` of them the dashboard gives up."""
-        settings = self.settings.get(run.run_id)
+        """Launch a reclaimed run again as its ledger entry launched it, if this dashboard holds
+        the claim of its relaunch; a failure counts as a try, that of the state read and the
+        claim included, and after `RELAUNCH_TRIES` of them the dashboard gives up. A relaunch
+        that another dashboard claimed ends without a try."""
         now = self.clock()
         try:
+            settings = self.states.get(run.run_id)
+            self._claim(job, run, now)
             options = self._relaunch_options(run)
             plan = cloud.plan_run(options, self.aws, now, job.lines.append)
             cloud.start_host(options, self.aws, now, plan, job.lines.append)
+        except ClaimedElsewhere:
+            raise
         except Exception as error:
             # any failure is a try, so that none retries forever
             known = isinstance(error, KNOWN_ERRORS)
             message = str(error) if known else f"{type(error).__name__}: {error}"
             job.lines.append(f"relaunch failed: {message}")
-            tries = settings.get("tries", 0) + 1
-            gave_up = tries >= RELAUNCH_TRIES
-            retry = None if gave_up else iso(self.clock() + RELAUNCH_RETRY)
-            failed = [*settings.get("failed_runs", []), *_attempt(run, now)]
-            self.settings.update(
-                run.run_id,
-                tries=tries,
-                last_error=message,
-                gave_up=gave_up,
-                next_try=retry,
-                failed_runs=failed,
+            retry = self.clock() + RELAUNCH_RETRY
+            attempt = _attempt(run, now)
+            self.states.change(
+                run.run_id, lambda state: _failed_try(state, message, attempt, retry)
             )
             raise
         job.run_id = cloud.host_run_id(now, options.size, options.commit)
-        self.settings.update(run.run_id, relaunched_as=job.run_id, next_try=None)
+        self.states.update(run.run_id, relaunched_as=job.run_id, next_try=None)
         allowed, used = settings.get("relaunches", 0), settings.get("used", 0) + 1
-        self.settings.update(job.run_id, relaunches=allowed, used=used, parent=run.run_id)
+        self.states.update(job.run_id, relaunches=allowed, used=used, parent=run.run_id)
+
+    def _claim(self, job: Job, run: runs.Run, now: datetime) -> None:
+        """Claim the relaunch of `run` for this dashboard, or refresh its claim; if another
+        dashboard holds it, it is not tried again here until that claim goes stale."""
+        bucket = self.sources.bucket()
+        claim = cloud.claim_relaunch(
+            self.aws, bucket.name, bucket.region, run.run_id, self.owner, now, CLAIM_STALE
+        )
+        with self.lock:
+            if claim.dashboard == self.owner:
+                self.claimed_elsewhere.pop(run.run_id, None)
+                return
+            self.claimed_elsewhere[run.run_id] = (claim.tried_at or now) + CLAIM_STALE
+        claimed = (
+            f"the relaunch of {run.run_id} is claimed by another dashboard ({claim.dashboard})"
+        )
+        job.lines.append(claimed)
+        raise ClaimedElsewhere(claimed)
 
     def _relaunch_options(self, run: runs.Run) -> cloud.RunOptions:
         """The options of a run's ledger entry: its commit, hours and loop arguments."""
@@ -295,6 +346,22 @@ class Launches:
             loop_args=run.loop_args,
             size=run.size,
         )
+
+
+def _failed_try(
+    state: dict[str, Any], message: str, attempt: list[str], retry: datetime
+) -> dict[str, Any]:
+    """The changes of a run's state after a failed try of its relaunch: one try more, and the
+    next at `retry` unless it was the last."""
+    tries = state.get("tries", 0) + 1
+    gave_up = tries >= RELAUNCH_TRIES
+    return {
+        "tries": tries,
+        "last_error": message,
+        "gave_up": gave_up,
+        "next_try": None if gave_up else iso(retry),
+        "failed_runs": [*state.get("failed_runs", []), *attempt],
+    }
 
 
 def _attempt(run: runs.Run, now: datetime) -> list[str]:

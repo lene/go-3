@@ -11,10 +11,14 @@ Run from `training/` with the operator's AWS profile, e.g.
   least the type's vCPUs), prints the top offers and its choice;
 - reserves `--hours` times the spot max price, which it fixes at launch, plus the hourly rates
   of the root volume and the public IPv4 address, and refuses a run over the per-run limit or
-  one that takes this month's reserved costs over the monthly limit. Both limits are SSM
-  parameters of the Terraform stack; the month's reservations are a ledger in the model bucket,
-  `training/ledger/<yyyy-mm>.jsonl`, written before the launch and released if it fails, when
-  the next offers are tried;
+  one that takes this month's costs over the monthly limit. Both limits are SSM parameters of
+  the Terraform stack; the month's costs are a ledger in the model bucket,
+  `training/ledger/<yyyy-mm>.jsonl`, to which lines are only ever appended: a reservation
+  before the launch, and a settlement of 0 USD if the launch fails, when the next offers are
+  tried. The training dashboard settles a run that ended with its cost; the month counts the
+  settled cost of a settled run and the reservation of any other (`month_cost`). Every append
+  is conditional on the ledger it read and checked, so two launches at once never both pass a
+  limit that only one of them fits;
 - starts one host whose user data (`cloud_bootstrap.sh`) arms the deadline first, then clones
   the repository at the commit, pulls the size's promoted generations from the model bucket
   and the loop's state that an earlier run left in `training/state/<size>/`, runs the loop with
@@ -34,11 +38,13 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from importlib.resources import files
+from pathlib import Path
 from typing import Any, NoReturn
 
 from go3d_training import loop
@@ -92,9 +98,17 @@ RUN_TAG = "go3d-training-run"
 ACTIVE_STATES = ("pending", "running", "shutting-down", "stopping", "stopped")
 LEDGER_PREFIX = "training/ledger"
 LOG_PREFIX = "training/logs"
-# training/control/<run id>/stop: a host that sees it stops its loop as on a spot interruption
+# training/control/<run id>/stop: a host that sees it stops its loop as on a spot interruption;
+# state.json: what the dashboards keep of the run; relaunch: the claim of its relaunch
 CONTROL_PREFIX = "training/control"
 STOP_MARKER = "stop"
+STATE_FILE = "state.json"
+RELAUNCH_CLAIM = "relaunch"
+# a conditional write that finds the object changed reads it again, this many times at most
+WRITE_ATTEMPTS = 10
+# what S3 answers to a conditional write whose condition failed, or that raced another one
+PRECONDITION_ERRORS = ("PreconditionFailed", "ConditionalRequestConflict")
+NO_SUCH_KEY = "NoSuchKey"
 BOOTSTRAP = "cloud_bootstrap.sh"
 # EC2's limit on user data before its base64 encoding
 USER_DATA_LIMIT = 16 * 1024
@@ -401,14 +415,15 @@ def max_price(price: float, factor: float) -> float:
     return math.ceil(round(price * factor * 10_000, 6)) / 10_000
 
 
-def check_limits(reservation: Reservation, limits: Limits, month_reserved: float) -> None:
-    """Refuse a run over the per-run limit, or one that takes the month over its limit."""
+def check_limits(reservation: Reservation, limits: Limits, month_usd: float) -> None:
+    """Refuse a run over the per-run limit, or one that takes the month's cost (`month_cost`)
+    over its limit. This is the one limit check, of `cloud-run` and of the dashboard."""
     if reservation.usd > limits.run_usd:
         run_limit = f"the per-run limit of {limits.run_usd:.2f} USD"
         raise CloudError(f"the run reserves {reservation.describe()}, over {run_limit}")
-    month = month_reserved + reservation.usd
+    month = month_usd + reservation.usd
     if month > limits.month_usd:
-        sums = f"{month_reserved:.2f} USD reserved this month plus {reservation.usd:.2f} USD"
+        sums = f"{month_usd:.2f} USD settled or reserved this month plus {reservation.usd:.2f} USD"
         over = f"{month:.2f} USD, over the monthly limit of {limits.month_usd:.2f} USD"
         raise CloudError(f"{sums} for the run is {over}")
 
@@ -461,19 +476,204 @@ def ledger_key(now: datetime) -> str:
     return f"{LEDGER_PREFIX}/{now:%Y-%m}.jsonl"
 
 
-def read_ledger(aws: Aws, bucket: str, region: str, key: str) -> str:
-    """The ledger at `key`, empty if the month has none yet."""
-    if not _exists(aws, bucket, region, key):
-        return ""
-    return aws(["s3", "cp", f"s3://{bucket}/{key}", "-", "--region", region], None)
+# objects that are written conditionally: the ledger, and the run state and claims of the
+# dashboards
 
 
-def reserved_in(ledger: str) -> float:
-    """The sum of the reservations of a ledger; a line that is not an entry fails."""
+def precondition_failed(error: CloudError) -> bool:
+    """Whether a conditional write failed because the object changed since it was read."""
+    return any(code in str(error) for code in PRECONDITION_ERRORS)
+
+
+def get_object(aws: Aws, bucket: str, region: str, key: str) -> tuple[str, str] | None:
+    """The text of the object at `key` and its ETag, None if there is none."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "object"
+        try:
+            answer = call(
+                aws, region, "s3api", "get-object", "--bucket", bucket, "--key", key, str(path)
+            )
+        except CloudError as error:
+            if NO_SUCH_KEY in str(error):
+                return None
+            raise
+        return path.read_text(), str(answer["ETag"])
+
+
+def put_object(aws: Aws, bucket: str, region: str, key: str, text: str, etag: str | None) -> str:
+    """Write `text` at `key` if the object there still has `etag`, or if there is none for an
+    `etag` of None, and return the new ETag; a failed condition is a CloudError that
+    `precondition_failed` names."""
+    condition = ("--if-none-match", "*") if etag is None else ("--if-match", etag)
+    with tempfile.TemporaryDirectory() as folder:
+        body = Path(folder) / "body"
+        body.write_text(text)
+        location = ("--bucket", bucket, "--key", key, "--body", str(body))
+        answer = call(aws, region, "s3api", "put-object", *location, *condition)
+    return str(answer.get("ETag", ""))
+
+
+@dataclass(frozen=True)
+class Rewritten:
+    """An object after `rewrite`: its text, and its new ETag if `rewrite` wrote it."""
+
+    text: str
+    etag: str | None = None
+
+
+def rewrite(
+    aws: Aws, bucket: str, region: str, key: str, change: Callable[[str], str | None]
+) -> Rewritten:
+    """Write `change` of the object at `key` (empty if there is none), conditional on the object
+    that `change` saw; if another writer changed it in between, it is read and changed again.
+    `change` writes nothing by returning None, and refuses the write by raising."""
+    for _ in range(WRITE_ATTEMPTS):
+        found = get_object(aws, bucket, region, key)
+        text, etag = found if found is not None else ("", None)
+        changed = change(text)
+        if changed is None:
+            return Rewritten(text)
+        try:
+            return Rewritten(changed, put_object(aws, bucket, region, key, changed, etag))
+        except CloudError as error:
+            if not precondition_failed(error):
+                raise
+    raise CloudError(f"s3://{bucket}/{key} changed {WRITE_ATTEMPTS} times while it was written")
+
+
+# the ledger
+
+
+def read_ledger(aws: Aws, bucket: str, region: str, key: str) -> tuple[str, str | None]:
+    """The ledger at `key` and its ETag, empty and None if the month has none yet."""
+    found = get_object(aws, bucket, region, key)
+    return found if found is not None else ("", None)
+
+
+def is_settlement(line: dict[str, Any]) -> bool:
+    """Whether a ledger line settles a run's reservation, `{"run_id", "settled_usd",
+    "settled_at"}`, rather than reserves it (a run's entry, which has its `launched_at`)."""
+    return "settled_usd" in line and "launched_at" not in line
+
+
+@dataclass(frozen=True)
+class Booking:
+    """A reservation of the ledger, and the latest line that settled it, if any."""
+
+    entry: dict[str, Any]
+    settlement: dict[str, Any] | None = None
+
+    @property
+    def usd(self) -> float:
+        """What the reservation counts in the month: its settled cost, else all of it."""
+        if self.settlement is not None:
+            return float(self.settlement["settled_usd"])
+        return float(self.entry["reserved_usd"])
+
+    @property
+    def released(self) -> bool:
+        """Whether it is the reservation of a launch attempt that started no host: settled at 0."""
+        return self.settlement is not None and float(self.settlement["settled_usd"]) == 0
+
+
+def bookings(lines: Iterable[dict[str, Any]]) -> list[Booking]:
+    """The reservations of ledger lines in order, each with its latest settlement. A settlement
+    settles the latest reservation of its run above it: the failed offers of a launch share
+    its run id, each settled at 0, and the offer that launched is settled on its own."""
+    booked: list[Booking] = []
+    latest: dict[str, int] = {}
+    for line in lines:
+        if is_settlement(line):
+            run_id = line.get("run_id")
+            index = latest.get(run_id) if isinstance(run_id, str) else None
+            if index is not None:
+                booked[index] = replace(booked[index], settlement=line)
+            continue
+        if isinstance(line.get("run_id"), str):
+            latest[line["run_id"]] = len(booked)
+        booked.append(Booking(line))
+    return booked
+
+
+@dataclass(frozen=True)
+class MonthCost:
+    """The costs of a month's ledger: the reservations of the runs that launched, what the
+    settled ones cost, and the month's figure that the limit is checked against, the settled
+    cost of a settled run and the reservation of any other."""
+
+    reserved_usd: float
+    settled_usd: float
+    usd: float
+
+
+def _valid_usd(usd: Any) -> bool:
+    """Whether a ledger amount is a finite number of USD, 0 or more (not a boolean)."""
+    if not isinstance(usd, int | float) or isinstance(usd, bool):
+        return False
+    return math.isfinite(usd) and usd >= 0
+
+
+def valid_settlement(line: dict[str, Any]) -> bool:
+    """Whether a settlement names its run and settles it at a finite number of USD, 0 or more;
+    any other, with a negative, NaN or missing cost among them, is no entry of the ledger."""
+    return isinstance(line.get("run_id"), str) and _valid_usd(line.get("settled_usd"))
+
+
+def _ledger_lines(ledger: str) -> list[dict[str, Any]]:
+    """The lines of a ledger; a line that is not a reservation or a settlement fails."""
+    lines = []
     try:
-        return sum(float(json.loads(line)["reserved_usd"]) for line in ledger.splitlines() if line)
+        for text in ledger.splitlines():
+            if not text:
+                continue
+            line = json.loads(text)
+            if is_settlement(line):
+                if not valid_settlement(line):
+                    raise ValueError(f"a settlement without a run id or a cost: {text}")
+            elif not _valid_usd(line["reserved_usd"]):
+                raise ValueError(f"a reservation without a cost: {text}")
+            lines.append(line)
     except (ValueError, KeyError, TypeError) as error:
         raise CloudError(f"the ledger has a line that is not an entry: {error}") from error
+    return lines
+
+
+def month_cost(ledger: str) -> MonthCost:
+    """The costs of a month's ledger; a line that is not an entry fails."""
+    booked = bookings(_ledger_lines(ledger))
+    launched = [booking for booking in booked if not booking.released]
+    return MonthCost(
+        reserved_usd=sum(float(booking.entry["reserved_usd"]) for booking in launched),
+        settled_usd=sum(booking.usd for booking in launched if booking.settlement is not None),
+        usd=sum(booking.usd for booking in booked),
+    )
+
+
+def _appended(ledger: str, line: dict[str, Any]) -> str:
+    start = ledger if not ledger or ledger.endswith("\n") else f"{ledger}\n"
+    return f"{start}{json.dumps(line)}\n"
+
+
+def settlement(run_id: str, usd: float, at: datetime) -> dict[str, Any]:
+    return {
+        "run_id": run_id,
+        "settled_usd": round(usd, 4),
+        "settled_at": at.strftime(loop.LOG_TIME),
+    }
+
+
+def settle(aws: Aws, bucket: str, region: str, key: str, settled: dict[str, Any]) -> bool:
+    """Append the settlement line `settled` to the ledger at `key`, unless the latest
+    reservation of its run is settled already or there is none; whether it was appended."""
+
+    def change(ledger: str) -> str | None:
+        booked = bookings(_ledger_lines(ledger))
+        own = [booking for booking in booked if booking.entry.get("run_id") == settled["run_id"]]
+        if not own or own[-1].settlement is not None:
+            return None
+        return _appended(ledger, settled)
+
+    return rewrite(aws, bucket, region, key, change).etag is not None
 
 
 def ensure_security_group(aws: Aws, region: str, vpc: str, tags: list[dict[str, str]]) -> str:
@@ -602,7 +802,8 @@ def enabled_regions(aws: Aws, options: RunOptions) -> list[str]:
 
 @dataclass(frozen=True)
 class Plan:
-    """The offers to try, the cheapest first, and what their reservations are checked against."""
+    """The offers to try, the cheapest first, and what the first one was checked against: the
+    limits and the month's ledger as it was then. Each launch attempt reads the ledger again."""
 
     account: str
     bucket: str
@@ -656,13 +857,13 @@ def plan_run(options: RunOptions, aws: Aws, now: datetime, out: Writer = _stdout
     for line in offers_text(offers, surveys):
         out(line)
     key = ledger_key(now)
-    ledger = read_ledger(aws, bucket, options.stack_region, key)
-    month_reserved = reserved_in(ledger)
+    ledger, _ = read_ledger(aws, bucket, options.stack_region, key)
+    month = month_cost(ledger).usd
     reservation = reserve(offers[0], options)
-    check_limits(reservation, limits, month_reserved)
-    month = f"{month_reserved + reservation.usd:.2f} of {limits.month_usd:.2f} USD this month"
+    check_limits(reservation, limits, month)
+    month_text = f"{month + reservation.usd:.2f} of {limits.month_usd:.2f} USD this month"
     out(f"{PROGRAM}: choice: {offers[0].describe()} in {offers[0].region}")
-    out(f"{PROGRAM}: reserves {reservation.describe()}, {month}")
+    out(f"{PROGRAM}: reserves {reservation.describe()}, {month_text}")
     top = tuple(offers[:TOP_OFFERS])
     return Plan(account, bucket, options.stack_region, top, limits, key, ledger)
 
@@ -677,8 +878,9 @@ def start_host(
 ) -> str:
     """Launch the host on the first offer that starts and return its instance id.
 
-    Each offer is checked against the limits again and recorded in the ledger before its launch;
-    a launch that fails with no host started releases its entry, and the next offer is tried.
+    Each offer is recorded in the ledger before its launch, checked against the limits on the
+    ledger as the append reads it; a launch that fails with no host started settles its entry at
+    0 USD, and the next offer is tried.
     """
     run_id = host_run_id(now, options.size, options.commit)
     deadline = int((now + timedelta(hours=options.hours)).timestamp())
@@ -697,7 +899,6 @@ def start_host(
     for index, offer in enumerate(plan.offers):
         reservation = reserve(offer, options)
         try:
-            _within_limits(reservation, plan)
             instance_id = _launch_offer(options, aws, plan, run, (index, offer), reservation)
             _schedule_or_terminate(options, aws, (plan, run), offer.region, instance_id, out)
         except LaunchFailed as failure:
@@ -708,14 +909,6 @@ def start_host(
             out(line)
         return instance_id
     raise CloudError("every launch failed:\n  " + "\n  ".join(attempts))
-
-
-def _within_limits(reservation: Reservation, plan: Plan) -> None:
-    """The limit check of an offer after the first: a refusal moves on to the next offer."""
-    try:
-        check_limits(reservation, plan.limits, reserved_in(plan.ledger))
-    except CloudError as refusal:
-        raise LaunchFailed(str(refusal)) from refusal
 
 
 def _launch_offer(
@@ -733,8 +926,7 @@ def _launch_offer(
         group = ensure_security_group(aws, offer.region, offer.vpc, tags)
     except CloudError as error:
         raise LaunchFailed(f"no security group: {error}") from error
-    entry = json.dumps(_ledger_entry(run, offer, reservation, options))
-    _write_ledger(aws, plan, f"{plan.ledger}{entry}\n")
+    _reserve_in_ledger(aws, plan, _ledger_entry(run, offer, reservation, options), reservation)
     token = f"{run.run_id}-{index}"
     request = run_instances_request(offer, reservation, options, (group, token), tags, run.script)
     try:
@@ -742,20 +934,48 @@ def _launch_offer(
             aws, offer.region, "ec2", "run-instances", "--cli-input-json", json.dumps(request)
         )
     except CloudError as error:
-        _release(aws, plan, offer.region, run.run_id, error)
+        _release(aws, plan, offer.region, run, error)
     return str(answer["Instances"][0]["InstanceId"])
 
 
-def _release(aws: Aws, plan: Plan, region: str, run_id: str, error: CloudError) -> NoReturn:
-    """Remove the run's ledger entry after a failed launch; a host that carries the run id all
-    the same, with no termination schedule, is terminated at once and keeps the reservation."""
-    started = [host for host in active_hosts(aws, region) if host.run_id == run_id]
+def _reserve_in_ledger(
+    aws: Aws, plan: Plan, entry: dict[str, Any], reservation: Reservation
+) -> None:
+    """Append the entry of a launch attempt to the ledger, checked against the limits on the
+    ledger it is appended to: a refusal moves on to the next offer. An entry the ledger has
+    already, from a write that S3 applied before it answered with a failed condition (a retry of
+    the AWS CLI), is not appended again."""
+    line = json.dumps(entry)
+
+    def change(ledger: str) -> str | None:
+        if line in ledger.splitlines():
+            return None
+        try:
+            check_limits(reservation, plan.limits, month_cost(ledger).usd)
+        except CloudError as refusal:
+            raise LaunchFailed(str(refusal)) from refusal
+        return _appended(ledger, entry)
+
+    rewrite(aws, plan.bucket, plan.bucket_region, plan.ledger_key, change)
+
+
+def _settle_at_zero(aws: Aws, plan: Plan, run: Run) -> None:
+    """Settle the entry of a launch attempt that left no host running at 0 USD."""
+    zero = settlement(run.run_id, 0, run.now)
+    settle(aws, plan.bucket, plan.bucket_region, plan.ledger_key, zero)
+
+
+def _release(aws: Aws, plan: Plan, region: str, run: Run, error: CloudError) -> NoReturn:
+    """Settle the run's ledger entry at 0 USD after a failed launch; a host that carries the run
+    id all the same, with no termination schedule, is terminated at once and keeps the
+    reservation."""
+    started = [host for host in active_hosts(aws, region) if host.run_id == run.run_id]
     if started:
         cause = f"the launch failed ({error}), but {started[0].describe()}"
         terminate_now(aws, region, started[0].instance_id, cause)
         kept = "it was terminated, and the ledger keeps the reservation"
         raise CloudError(f"{cause}: {kept}") from error
-    _write_ledger(aws, plan, plan.ledger)
+    _settle_at_zero(aws, plan, run)
     raise LaunchFailed(str(error)) from error
 
 
@@ -777,14 +997,14 @@ def _schedule_or_terminate(
     out: Writer,
 ) -> None:
     """The termination schedule of a launched host. Without it the host is terminated: if the
-    schedule fails, its reservation is released and the next offer is tried; if anything else
-    ends the launcher here, Ctrl-C included, the exception goes on after the termination."""
+    schedule fails, its reservation is settled at 0 USD and the next offer is tried; if anything
+    else ends the launcher here, Ctrl-C included, the exception goes on after the termination."""
     plan, run = launch
     try:
         schedule_termination(options, aws, plan, run, region, instance_id, out)
     except CloudError as error:
         terminate_now(aws, region, instance_id, f"no termination schedule ({error})")
-        _write_ledger(aws, plan, plan.ledger)
+        _settle_at_zero(aws, plan, run)
         terminated = f"so {instance_id} was terminated"
         failure = f"no termination schedule could be created, {terminated}: {error}"
         raise LaunchFailed(failure) from error
@@ -836,7 +1056,7 @@ def _ledger_entry(
 ) -> dict[str, Any]:
     return {
         "run_id": run.run_id,
-        "launched_at": run.now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "launched_at": run.now.strftime(loop.LOG_TIME),
         "region": offer.region,
         "availability_zone": offer.zone,
         "instance_type": offer.spec.name,
@@ -848,11 +1068,6 @@ def _ledger_entry(
         "commit": options.commit,
         "loop_args": list(options.loop_args),
     }
-
-
-def _write_ledger(aws: Aws, plan: Plan, ledger: str) -> None:
-    uri = f"s3://{plan.bucket}/{plan.ledger_key}"
-    aws(["s3", "cp", "-", uri, "--region", plan.bucket_region], ledger)
 
 
 def excluded_by_errors(surveys: Iterable[Survey]) -> list[str]:
@@ -892,6 +1107,73 @@ def log_key(run_id: str) -> str:
 def stop_marker_key(run_id: str) -> str:
     """The key whose object asks the host of a run to stop (cloud_bootstrap.sh)."""
     return f"{CONTROL_PREFIX}/{run_id}/{STOP_MARKER}"
+
+
+def state_key(run_id: str) -> str:
+    """The key of what the dashboards keep of a run: its relaunches, tries and stop request."""
+    return f"{CONTROL_PREFIX}/{run_id}/{STATE_FILE}"
+
+
+def relaunch_claim_key(run_id: str) -> str:
+    """The key whose object claims the relaunch of a run for one dashboard."""
+    return f"{CONTROL_PREFIX}/{run_id}/{RELAUNCH_CLAIM}"
+
+
+@dataclass(frozen=True)
+class Claim:
+    """The claim of a run's relaunch: the dashboard that holds it, and when it last tried the
+    relaunch (None in an object that is no dashboard's claim)."""
+
+    dashboard: str
+    tried_at: datetime | None
+
+    def stale(self, now: datetime, stale_after: timedelta) -> bool:
+        """Whether its holder did not try for longer than `stale_after`: it is gone."""
+        return self.tried_at is None or now - self.tried_at > stale_after
+
+    def text(self) -> str:
+        tried_at = None if self.tried_at is None else self.tried_at.strftime(loop.LOG_TIME)
+        return json.dumps({"dashboard": self.dashboard, "tried_at": tried_at}) + "\n"
+
+
+def read_claim(text: str) -> Claim | None:
+    """The claim in the text of a claim object, None if it is empty."""
+    if not text.strip():
+        return None
+    try:
+        values = json.loads(text)
+        tried_at = datetime.strptime(values["tried_at"], loop.LOG_TIME).replace(tzinfo=UTC)
+        return Claim(str(values["dashboard"]), tried_at)
+    except (ValueError, KeyError, TypeError):
+        return Claim(text.strip(), None)
+
+
+def claim_relaunch(
+    aws: Aws,
+    bucket: str,
+    region: str,
+    run_id: str,
+    owner: str,
+    now: datetime,
+    stale_after: timedelta,
+) -> Claim:
+    """Claim the relaunch of a run for the dashboard `owner` as it tries it at `now`, and return
+    the claim that holds it: a dashboard relaunches a run only if that is its own, so two
+    dashboards on one bucket relaunch it once. The claim is created if there is none, refreshed
+    if it is `owner`'s, and taken over if its holder did not refresh it for longer than
+    `stale_after`; any other claim is a live dashboard's and stays. Every write is conditional
+    on the claim it replaces, so two dashboards that take over one claim at once leave one."""
+    mine = Claim(owner, now)
+
+    def change(text: str) -> str | None:
+        held = read_claim(text)
+        if held is None or held.dashboard == owner or held.stale(now, stale_after):
+            return mine.text()
+        return None
+
+    written = rewrite(aws, bucket, region, relaunch_claim_key(run_id), change)
+    held = read_claim(written.text) if written.etag is None else None
+    return held or mine
 
 
 def request_stop(aws: Aws, bucket: str, region: str, run_id: str, now: datetime) -> None:
