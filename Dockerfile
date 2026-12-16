@@ -8,7 +8,8 @@ ARG version=0.7.84
 WORKDIR /go-3
 COPY . /go-3
 RUN ci/sbt-retry.sh "Universal / packageBin"
-RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
+RUN ci/apt-retry.sh update && ci/apt-retry.sh install -y --no-install-recommends unzip \
+    && rm -rf /var/lib/apt/lists/*
 RUN unzip -oq /go-3/target/universal/go-3d-${version}.zip
 RUN mv go-3d-${version}/??? . && rm -r go-3d-*.*.* target
 
@@ -18,8 +19,10 @@ ENV SAVE_DIR=saves
 ENV PORT=6030
 
 WORKDIR /go-3
-RUN apt-get update && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends curl jq time \
+# the runtime stage has no copy of the repository: the retry script is mounted for this step only
+RUN --mount=type=bind,source=ci/apt-retry.sh,target=/usr/local/bin/apt-retry \
+    apt-retry update && apt-retry upgrade -y \
+    && apt-retry install -y --no-install-recommends curl jq time \
     && rm -rf /var/lib/apt/lists/* \
     && useradd go-3d && mkdir -p "${SAVE_DIR}" && chown -R go-3d .
 USER go-3d

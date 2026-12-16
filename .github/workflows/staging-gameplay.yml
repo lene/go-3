@@ -47,7 +47,7 @@ jobs:
           unzip -q target/universal/go-3d-*.zip
           echo "INSTALL_DIR=$(find "$PWD" -maxdepth 1 -type d -name 'go-3d-*' | head -n 1)" \
             >> "$GITHUB_ENV"
-      - run: sudo apt-get -q update && sudo apt-get -y install time
+      - run: sudo ci/apt-retry.sh -q update && sudo ci/apt-retry.sh -y install time
       - run: ci/test-gameplay.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

@@ -42,25 +42,27 @@ jobs:
       matrix:
         image: [debian:stable-slim, ubuntu:latest]
     steps:
+      # before git is installed, so checkout downloads the files without a repository: the build
+      # needs no git, and the install below needs ci/apt-retry.sh
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install sbt
         id: sbt
         run: |
-          apt-get -y update
-          apt-get -y upgrade
+          ci/apt-retry.sh -y update
+          ci/apt-retry.sh -y upgrade
           # default-jdk provides the best available JDK for each distro
-          apt-get -y install curl gnupg git default-jdk
+          ci/apt-retry.sh -y install curl gnupg git default-jdk
           # sbt repo key uses SHA1 binding signatures (rejected by apt since 2026-02-01)
           echo "deb [trusted=yes] https://repo.scala-sbt.org/scalasbt/debian all main" \
             > /etc/apt/sources.list.d/sbt.list
           echo "deb [trusted=yes] https://repo.scala-sbt.org/scalasbt/debian /" \
             > /etc/apt/sources.list.d/sbt_old.list
-          apt-get -y update
-          apt-get -y install sbt
+          ci/apt-retry.sh -y update
+          ci/apt-retry.sh -y install sbt
           echo "version=$(dpkg-query -W -f='${Version}' sbt)" >> "$GITHUB_OUTPUT"
           # the JVM takes user.home from /etc/passwd (/root), the cache actions take $HOME
           # (/github/home): without this, sbt fills /root and nothing is ever cached
           echo "SBT_OPTS=-Duser.home=$HOME" >> "$GITHUB_ENV"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # one cache for both images, which resolve the same jars
       - uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
         with:
@@ -318,10 +320,17 @@ jobs:
       - run: shellcheck ci/*.sh training/go3d_training/cloud_bootstrap.sh
       # the retry wrapper that every sbt step uses, against a fake sbt
       - run: bash ci/test-sbt-retry.sh
+      - run: bash ci/test-apt-retry.sh
       - name: Every sbt step goes through ci/sbt-retry.sh
         run: |
           if grep -rnE '^\s*(- )?(run: )?sbt( |$)|^RUN sbt( |$)' .github Dockerfile; then
             echo "::error::run sbt through ci/sbt-retry.sh, which retries download failures"
+            exit 1
+          fi
+      - name: Every apt-get step goes through ci/apt-retry.sh
+        run: |
+          if grep -rnE '(^\s*|run: |RUN |&& |sudo )apt-get( |$)' .github Dockerfile; then
+            echo "::error::run apt-get through ci/apt-retry.sh, which retries download failures"
             exit 1
           fi
 
@@ -491,7 +500,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: deployable
-      - run: apt-get -y update && apt-get -y install jq curl time unzip
+      - run: ci/apt-retry.sh -y update && ci/apt-retry.sh -y install jq curl time unzip
       - run: unzip -q "${DEPLOYABLE_BASE_NAME}-${{ needs.version.outputs.version }}.zip"
       - run: ci/test-gameplay.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
