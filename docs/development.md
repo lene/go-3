@@ -761,6 +761,9 @@ docker run --net=host --env PORT=6030 --env SAVE_DIR=saves -t ghcr.io/lene/go-3/
 - `release.yml`: after CI passes on master, creates the tag and GitHub release for a new version
 - `mirror-to-gitlab.yml`: replicates branches and tags to GitLab
 
+Every PR that bumps the version adds a `CHANGELOG.md` entry for it, dated the day it merges, and
+a compare link; the `Changelog is updated` job fails without them.
+
 The `Check coverage` job compares statement coverage of root and `engine` together
 (`coverageAggregate`) against the last successful master run and fails if it drops by more than
 0.1 percentage points (`COVERAGE_TOLERANCE` in `ci.yml`). It runs the test suites serially
