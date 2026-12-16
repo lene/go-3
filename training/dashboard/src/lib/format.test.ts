@@ -6,6 +6,7 @@ import {
   duration,
   isActive,
   launchProblem,
+  monthFigures,
   price,
   progress,
   relaunchCountProblem,
@@ -30,6 +31,22 @@ describe("format", () => {
     expect(usd(null)).toBe(NONE);
     expect(usd(undefined)).toBe(NONE);
     expect(price(0.0612)).toBe("0.0612 USD/h");
+  });
+
+  it("gives the month's reserved, settled and remaining figures", () => {
+    // reserved 2.0, reclaimed at a cost of 0.30; a 1.0 run still running
+    const month = {
+      month: "2026-12",
+      reserved_usd: 3,
+      settled_usd: 0.3,
+      counted_usd: 1.3,
+      remaining_usd: 28.7,
+      month_limit_usd: 30,
+      run_limit_usd: 10,
+    };
+    expect(monthFigures(month)).toBe(
+      "3.00 USD reserved, 0.30 USD settled; 28.70 USD of 30.00 USD remaining",
+    );
   });
 
   it("gives games and epochs of a step", () => {

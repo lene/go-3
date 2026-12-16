@@ -69,10 +69,16 @@ its own, and works out its next step from the store. `cloud-run`
 (`training/go3d_training/cloud.py`) runs it on a cloud spot host (`cloud_bootstrap.sh`), and
 `training-dashboard` (`dashboard.py`, with the run model of `runs.py`, the sources of the runs in
 `sources.py`, the launch queue in `launches.py` and the Svelte page in `training/dashboard/`)
-shows and steers the runs through `cloud.py`. Its generations panel and test matches are in
-`evaluation.py`: the generations of the store and the bucket with their match and test logs, and
-the test matches, on the engine through `Versus` or on a `GoServer` with two `BotClient`s per
-game; `ratings.py` fits the ratings of the generations and bots from those logs.
+shows and steers the runs through `cloud.py`. The state they share lives in the model bucket and is
+written conditionally (`cloud.rewrite`, an S3 put with `--if-match` or `--if-none-match`, re-read
+and retried when another writer came first): the ledger, to which `cloud-run` and the dashboards
+only append reservations and settlements and whose month figure (`cloud.month_cost`) is the one the
+single limit check counts, each cloud run's state (`sources.RunStates`, in `training/control/<run
+id>/state.json`) and the claim of its relaunch, so that every dashboard on every checkout sees the
+same runs and relaunches a run once. Its generations panel and test matches are in `evaluation.py`:
+the generations of the store and the bucket with their match and test logs, and the test matches, on
+the engine through `Versus` or on a `GoServer` with two `BotClient`s per game; `ratings.py` fits the
+ratings of the generations and bots from those logs.
 `ModelBucket` holds the S3 side of the store: `PublishModels` (run by `promotion-loop --bucket` after a promotion) mirrors the promoted
 generations and the match log to the model bucket, and `ModelEngineProvider` downloads a model
 from it for a `--model-store s3://<bucket>`; the SDK comes from root, which already has it for the

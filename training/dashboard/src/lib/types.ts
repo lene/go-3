@@ -55,6 +55,9 @@ export interface Run {
   stop_requested_at: string | null;
   stop_note: string | null;
   pid: number | null;
+  // a cloud run whose end can no longer change, and one settled in the ledger at its cost
+  final: boolean;
+  settled: boolean;
   relaunch?: Relaunch;
 }
 
@@ -101,7 +104,12 @@ export interface Prices {
 
 export interface Month {
   month: string;
+  // what the month's runs reserved, and what the settled ones cost
   reserved_usd: number;
+  settled_usd: number;
+  // the figure of the limit check: the settled cost of a settled run, the reservation of others
+  counted_usd: number;
+  remaining_usd: number;
   month_limit_usd: number;
   run_limit_usd: number;
 }
@@ -141,7 +149,7 @@ export interface Plan {
     overhead_usd_per_hour: number;
     description: string;
   };
-  month: { reserved_usd: number; after_usd: number; limit_usd: number };
+  month: { counted_usd: number; after_usd: number; limit_usd: number };
   run_limit_usd: number;
   lines: string[];
 }

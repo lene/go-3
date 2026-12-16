@@ -104,7 +104,7 @@
     </table>
     <p>
       Reservation: <strong>{plan.reservation.description}</strong>; this month
-      {usd(plan.month.reserved_usd)} reserved, {usd(plan.month.after_usd)} of
+      {usd(plan.month.counted_usd)} settled or reserved, {usd(plan.month.after_usd)} of
       {usd(plan.month.limit_usd)} with this run (per-run limit {usd(plan.run_limit_usd)}).
     </p>
     <p class="muted">

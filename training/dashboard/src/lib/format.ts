@@ -1,6 +1,6 @@
 // What the page shows of the API's values.
 
-import type { Job, Progress, Relaunch, Run, TestJob } from "./types";
+import type { Job, Month, Progress, Relaunch, Run, TestJob } from "./types";
 
 export const NONE = "—";
 
@@ -13,6 +13,13 @@ export function duration(seconds: number | null): string {
 
 export function usd(value: number | null | undefined): string {
   return value === null || value === undefined ? NONE : `${value.toFixed(2)} USD`;
+}
+
+/** The month's figures: what its runs reserved, what the settled ones cost, and what is left
+ * of the limit after the settled costs and the reservations of the other runs. */
+export function monthFigures(month: Month): string {
+  const left = `${usd(month.remaining_usd)} of ${usd(month.month_limit_usd)} remaining`;
+  return `${usd(month.reserved_usd)} reserved, ${usd(month.settled_usd)} settled; ${left}`;
 }
 
 export function price(value: number): string {

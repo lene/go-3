@@ -540,19 +540,33 @@ Before it launches, `cloud-run`
   (0.08 USD per GiB-month over 730 h) and the public IPv4 address (0.005 USD per hour), about
   0.016 USD per hour together. It does not count the transfer between regions, a few tens of MB
   per run, nor the rates of regions that differ from these by a few percent. It refuses a run
-  whose reservation is over the per-run limit, or that takes this month's reservations over the
-  monthly limit. The limits are the SSM parameters `/go3d/training/run-limit-usd` and
+  whose reservation is over the per-run limit, or that takes this month's cost over the monthly
+  limit. The limits are the SSM parameters `/go3d/training/run-limit-usd` and
   `/go3d/training/month-limit-usd` (Terraform variables `training_run_limit_usd`, 10, and
-  `training_month_limit_usd`, 30); the month's reservations are the ledger
-  `training/ledger/<yyyy-mm>.jsonl` in the model bucket, one line per run, counted in full and
-  at once, with no billing lag. The entry is written before the launch. A launch that fails
-  (no capacity, the quota used by other spot hosts) with no instance carrying the run id
-  releases its entry, and `cloud-run` tries the next of the five offers, each checked against
-  the limits again; when all fail, it exits with code 1 naming every attempt. If an instance
-  carries the run id all the same, it is terminated at once, keeps the reservation, and
-  `cloud-run` exits with code 1 naming it. A run that ends before its deadline keeps its full
-  reservation; to correct it, edit `training/ledger/<yyyy-mm>.jsonl` in the model bucket with
-  the admin profile (`aws s3 cp` it down and up again).
+  `training_month_limit_usd`, 30); the month's cost comes from the ledger
+  `training/ledger/<yyyy-mm>.jsonl` in the model bucket, with no billing lag. Lines are only
+  ever appended to it: a run's entry, with its `reserved_usd`, before the launch, and a
+  settlement `{"run_id", "settled_usd", "settled_at"}` once the run's cost is known. A
+  settlement settles the latest entry of its run above it, and the latest settlement counts.
+  The month's cost (`cloud.month_cost`, the one figure that both `cloud-run` and the training
+  dashboard check and show) counts a settled entry at its settled cost and any other at its full
+  reservation. Every append reads the ledger with its ETag, checks the limits on what it read
+  and writes with `aws s3api put-object --if-match <ETag>` (`--if-none-match '*'` for a month's
+  first entry); if another launch appended in between, the write fails with
+  `PreconditionFailed` (or `ConditionalRequestConflict`, when the two writes overlap), and the
+  launcher reads the ledger again and checks again, so two launches at once never both pass a
+  limit that only one of them fits. This needs an AWS CLI with `aws s3api put-object
+  --if-match` (2.34 has it). A launch that fails (no
+  capacity, the quota used by other spot hosts) with no instance carrying the run id settles its
+  entry at 0 USD, and `cloud-run` tries the next of the five offers, each checked against the
+  limits again; when all fail, it exits with code 1 naming every attempt. If an instance carries
+  the run id all the same, it is terminated at once, keeps the reservation, and `cloud-run` exits
+  with code 1 naming it. `cloud-run` settles nothing else: the training dashboard settles a run
+  that ended with its cost (below), and a run that no dashboard settled keeps its full
+  reservation, the safe side. A settlement's `settled_usd` is a finite number, 0 or more; any
+  other settlement line is no entry, and the ledger is refused as one with any such line. To
+  correct the ledger by hand, append a settlement line with the admin profile; never remove a
+  line.
 
 `--dry-run` stops after these checks and writes and launches nothing. A refused run exits with
 code 1 and names the numbers, the running host or what it excluded (when no offer is left);
@@ -567,11 +581,11 @@ After the launch it creates a one-time EventBridge Scheduler schedule in the hos
 deletes itself, through the Terraform role `go3d-training-terminate` (only
 `ec2:TerminateInstances` on instances with the tag `go3d-training-run`; the operator's profile
 needs `iam:PassRole` on it). This ends a host whose user data never runs or dies before it
-powers off. If the schedule cannot be created, `cloud-run` terminates the host at once,
-releases its reservation and tries the next offer; if it is stopped before the schedule exists
-(Ctrl-C or any error), it terminates the host first. A host that cannot be terminated is named,
-to terminate by hand. Each launch request has the client token `<run id>-<offer index>`, so a
-retried request starts no second host.
+powers off. If the schedule cannot be created, `cloud-run` terminates the host at once, settles its
+reservation at 0 USD and tries the next offer; if it is stopped before the schedule exists (Ctrl-C
+or any error), it terminates the host first. A host that cannot be terminated is named, to terminate
+by hand. Each launch request has the client token `<run id>-<offer index>`, so a retried request
+starts no second host.
 
 The host is a one-time spot instance that terminates when it powers off
 (`InstanceInitiatedShutdownBehavior=terminate`, root volume deleted on termination) or when AWS
@@ -624,8 +638,8 @@ run ends without a push. Then `promotion-loop` goes on where the interrupted run
 self-play and the match with `--resume`, an interrupted training from the start (about 30 min
 on size 9). The relaunch is a manual `cloud-run`, approved like any other, or the training
 dashboard's (below), which the operator approves in advance with a run's number of relaunches.
-The state is never cleaned up, and a reservation of an interrupted run stays in the ledger in
-full.
+The state is never cleaned up; an interrupted run counts its full reservation until a training
+dashboard settles it at its cost.
 
 Every minute the host also looks for its stop marker, `s3://<bucket>/training/control/<run
 id>/stop` (`aws s3api head-object`; no object, or a 403 to a role without `s3:ListBucket`, is no
@@ -650,18 +664,20 @@ uv run training-dashboard --profile <profile>          # http://127.0.0.1:8765/
 
 The page lists every run: the cloud runs of the ledger (every month's) with their host logs and
 hosts, and the local runs of `runs/`. Each shows its size, kind, outcome (booting, running, done,
-stopped, reclaimed, failed or deadline), the step it is at (the loop's last step line), the games
-of that step (from `N of M games played` and a resumed self-play's `playing N of M games, K
-recorded already`; the epochs of a training), the elapsed time, the cost so far (elapsed hours
-times the spot price plus the overhead of the ledger entry; the reservation is unchanged) and the
-relaunches used of those allowed. A cloud run without a log is booting; a host gone without a
-last line ended at its deadline if its log went up within 10 minutes of it, else it failed. A
-run's detail has the last 200 lines of its log, refreshed every 30 s, and the matches of its size
-that finished during it (the state's match log in the bucket for a cloud run, the store's for a
-local one). The page also shows the 5 cheapest spot offers (surveyed on the first request and on
-each refresh; a failed survey keeps the last list and shows the error) and the month's
-reservations against the monthly limit. The API reads the bucket at most every 30 s, so an open
-page costs a few S3 and EC2 read calls a minute.
+stopped, reclaimed, failed or deadline), the step it is at (the loop's last step line), the games of
+that step (from `N of M games played` and a resumed self-play's `playing N of M games, K recorded
+already`; the epochs of a training), the elapsed time, the cost so far (elapsed hours times the max
+price plus the overhead of the ledger entry, not the spot price at the launch, since AWS bills each
+hour's spot price up to the max price; the settled cost of a settled run) and the relaunches used of
+those allowed. A cloud run without a log is booting; a host gone without a last line ended at its
+deadline if its log went up within 10 minutes of it, else it failed. A run's detail has the last 200
+lines of its log, refreshed every 30 s, and the matches of its size that finished during it (the
+state's match log in the bucket for a cloud run, the store's for a local one). The page also shows
+the 5 cheapest spot offers (surveyed on the first request and on each refresh; a failed survey keeps
+the last list and shows the error) and the month's figures: what its runs reserved, what the settled
+ones cost, and what remains of the monthly limit after the month's cost, the figure that the limit
+check counts (above). The API reads the bucket at most every 30 s, so an open page costs a few S3
+and EC2 read calls a minute.
 
 What the page does, through `cloud.py`:
 
@@ -684,8 +700,24 @@ What the page does, through `cloud.py`:
   inherits the count with one more used. A run stopped from the page, or one followed by a later
   run of the same size and commit (launched again by hand), is not relaunched. Without capacity
   (or any other refusal or failure) it is tried again every 20 minutes, 9 times at most, then the
-  page says it gave up. The watcher runs in the dashboard's process, every minute: auto-relaunch
-  works only while the dashboard runs.
+  page says it gave up. Before anything is spent, the dashboard claims the relaunch by creating
+  `training/control/<run id>/relaunch` in the bucket with `--if-none-match '*'`, naming itself
+  (its machine and its `--runs` directory, so that it keeps the claim across its own restarts)
+  and the time of the try, which it refreshes on every try. A dashboard that finds another's
+  claim does not relaunch, and its job says the relaunch is "claimed by another dashboard"; a
+  claim not refreshed for 40 minutes (two tries) is a dashboard's that is gone, and the next
+  dashboard that finds the run due takes it over (with `--if-match`, so of two only one does)
+  and goes on with the tries. So two dashboards on one bucket relaunch a run once. A failed
+  claim or read of the run's state counts as a try; a claim another dashboard holds does not.
+  The watcher runs in the dashboard's process, every minute: auto-relaunch works only while the
+  dashboard runs.
+- Settling: every minute the watcher also appends a settlement to the ledger for each cloud run that
+  ended, with its cost as the page shows it (its elapsed time at the max price plus the overhead, so
+  a settled run never counts below its bill for the time logged), once (the append checks that the
+  run's entry is not settled yet, so two dashboards settle it once). It settles a run only once its
+  end can no longer change: when its host logged its last line, or 20 minutes after its deadline,
+  when the termination schedule has ended its host; a run whose host is gone without a last line
+  counts its reservation until then. A run is settled in the ledger of the month it was launched.
 
 The generations panel lists, per size, every promoted generation of the local store and of the
 bucket (`<size>/<g>/`), and where it is: its promotion match (the candidate's wins, the games and
@@ -720,14 +752,28 @@ Test matches run one at a time, in a worker of their own, with the output of the
 of each of the match's processes (KILL after 20 s), and the match logs nothing; a failed one shows
 its last lines. Stopping the dashboard stops its test matches.
 
-The dashboard keeps its own per-run settings (relaunches, tries, stop requests) in
-`runs/dashboard.json`. One dashboard at a time uses a `--runs` directory: a second one, even on
-another port, refuses to start (the lock `runs/.dashboard.lock`), since both would relaunch the
-same reclaimed run. Options: `--port` (default 8765; 0 takes a free one), `--profile`, `--environment`,
-`--stack-region`, `--repository` (for the commit, default `..`), `--runs` (default `../runs`),
-`--models` (default `../models`), `--static` (the built page, default `dashboard/dist`), and for
-the test matches `--sbt` (default `sbt`), `--device` (default `cuda`) and `--parallel` (default
-32).
+What the dashboards keep of a cloud run (its relaunches allowed and used, the relaunch tries, its
+stop request) is in the bucket, `training/control/<run id>/state.json`, so every dashboard on every
+checkout sees the same. The dashboard reads the listing of `training/control/` at most every 30 s
+and a state only when its ETag changed, and writes a change through at once, conditional on the
+state it changed (re-read and retried if another dashboard wrote in between). On its start it copies
+the state of each cloud run in its `runs/dashboard.json`, where the dashboards kept it before, that
+has none in the bucket yet; the file stays, and keeps the stop requests of the local runs. A
+dashboard that cannot copy it does not start. One dashboard at a time uses a `--runs` directory: a
+second one, even on another port, refuses to start (the lock `runs/.dashboard.lock`), since both
+would start and stop the same local runs and share one name in the relaunch claims. Options:
+`--port` (default 8765; 0 takes a free one), `--profile`, `--environment`, `--stack-region`,
+`--repository` (for the commit, default `..`), `--runs` (default `../runs`), `--models` (default
+`../models`), `--static` (the built page, default `dashboard/dist`), and for the test matches
+`--sbt` (default `sbt`), `--device` (default `cuda`) and `--parallel` (default 32).
+
+Upgrading from a dashboard that kept its state in `runs/dashboard.json`: stop every older
+dashboard on the bucket first, on every checkout and machine. An older dashboard writes the
+ledger as a whole (`aws s3 cp`), so it drops the lines appended since it read it, and relaunches
+without a claim; an older `cloud-run` refuses every launch once the ledger has a settlement line
+(it reads that line as an entry without `reserved_usd`). Update every checkout that launches
+before the first settlement.
+
 A request that changes something needs the dashboard's header and a JSON body, and a request for
 another host name is refused, so another site's page in the browser cannot act on it.
 

@@ -4,6 +4,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.84] - 2026-12-16
+
+### Changed
+
+- The training dashboard keeps each cloud run's state (relaunch allowance, tries, stop request)
+  in the model bucket, `training/control/<run id>/state.json`, instead of the checkout's
+  `runs/dashboard.json`, which it copies there on start: every dashboard on every checkout sees
+  the same runs (#260).
+- The ledger is append-only and written conditionally: an append re-reads the ledger and checks
+  the limits on what it read, so concurrent launches lose no entry. A failed launch and an ended
+  run are settled by a new line instead of a rewrite (#260).
+- The month's cost that `cloud-run` and the dashboard check counts an ended run at its settled
+  cost (elapsed time at its max price plus overhead), not its full reservation (#260).
+
+### Added
+
+- A relaunch is claimed in the bucket before anything is spent, so two dashboards relaunch a run
+  once; a claim its holder did not refresh for 40 minutes is taken over (#260).
+- The month panel shows the reserved, settled and remaining figures (#260).
+
 ## [0.7.83] - 2026-12-15
 
 ### Added
@@ -16,4 +36,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.84]: https://github.com/lene/go-3/compare/0.7.83...0.7.84
 [0.7.83]: https://github.com/lene/go-3/compare/0.7.80...0.7.83
