@@ -107,7 +107,6 @@ export interface Month {
 }
 
 export interface Defaults {
-  commit: string | null;
   sizes: number[];
   environment: string;
   note: string;

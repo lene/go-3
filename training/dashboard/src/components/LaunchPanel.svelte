@@ -20,10 +20,6 @@
   let error = $state<string | null>(null);
   let queued = $state<string | null>(null);
 
-  $effect(() => {
-    if (defaults?.commit && !commit) commit = defaults.commit;
-  });
-
   async function makePlan() {
     const problem = launchProblem(size, hours, relaunchCount, defaults?.max_relaunches);
     if (problem) {
@@ -63,7 +59,7 @@
 <section>
   <h2>Launch a cloud run</h2>
   <p>
-    <label>commit <input class="commit" bind:value={commit} /></label>
+    <label>commit <input class="commit" placeholder="master on GitHub" bind:value={commit} /></label>
   </p>
   <p>
     <label>
@@ -82,8 +78,9 @@
   </p>
   <p><label>loop arguments <input class="args" bind:value={loopArgs} /></label></p>
   <p class="muted">
-    The commit must be pushed. Relaunches: how many times a spot reclaim relaunches the run; the
-    watcher runs in the dashboard's process only.
+    Without a commit, the run gets master as GitHub has it when you plan; a commit must be pushed.
+    Relaunches: how many times a spot reclaim relaunches the run; the watcher runs in the
+    dashboard's process only.
   </p>
   <button onclick={makePlan} disabled={busy}>plan</button>
   {#if busy}<span class="muted">asking AWS…</span>{/if}
@@ -112,7 +109,8 @@
     </p>
     <p class="muted">
       The first offer is launched; if it fails, the next ones in order, at the same price or lower.
-      Confirming approves this launch of {plan.loop_args.join(" ")} for {plan.hours} h and up to
+      Confirming approves this launch of commit {plan.commit}, {plan.loop_args.join(" ")}, for
+      {plan.hours} h and up to
       {plan.relaunches} relaunches after a spot reclaim.
     </p>
     <button class="primary" onclick={confirm} disabled={busy}>

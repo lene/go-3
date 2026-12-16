@@ -1,4 +1,5 @@
 import http.client
+import io
 import json
 import os
 import shlex
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -31,12 +33,14 @@ from test_loop import SLEEPER, add_records, make_model
 from go3d_training import dashboard as dashboard_module
 from go3d_training.cloud import DEFAULT_STACK_REGION, RunOptions
 from go3d_training.dashboard import (
+    GITHUB_TIMEOUT_SECONDS,
     RELAUNCH_TRIES,
     REQUEST_HEADER,
     Config,
     Dashboard,
     DashboardError,
     LocalProcesses,
+    github_commit,
     serve,
 )
 from go3d_training.loop import LoopOptions
@@ -44,6 +48,7 @@ from go3d_training.sources import TtlCache
 from go3d_training.store import generation_dir, match_log_path
 
 RUN_ID = "20261209T120000Z-7-be4b25e"
+MASTER_HEAD = "5af7bc95fb87d576cfdfa448d835b370db1ef693"
 LOG = f"s3://{BUCKET}/training/logs/{RUN_ID}.log"
 MARKER = f"s3://{BUCKET}/training/control/{RUN_ID}/stop"
 
@@ -114,9 +119,17 @@ def config(tmp_path: Path) -> Config:
     return Config(stack(), tmp_path / "runs", tmp_path / "models", tmp_path, tmp_path / "dist")
 
 
+def fake_github(repository: str, ref: str) -> str:
+    """GitHub as the tests see it: the head of master and COMMIT are pushed, nothing else."""
+    pushed = {"master": MASTER_HEAD, MASTER_HEAD: MASTER_HEAD, COMMIT: COMMIT, COMMIT[:7]: COMMIT}
+    if ref not in pushed:
+        raise DashboardError(f"{ref} is not on GitHub")
+    return pushed[ref]
+
+
 @pytest.fixture
 def board(config, aws, clock) -> Dashboard:
-    return Dashboard(config, aws, clock, FakeProcesses(), git_head=lambda repository: COMMIT)
+    return Dashboard(config, aws, clock, FakeProcesses(), github=fake_github)
 
 
 def launch_form(**changes: Any) -> dict[str, Any]:
@@ -302,10 +315,64 @@ def test_a_failed_survey_keeps_the_last_good_list(board, aws) -> None:
     assert prices["offers"] == good
 
 
-def test_the_defaults_have_the_checked_out_commit(board) -> None:
+def test_the_defaults_leave_the_commit_to_github(board) -> None:
     defaults = board.defaults()
-    assert defaults["commit"] == COMMIT
+    assert "commit" not in defaults
     assert defaults["sizes"] == [5, 7, 9]
+
+
+# the commit of a launch, which the host clones from GitHub
+
+
+def test_an_empty_commit_launches_the_head_of_master_on_github(board) -> None:
+    assert board.plan_launch(launch_form(commit=""))["commit"] == MASTER_HEAD
+
+
+def test_an_abbreviated_commit_launches_its_full_hash(board) -> None:
+    assert board.plan_launch(launch_form(commit=COMMIT[:7]))["commit"] == COMMIT
+
+
+def test_a_commit_github_lacks_is_refused_before_anything_is_spent(board, aws) -> None:
+    with pytest.raises(DashboardError, match="not on GitHub"):
+        board.plan_launch(launch_form(commit="0008f1e"))
+    assert not aws.operations("run-instances")
+    assert LEDGER not in aws.objects
+
+
+def test_github_commit_asks_the_commit_api_for_the_bare_hash(monkeypatch) -> None:
+    asked = []
+
+    def urlopen(request, timeout):
+        asked.append((request.full_url, request.get_header("Accept"), timeout))
+        return io.BytesIO(f"{MASTER_HEAD}\n".encode())
+
+    monkeypatch.setattr(dashboard_module.urllib.request, "urlopen", urlopen)
+    assert github_commit("https://github.com/lene/go-3.git", "master") == MASTER_HEAD
+    url = "https://api.github.com/repos/lene/go-3/commits/master"
+    assert asked == [(url, "application/vnd.github.sha", GITHUB_TIMEOUT_SECONDS)]
+
+
+@pytest.mark.parametrize(
+    ("failure", "problem"),
+    [
+        (urllib.error.HTTPError("u", 422, "Unprocessable", {}, None), "0008f1e is not on GitHub"),
+        (urllib.error.HTTPError("u", 404, "Not Found", {}, None), "0008f1e is not on GitHub"),
+        (urllib.error.HTTPError("u", 403, "Forbidden", {}, None), "GitHub answers 403"),
+        (urllib.error.URLError("timed out"), "GitHub does not answer"),
+    ],
+)
+def test_github_commit_names_what_went_wrong(monkeypatch, failure, problem) -> None:
+    def urlopen(request, timeout):
+        raise failure
+
+    monkeypatch.setattr(dashboard_module.urllib.request, "urlopen", urlopen)
+    with pytest.raises(DashboardError, match=problem):
+        github_commit("https://github.com/lene/go-3.git", "0008f1e")
+
+
+def test_github_commit_needs_a_github_repository() -> None:
+    with pytest.raises(DashboardError, match="not a GitHub repository"):
+        github_commit("https://gitlab.com/go-3/go-3.git", "master")
 
 
 # launching

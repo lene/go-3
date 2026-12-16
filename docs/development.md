@@ -665,9 +665,10 @@ page costs a few S3 and EC2 read calls a minute.
 
 What the page does, through `cloud.py`:
 
-- Launch: the commit (default: the checkout's `HEAD`, which must be pushed), size, hours, loop
-  arguments and relaunches. Plan runs `cloud-run`'s checks (running host, generation 0, offers,
-  limits, ledger) and shows the offers, the reservation and the month with it, or the refusal;
+- Launch: the commit, size, hours, loop arguments and relaunches. Without a commit, plan takes
+  the head of master on GitHub; a commit given must be on GitHub, which plan asks before
+  anything is spent, since the host clones it from there. Plan runs `cloud-run`'s checks
+  (running host, generation 0, offers, limits, ledger) and shows the offers, the reservation and the month with it, or the refusal;
   confirm plans again and launches as `cloud-run` would, on the offers shown at the same or a
   lower price only (else nothing, and the page asks to plan again). A plan expires after 10
   minutes. Launches and relaunches run one at a time; the page lists them with what `cloud.py`
