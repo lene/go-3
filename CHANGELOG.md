@@ -4,6 +4,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.85] - 2026-12-17
+
+### Fixed
+
+- Training builds its samples in arrays allocated once and drops each record as it is copied,
+  instead of concatenating them while every record still holds its planes. That held the samples
+  in memory twice and got the training of a size-9 candidate on 600 games killed by the
+  out-of-memory killer on a 16 GiB host.
+
 ## [0.7.84] - 2026-12-16
 
 ### Changed

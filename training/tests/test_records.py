@@ -149,10 +149,19 @@ def test_load_records_reads_the_generations_in_name_order(fixture_records, tmp_p
     assert [r.path for r in load_records(tmp_path, SIZE, [0])] == [first, second]
 
 
-def test_all_samples_concatenates(fixture_record_path):
-    record = load_record(fixture_record_path, SIZE, 0)
-    both = all_samples([record, record], record.komi)
-    assert len(both) == 2 * len(record.moves)
+def test_all_samples_concatenates_in_order_and_empties_the_records(
+    fixture_record_path, short_record, tmp_path
+):
+    long = load_record(fixture_record_path, SIZE, 0)
+    short = load_record(short_record(tmp_path, SIZE, 0), SIZE, 0)
+    records = [long, short, long]
+    both = all_samples(records, long.komi)
+    parts = [samples(record, long.komi) for record in (long, short, long)]
+    assert records == []
+    for field in ("planes", "policies", "values"):
+        expected = np.concatenate([getattr(part, field) for part in parts])
+        np.testing.assert_array_equal(getattr(both, field), expected)
+        assert getattr(both, field).dtype == expected.dtype
 
 
 def _drop_last_visits(record):
