@@ -315,14 +315,25 @@ def samples(record: Record, komi: float) -> Samples:
     )
 
 
-def all_samples(records: Sequence[Record], komi: float) -> Samples:
-    """The samples at `komi` of every record of `records`, which must not be empty, in order."""
-    parts = [samples(record, komi) for record in records]
-    return Samples(
-        planes=np.concatenate([part.planes for part in parts]),
-        policies=np.concatenate([part.policies for part in parts]),
-        values=np.concatenate([part.values for part in parts]),
-    )
+def all_samples(records: list[Record], komi: float) -> Samples:
+    """The samples at `komi` of every record of `records`, which must not be empty, in order.
+
+    It empties `records`, copying each record into arrays allocated once and dropping it, so
+    that its planes are freed once copied and the samples never take their memory twice.
+    """
+    count = sum(len(record.moves) for record in records)
+    planes = np.empty((count, *records[0].planes.shape[1:]), dtype=records[0].planes.dtype)
+    policies = np.empty((count, records[0].policies.shape[1]), dtype=records[0].policies.dtype)
+    values = np.empty(count, dtype=np.float32)
+    end = count
+    while records:
+        part = samples(records.pop(), komi)
+        start = end - len(part)
+        planes[start:end] = part.planes
+        policies[start:end] = part.policies
+        values[start:end] = part.values
+        end = start
+    return Samples(planes=planes, policies=policies, values=values)
 
 
 def refit_komi(margins: Sequence[int], size: int) -> float:
