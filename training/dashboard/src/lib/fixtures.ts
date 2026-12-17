@@ -2,7 +2,9 @@
 
 import type {
   GenerationRow,
+  Job,
   MatchSummary,
+  Plan,
   Relaunch,
   Run,
   TestJob,
@@ -124,6 +126,49 @@ export function generationRow(changes: Partial<GenerationRow> = {}): GenerationR
     komi: 5.5,
     rating: 120,
     tests: [testLine()],
+    ...changes,
+  };
+}
+
+export function plan(changes: Partial<Plan> = {}): Plan {
+  return {
+    plan_id: "p",
+    expires: "2026-12-10T08:10:00Z",
+    commit: "be4b25ed802f53f3eea454563710d0b0bb6a0efc",
+    size: 9,
+    hours: 18,
+    loop_args: ["--size", "9", "--promotions", "1"],
+    relaunches: 3,
+    offers: [],
+    reservation: {
+      usd: 3.61,
+      hours: 18 + 1 / 6,
+      max_price_usd: 0.18,
+      overhead_usd_per_hour: 0.016,
+      description: "3.61 USD",
+    },
+    month: { counted_usd: 1, after_usd: 4.61, limit_usd: 30 },
+    run_limit_usd: 10,
+    queued_behind: null,
+    lines: [],
+    ...changes,
+  };
+}
+
+/** A launch that waits in the bucket's queue. */
+export function waitingJob(changes: Partial<Job> = {}): Job {
+  return {
+    job_id: "0123456789abcdef",
+    kind: "launch",
+    description: "queued launch of size 9 for 18 h (master at its start)",
+    state: "waiting",
+    lines: ["queued behind training host i-0123 (g4dn.xlarge in eu-west-3, run r) is running"],
+    run_id: null,
+    error: null,
+    size: 9,
+    queued_at: "2026-12-10T08:00:00Z",
+    queue_id: "0123456789abcdef",
+    reserved_usd: 3.61,
     ...changes,
   };
 }

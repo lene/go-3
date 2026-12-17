@@ -23,7 +23,7 @@ from go3d_training.cloud import (
     is_settlement,
     valid_settlement,
 )
-from go3d_training.loop import LOCAL_LABEL, LOG_TIME, PROGRAM, RUN_ID_TIME
+from go3d_training.loop import LOCAL_LABEL, LOG_TIME, PROGRAM, RUN_ID, RUN_ID_TIME, run_size
 from go3d_training.train import DEFAULT_EPOCHS
 
 CLOUD = "cloud"
@@ -79,7 +79,6 @@ RESUMED = re.compile(r"playing (\d+) of (\d+) games, (\d+) recorded already")
 EPOCH = re.compile(r"^epoch (\d+): policy loss")
 MATCH_RESULT = re.compile(r"candidate won \d+ of \d+ games.*")
 GAMES_OPTION = re.compile(r"--games (\d+)")
-RUN_ID = re.compile(r"(\d{8}T\d{6}Z)-(\d+)-(.+)")
 
 
 @dataclass(frozen=True)
@@ -294,11 +293,6 @@ def launched_at(entry: dict[str, Any]) -> datetime:
 def requested_hours(entry: dict[str, Any]) -> float:
     """The `--hours` of a run: its ledger entry reserves them up to the termination schedule."""
     return round(float(entry["hours"]) - TERMINATE_GRACE / timedelta(hours=1), 6)
-
-
-def run_size(run_id: str) -> int | None:
-    match = RUN_ID.fullmatch(run_id)
-    return int(match.group(2)) if match else None
 
 
 def is_local(run_id: str) -> bool:

@@ -3,8 +3,8 @@
 Run from `training/` with the operator's AWS profile, e.g.
 `cloud-run --commit <sha> --hours 9 -- --size 7 --promotions 1`. The launcher
 
-- looks for a training host that still runs in any enabled region, and launches nothing if
-  there is one;
+- looks for a training host of the run's size that still runs in any enabled region, and
+  launches nothing if there is one: one host runs per size, the size read from its run id;
 - finds the cheapest current spot offer of a usable instance type over all enabled regions and
   their availability zones (x86_64, an NVIDIA GPU with 6 GiB or more, 4 vCPUs and 16 GiB or
   more, a family the Deep Learning Base GPU AMI supports, a default VPC and a spot G quota of at
@@ -99,11 +99,13 @@ ACTIVE_STATES = ("pending", "running", "shutting-down", "stopping", "stopped")
 LEDGER_PREFIX = "training/ledger"
 LOG_PREFIX = "training/logs"
 # training/control/<run id>/stop: a host that sees it stops its loop as on a spot interruption;
-# state.json: what the dashboards keep of the run; relaunch: the claim of its relaunch
+# state.json: what the dashboards keep of the run; relaunch: the claim of its relaunch;
+# training/control/queue.json: the launches that the dashboards queued for a busy size
 CONTROL_PREFIX = "training/control"
 STOP_MARKER = "stop"
 STATE_FILE = "state.json"
 RELAUNCH_CLAIM = "relaunch"
+QUEUE_FILE = "queue.json"
 # a conditional write that finds the object changed reads it again, this many times at most
 WRITE_ATTEMPTS = 10
 # what S3 answers to a conditional write whose condition failed, or that raced another one
@@ -233,6 +235,11 @@ class Host:
     instance_type: str
     state: str
     run_id: str
+
+    @property
+    def size(self) -> int | None:
+        """The size of its run, from the run id; None if the run id has none."""
+        return loop.run_size(self.run_id)
 
     def describe(self) -> str:
         where = f"{self.instance_type} in {self.region}"
@@ -812,6 +819,8 @@ class Plan:
     limits: Limits
     ledger_key: str
     ledger: str
+    # the hosts of the run's size that still run, if the plan was made to be queued behind them
+    busy: tuple[Host, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -836,18 +845,36 @@ def survey(aws: Aws, regions: Sequence[str], now: datetime) -> list[Survey]:
         return list(pool.map(lambda r: survey_region(aws, r, now), regions))
 
 
-def plan_run(options: RunOptions, aws: Aws, now: datetime, out: Writer = _stdout) -> Plan:
-    """The usable offers, if no training host runs and the limits allow the cheapest one."""
+def running_hosts(aws: Aws, regions: Sequence[str]) -> list[Host]:
+    """The training hosts of `regions` that are not terminated, asked at the same time."""
+    with ThreadPoolExecutor(max_workers=max(len(regions), 1)) as pool:
+        return [
+            host for found in pool.map(lambda r: active_hosts(aws, r), regions) for host in found
+        ]
+
+
+def same_size(hosts: Iterable[Host], size: int) -> list[Host]:
+    """The hosts that block a run of `size`: those of its size, and any whose size is unknown."""
+    return [host for host in hosts if host.size in (size, None)]
+
+
+def plan_run(
+    options: RunOptions,
+    aws: Aws,
+    now: datetime,
+    out: Writer = _stdout,
+    queue_ok: bool = False,
+) -> Plan:
+    """The usable offers, if no training host of the run's size runs and the limits allow the
+    cheapest one. With `queue_ok`, a running host of the size is no refusal but the plan's
+    `busy`, for a launch that waits for it to end (the dashboard's queue)."""
     account = account_id(aws, options)
     bucket = model_bucket(account, options)
     limits = read_limits(aws, options)
     check_generation_zero(aws, bucket, options)
     regions = enabled_regions(aws, options)
-    with ThreadPoolExecutor(max_workers=max(len(regions), 1)) as pool:
-        hosts = [
-            host for found in pool.map(lambda r: active_hosts(aws, r), regions) for host in found
-        ]
-    if hosts:
+    hosts = same_size(running_hosts(aws, regions), options.size)
+    if hosts and not queue_ok:
         raise CloudError("; ".join(host.describe() for host in hosts))
     surveys = survey(aws, regions, now)
     offers = ranked(surveys)
@@ -865,7 +892,7 @@ def plan_run(options: RunOptions, aws: Aws, now: datetime, out: Writer = _stdout
     out(f"{PROGRAM}: choice: {offers[0].describe()} in {offers[0].region}")
     out(f"{PROGRAM}: reserves {reservation.describe()}, {month_text}")
     top = tuple(offers[:TOP_OFFERS])
-    return Plan(account, bucket, options.stack_region, top, limits, key, ledger)
+    return Plan(account, bucket, options.stack_region, top, limits, key, ledger, tuple(hosts))
 
 
 def host_run_id(now: datetime, size: int, commit: str) -> str:
@@ -1112,6 +1139,11 @@ def stop_marker_key(run_id: str) -> str:
 def state_key(run_id: str) -> str:
     """The key of what the dashboards keep of a run: its relaunches, tries and stop request."""
     return f"{CONTROL_PREFIX}/{run_id}/{STATE_FILE}"
+
+
+def queue_key() -> str:
+    """The key of the launches that wait for their size's host to end (`sources.LaunchQueue`)."""
+    return f"{CONTROL_PREFIX}/{QUEUE_FILE}"
 
 
 def relaunch_claim_key(run_id: str) -> str:

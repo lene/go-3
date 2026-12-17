@@ -5,6 +5,7 @@ import type {
   Defaults,
   GenerationsView,
   Job,
+  JobsView,
   LaunchForm,
   LocalForm,
   Month,
@@ -88,7 +89,7 @@ export class Api {
     return this.get("/api/defaults");
   }
 
-  jobs(): Promise<{ jobs: Job[] }> {
+  jobs(): Promise<JobsView> {
     return this.get("/api/jobs");
   }
 
@@ -98,6 +99,10 @@ export class Api {
 
   confirm(planId: string): Promise<Job> {
     return this.post("/api/launch/confirm", { plan_id: planId });
+  }
+
+  cancelQueued(queueId: string): Promise<Job> {
+    return this.post(`/api/queue/${encodeURIComponent(queueId)}/cancel`);
   }
 
   stop(runId: string): Promise<{ run_id: string; stop_requested_at: string }> {

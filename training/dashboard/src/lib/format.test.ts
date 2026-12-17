@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { cloudRun, relaunch } from "./fixtures";
+import { cloudRun, plan, relaunch, waitingJob } from "./fixtures";
 import {
   NONE,
+  canCancel,
   canStop,
+  confirmText,
   duration,
   isActive,
   launchProblem,
@@ -119,6 +121,20 @@ describe("actions", () => {
     });
     expect(["queued", "running", "done", "failed"].map((s) => isActive(job(s as Job["state"]))))
       .toEqual([true, true, false, false]);
+    // a queued launch can wait for hours: the page does not poll for it
+    expect(isActive(waitingJob())).toBe(false);
+  });
+
+  it("cancels a launch of the bucket's queue only", () => {
+    expect(canCancel(waitingJob())).toBe(true);
+    expect(canCancel(waitingJob({ state: "running" }))).toBe(false);
+    expect(canCancel(waitingJob({ queue_id: undefined }))).toBe(false);
+  });
+
+  it("says whether confirming launches or queues", () => {
+    expect(confirmText(plan())).toBe("confirm: reserve 3.61 USD and launch");
+    const busy = plan({ queued_behind: "training host i-0123 (run r) is running" });
+    expect(confirmText(busy)).toBe("confirm: queue, to reserve at most 3.61 USD at its start");
   });
 
   it("refuses a launch form that is not valid", () => {

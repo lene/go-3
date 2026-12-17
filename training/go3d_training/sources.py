@@ -3,9 +3,10 @@
 `RunSources` builds the runs of `runs.py` from the ledger and the host logs in the bucket, the
 state of the hosts, and the run logs of `runs/` with the state of their processes. `RunStates`
 keeps what the dashboards know of each cloud run in the bucket, where every dashboard on every
-checkout sees it. Listings of the bucket are read again at most every `CACHE_SECONDS`, objects
-only when their ETag changes, the hosts of a region at most every `CACHE_SECONDS`, and a log is
-summarized again only when it changed.
+checkout sees it, and `LaunchQueue` the launches that wait there for their size's host.
+Listings of the bucket are read again at most every `CACHE_SECONDS`, objects only when their
+ETag changes, the hosts of a region at most every `CACHE_SECONDS`, and a log is summarized
+again only when it changed.
 """
 
 import json
@@ -222,6 +223,98 @@ class RunStates:
             if written.etag is not None:
                 copied.append(run_id)
         return copied
+
+
+def _queue(text: str, key: str) -> dict[str, Any]:
+    """The queue of `text`: its entries, and when a queued launch of each size last started."""
+    queue = _state(text, key)
+    entries, started = queue.get("entries", []), queue.get("started", {})
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise cloud.CloudError(f"{key} in the model bucket has no list of entries: fix it by hand")
+    if not isinstance(started, dict):
+        raise cloud.CloudError(f"{key} in the model bucket has no starts by size: fix it by hand")
+    return {"entries": entries, "started": started}
+
+
+class LaunchQueue:
+    """The launches that the dashboards queued for a size whose host runs, oldest first, in
+    `training/control/queue.json` of the model bucket, where every dashboard sees them. It is
+    read like a run state (`RunStates`), and every write is conditional on the queue it changed:
+    an entry leaves it once, so that of two dashboards only one starts or cancels it. The queue
+    also keeps when a queued launch of each size last started, which holds up the next one of
+    that size for a while (`take`), until the host of the first shows in the host listings."""
+
+    def __init__(self, bucket: Callable[[], Bucket]) -> None:
+        self.bucket = bucket
+
+    def entries(self) -> list[dict[str, Any]]:
+        return list(self._read()["entries"])
+
+    def started(self) -> dict[str, str]:
+        """When a queued launch of each size last started, by size."""
+        return dict(self._read()["started"])
+
+    def _read(self) -> dict[str, Any]:
+        bucket = self.bucket()
+        key = cloud.queue_key()
+        return _queue(bucket.read(key, bucket.listing(f"{cloud.CONTROL_PREFIX}/")) or "", key)
+
+    def add(self, entry: dict[str, Any]) -> dict[str, Any]:
+        """Queue `entry` behind the others."""
+        self._change(lambda queue: {**queue, "entries": [*queue["entries"], entry]})
+        return entry
+
+    def remove(self, queue_id: str) -> dict[str, Any] | None:
+        """Take the entry `queue_id` out of the queue, None if it is not queued (any more)."""
+        return self._leave(queue_id, lambda queue, entry: queue)
+
+    def take(self, queue_id: str, now: datetime, guard: timedelta) -> dict[str, Any] | None:
+        """Take the entry `queue_id` out of the queue to start it, if it is the oldest of its
+        size and no queued launch of its size started within `guard`; None otherwise, also if
+        another dashboard took it. The start is recorded in the same write."""
+
+        def started(queue: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any] | None:
+            size = str(entry.get("size"))
+            head = next(e for e in queue["entries"] if str(e.get("size")) == size)
+            last = queue["started"].get(size)
+            if head is not entry or (last is not None and now < parse_iso(last) + guard):
+                return None
+            return {**queue, "started": {**queue["started"], size: iso(now)}}
+
+        return self._leave(queue_id, started)
+
+    def _leave(
+        self,
+        queue_id: str,
+        then: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any] | None],
+    ) -> dict[str, Any] | None:
+        """Remove the entry `queue_id` and apply `then` to the queue and the entry; nothing is
+        written if there is no such entry or `then` gives None."""
+        left: list[dict[str, Any]] = []
+
+        def change(queue: dict[str, Any]) -> dict[str, Any] | None:
+            left.clear()
+            entry = next((e for e in queue["entries"] if e.get("queue_id") == queue_id), None)
+            changed = then(queue, entry) if entry is not None else None
+            if entry is None or changed is None:
+                return None
+            left.append(entry)
+            return {**changed, "entries": [e for e in queue["entries"] if e is not entry]}
+
+        written = self._change(change)
+        return left[0] if written.etag is not None and left else None
+
+    def _change(self, change: Callable[[dict[str, Any]], dict[str, Any] | None]) -> cloud.Rewritten:
+        bucket = self.bucket()
+        key = cloud.queue_key()
+
+        def rewrite(text: str) -> str | None:
+            changed = change(_queue(text, key))
+            return _state_text(changed) if changed is not None else None
+
+        written = cloud.rewrite(bucket.aws, bucket.name, bucket.region, key, rewrite)
+        bucket.wrote(key, written)
+        return written
 
 
 class Settings:

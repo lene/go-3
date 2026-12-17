@@ -23,6 +23,7 @@
   let view = $state<RunsView | null>(null);
   let month = $state<Month | null>(null);
   let jobs = $state<Job[]>([]);
+  let queueError = $state<string | null>(null);
   let defaults = $state<Defaults | null>(null);
   let generations = $state<GenerationsView | null>(null);
   let tests = $state<TestsView | null>(null);
@@ -43,7 +44,10 @@
   }
 
   function refreshJobs() {
-    return load("jobs", () => api.jobs(), (value) => (jobs = value.jobs));
+    return load("jobs", () => api.jobs(), (value) => {
+      jobs = value.jobs;
+      queueError = value.queue_error;
+    });
   }
 
   function refreshGenerations() {
@@ -65,6 +69,11 @@
   async function stopTest(jobId: string) {
     await load("tests", () => api.stopTest(jobId), () => undefined);
     refreshTests();
+  }
+
+  async function cancelQueued(queueId: string) {
+    await load("cancel", () => api.cancelQueued(queueId), () => undefined);
+    refreshJobs();
   }
 
   async function stop(runId: string) {
@@ -94,8 +103,8 @@
 <main>
   <h1>Training dashboard</h1>
   <p class="note">
-    {view?.note ?? "auto-relaunch works only while the dashboard runs"}; the page refreshes
-    every 30 s.
+    {view?.note ?? "auto-relaunch and queued launches work only while a dashboard runs"};
+    the page refreshes every 30 s.
   </p>
 
   <section>
@@ -118,7 +127,13 @@
     />
   {/if}
 
-  <JobList {jobs} error={errors.jobs ?? null} />
+  <JobList
+    {jobs}
+    error={errors.jobs ?? null}
+    {queueError}
+    cancelError={errors.cancel ?? null}
+    oncancel={cancelQueued}
+  />
 
   <div class="row">
     <LaunchPanel {api} {defaults} onqueued={refreshJobs} />

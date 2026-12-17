@@ -138,6 +138,7 @@ export interface Plan {
   plan_id: string;
   expires: string;
   commit: string;
+  size: number;
   hours: number;
   loop_args: string[];
   relaunches: number;
@@ -151,17 +152,31 @@ export interface Plan {
   };
   month: { counted_usd: number; after_usd: number; limit_usd: number };
   run_limit_usd: number;
+  /** What the launch waits for if its size is busy: confirming it queues it in the bucket. */
+  queued_behind: string | null;
   lines: string[];
 }
 
+/** A launch or relaunch of this dashboard, or a launch that waits in the bucket's queue for its
+ * size's host to end ("waiting"), which every dashboard shows and can cancel. */
 export interface Job {
   job_id: string;
   kind: "launch" | "relaunch";
   description: string;
-  state: "queued" | "running" | "done" | "failed";
+  state: "queued" | "running" | "done" | "failed" | "stopped" | "waiting";
   lines: string[];
   run_id: string | null;
   error: string | null;
+  size?: number;
+  queued_at?: string;
+  queue_id?: string;
+  reserved_usd?: number;
+}
+
+export interface JobsView {
+  jobs: Job[];
+  /** Why the bucket's queue could not be read, if it could not. */
+  queue_error: string | null;
 }
 
 export interface LocalForm {
@@ -288,7 +303,7 @@ export interface TestGame {
 
 export interface TestJob extends Omit<Job, "kind" | "state"> {
   kind: "test";
-  state: Job["state"] | "stopped";
+  state: "queued" | "running" | "done" | "failed" | "stopped";
   request: TestRequest | null;
   result: TestLine | null;
   games: TestGame[];

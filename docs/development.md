@@ -527,7 +527,10 @@ repository the host clones.
 Before it launches, `cloud-run`
 
 - lists the training hosts (tag `go3d-training-run`) that are not terminated in every enabled
-  region, and stops there while there is one, or while a region cannot be listed;
+  region, and stops there while one of them is of the run's size, or while a region cannot be
+  listed: one host runs per size, the size read from the host's run id (a host whose run id has
+  none holds up every size). Hosts of other sizes run alongside; two in one region can exceed
+  its spot G quota, and then the launch fails on that offer and tries the next;
 - then finds the usable offers in every enabled region: x86_64, an NVIDIA GPU with 6 GiB or more, 4
   vCPUs and 16 GiB or more, a G family that the Deep Learning Base OSS Nvidia Driver GPU AMI
   (Ubuntu 24.04) supports (`AMI_FAMILIES`), a region with a default VPC and a spot G quota
@@ -684,11 +687,28 @@ What the page does, through `cloud.py`:
 - Launch: the commit, size, hours, loop arguments and relaunches. Without a commit, plan takes
   the head of master on GitHub; a commit given must be on GitHub, which plan asks before
   anything is spent, since the host clones it from there. Plan runs `cloud-run`'s checks
-  (running host, generation 0, offers, limits, ledger) and shows the offers, the reservation and the month with it, or the refusal;
-  confirm plans again and launches as `cloud-run` would, on the offers shown at the same or a
-  lower price only (else nothing, and the page asks to plan again). A plan expires after 10
-  minutes. Launches and relaunches run one at a time; the page lists them with what `cloud.py`
-  reported.
+  (generation 0, offers, limits, ledger) and shows the offers, the reservation and the month
+  with it, or the refusal; confirm plans again and launches as `cloud-run` would, on the offers
+  shown at the same or a lower price only (else nothing, and the page asks to plan again). A
+  plan expires after 10 minutes. Launches and relaunches run one at a time; the page lists them
+  with what `cloud.py` reported.
+- Queue: one host runs per size. A plan for a size that is busy (a host of the size runs, a run
+  of the size waits for its relaunch or is being relaunched, launches of the size are queued
+  already, or a queued one started in the last 10 minutes) says what it queues behind, and
+  confirming it adds an entry to `training/control/queue.json` in the bucket instead of
+  launching: its options, whether a commit was given, its relaunches and the reservation
+  confirmed. Every write of the queue is conditional (`cloud.rewrite`), so two dashboards lose
+  no entry. The job list of every dashboard shows the entries ("waiting"), each with a cancel,
+  which removes it conditionally (one that has started is "not queued" any more). Every minute
+  the watcher takes the oldest entry of each size whose ledger runs have ended, whose relaunches
+  are done, and on which no host runs (asked of every region then), out of the queue, by a
+  conditional removal that also records the start, so that of two dashboards one starts it and
+  the next entry of the size waits 10 minutes for its host to show. Then it plans the launch
+  again, on master's head as GitHub has it then if no commit was given (GitHub not answering
+  leaves the entry queued until the next pass), and starts it only on the offers whose
+  reservation is at most the one confirmed, within the limits as the ledger has them then.
+  Otherwise the launch is a failed job with the reason, and the entry does not return. Queued
+  launches start only while a dashboard runs; `cloud-run` refuses a busy size as before.
 - Stop: a cloud run's stop marker (above); 3 minutes after it, a host that has not logged the stop
   is named with the command to terminate it by hand (which loses the state since its last push).
   A local run gets TERM to its process group. Both go on from there in the next run.
@@ -709,8 +729,8 @@ What the page does, through `cloud.py`:
   dashboard that finds the run due takes it over (with `--if-match`, so of two only one does)
   and goes on with the tries. So two dashboards on one bucket relaunch a run once. A failed
   claim or read of the run's state counts as a try; a claim another dashboard holds does not.
-  The watcher runs in the dashboard's process, every minute: auto-relaunch works only while the
-  dashboard runs.
+  The watcher runs in the dashboard's process, every minute: auto-relaunch and queued launches
+  work only while a dashboard runs.
 - Settling: every minute the watcher also appends a settlement to the ledger for each cloud run that
   ended, with its cost as the page shows it (its elapsed time at the max price plus the overhead, so
   a settled run never counts below its bill for the time logged), once (the append checks that the
