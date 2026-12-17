@@ -274,11 +274,12 @@ def _records(options: TrainingOptions) -> list[Record]:
 
 def _training_data(options: TrainingOptions) -> TrainingData:
     """The samples of the records of `options` at the komi refitted from the parent's records.
-    The records, which hold their planes too, are dropped once their samples are taken."""
+    The records, which hold their planes too, are dropped as their samples are taken."""
     records = _records(options)
     margins = [record.margin for record in records if record.generation == options.parent]
     komi = refit_komi(margins, options.size)
-    return TrainingData(komi, len(records), all_samples(records, komi))
+    count = len(records)
+    return TrainingData(komi, count, all_samples(records, komi))
 
 
 def train_generation(options: TrainingOptions) -> Path:
