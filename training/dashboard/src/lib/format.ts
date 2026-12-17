@@ -88,6 +88,13 @@ export function confirmText(plan: Plan): string {
     : `confirm: queue, to reserve at most ${reserve} at its start`;
 }
 
+/** The commit a plan runs: a queued one without a commit given runs master at its start. */
+export function planCommit(plan: Plan): string {
+  return plan.queued_behind !== null && !plan.commit_given
+    ? "master at its start"
+    : `commit ${plan.commit}`;
+}
+
 /** The server's most relaunches, until its defaults have come. */
 export const MAX_RELAUNCHES = 20;
 

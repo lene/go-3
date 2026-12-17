@@ -5,6 +5,7 @@ import {
   canCancel,
   canStop,
   confirmText,
+  planCommit,
   duration,
   isActive,
   launchProblem,
@@ -135,6 +136,14 @@ describe("actions", () => {
     expect(confirmText(plan())).toBe("confirm: reserve 3.61 USD and launch");
     const busy = plan({ queued_behind: "training host i-0123 (run r) is running" });
     expect(confirmText(busy)).toBe("confirm: queue, to reserve at most 3.61 USD at its start");
+  });
+
+  it("names the commit a plan runs: master at its start if queued without one", () => {
+    const commit = "commit be4b25ed802f53f3eea454563710d0b0bb6a0efc";
+    expect(planCommit(plan())).toBe(commit);
+    const busy = plan({ queued_behind: "training host i-0123 (run r) is running" });
+    expect(planCommit(busy)).toBe("master at its start");
+    expect(planCommit({ ...busy, commit_given: true })).toBe(commit);
   });
 
   it("refuses a launch form that is not valid", () => {

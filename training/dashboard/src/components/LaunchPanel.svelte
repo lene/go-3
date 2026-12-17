@@ -1,6 +1,13 @@
 <script lang="ts">
   import { Api, errorText } from "../lib/api";
-  import { MAX_RELAUNCHES, confirmText, launchProblem, price, usd } from "../lib/format";
+  import {
+    MAX_RELAUNCHES,
+    confirmText,
+    launchProblem,
+    planCommit,
+    price,
+    usd,
+  } from "../lib/format";
   import type { Defaults, Plan } from "../lib/types";
 
   interface Props {
@@ -76,9 +83,9 @@
   <p><label>loop arguments <input class="args" bind:value={loopArgs} /></label></p>
   <p class="muted">
     Without a commit, the run gets master as GitHub has it when you plan, or when it starts if
-    it is queued; a commit must be pushed. Relaunches: how many times a spot reclaim relaunches the run. One host runs per size:
-    a launch of a busy size is queued. The watcher, which relaunches and starts the queued
-    launches, runs in a dashboard's process only.
+    it is queued; a commit must be pushed. Relaunches: how many times a spot reclaim relaunches
+    the run. One host runs per size: a launch of a busy size is queued. The watcher, which
+    relaunches and starts the queued launches, runs in a dashboard's process only.
   </p>
   <button onclick={makePlan} disabled={busy}>plan</button>
   {#if busy}<span class="muted">asking AWS…</span>{/if}
@@ -113,8 +120,8 @@
         dashboard's watcher starts it once the size's host has ended and its relaunches are done:
         planned again then, on master as GitHub has it then if you gave no commit, and only if
         its reservation is at most this one and it still fits the limits. It approves this launch
-        of {plan.loop_args.join(" ")}, for {plan.hours} h and up to {plan.relaunches} relaunches
-        after a spot reclaim.
+        of {planCommit(plan)}, {plan.loop_args.join(" ")}, for {plan.hours} h and up to
+        {plan.relaunches} relaunches after a spot reclaim.
       </p>
     {:else}
       <p class="muted">

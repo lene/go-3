@@ -13,7 +13,7 @@
   let { jobs, error, queueError, cancelError, oncancel }: Props = $props();
 </script>
 
-{#if jobs.length || error || queueError}
+{#if jobs.length || error || queueError || cancelError}
   <section>
     <h2>Launches</h2>
     {#if error}<p class="error">{error}</p>{/if}

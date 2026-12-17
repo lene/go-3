@@ -231,9 +231,17 @@ def _queue(text: str, key: str) -> dict[str, Any]:
     entries, started = queue.get("entries", []), queue.get("started", {})
     if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
         raise cloud.CloudError(f"{key} in the model bucket has no list of entries: fix it by hand")
-    if not isinstance(started, dict):
+    if not isinstance(started, dict) or not all(_is_time(at) for at in started.values()):
         raise cloud.CloudError(f"{key} in the model bucket has no starts by size: fix it by hand")
     return {"entries": entries, "started": started}
+
+
+def _is_time(value: Any) -> bool:
+    try:
+        parse_iso(value)
+    except (TypeError, ValueError):
+        return False
+    return True
 
 
 class LaunchQueue:
@@ -248,13 +256,14 @@ class LaunchQueue:
         self.bucket = bucket
 
     def entries(self) -> list[dict[str, Any]]:
-        return list(self._read()["entries"])
+        return list(self.read()["entries"])
 
     def started(self) -> dict[str, str]:
         """When a queued launch of each size last started, by size."""
-        return dict(self._read()["started"])
+        return dict(self.read()["started"])
 
-    def _read(self) -> dict[str, Any]:
+    def read(self) -> dict[str, Any]:
+        """The queue: its `entries`, and when a queued launch of each size `started`."""
         bucket = self.bucket()
         key = cloud.queue_key()
         return _queue(bucket.read(key, bucket.listing(f"{cloud.CONTROL_PREFIX}/")) or "", key)

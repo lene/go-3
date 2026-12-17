@@ -138,6 +138,8 @@ export interface Plan {
   plan_id: string;
   expires: string;
   commit: string;
+  /** Whether the form named the commit; a queued launch without one runs master at its start. */
+  commit_given: boolean;
   size: number;
   hours: number;
   loop_args: string[];

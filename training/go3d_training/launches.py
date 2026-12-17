@@ -24,6 +24,7 @@ in the order they were queued, by `work_once`.
 import math
 import queue
 import secrets
+import sys
 import threading
 import traceback
 from collections.abc import Callable, Sequence
@@ -179,7 +180,7 @@ def queued_json(entry: dict[str, Any]) -> dict[str, Any]:
         "kind": "launch",
         "description": _queued_description(entry),
         "state": WAITING,
-        "lines": [f"queued behind {entry.get('queued_behind')}"],
+        "lines": [f"when queued, it waited for {entry.get('queued_behind')}"],
         "run_id": None,
         "error": None,
         "size": entry.get("size"),
@@ -269,6 +270,7 @@ class Launches:
             "plan_id": plan_id,
             "expires": iso(pending.expires),
             "commit": options.commit,
+            "commit_given": commit_given,
             "size": options.size,
             "hours": options.hours,
             "loop_args": list(options.loop_args),
@@ -377,9 +379,9 @@ class Launches:
     def watch(self) -> None:
         """Queue the relaunch of every reclaimed run whose relaunches are not used up and whose
         host is gone, and whose next try is due; not one that the operator stopped or launched
-        again by hand (a later run of the same size and commit). Then start the oldest queued
-        launch of each size that is free, and settle every run whose end is final in the
-        ledger, with its cost as the page shows it."""
+        again by hand (a later run of the same size and commit). Then settle every run whose
+        end is final in the ledger, with its cost as the page shows it, and start the oldest
+        queued launch of a size that is free; a queue that fails leaves the rest done."""
         now = self.clock()
         found = self.sources.cloud_runs()
         waiting = self._waiting_relaunches(found)
@@ -393,8 +395,11 @@ class Launches:
                 self.relaunching.add(run.run_id)
             description = f"relaunch of {run.run_id}"
             self._submit("relaunch", description, self._relaunch_action(run))
-        self._start_queued(found, {run.size for run, _, _ in waiting}, now)
         self._settle(found, now)
+        try:
+            self._start_queued(found, {run.size for run, _, _ in waiting}, now)
+        except cloud.CloudError as error:
+            print(f"the queued launches cannot be started: {error}", file=sys.stderr, flush=True)
 
     def _waiting_relaunches(
         self, found: list[tuple[runs.Run, dict[str, Any]]]
@@ -417,14 +422,22 @@ class Launches:
         relaunching: set[int | None],
         now: datetime,
     ) -> None:
-        """Start the oldest queued launch of each size whose runs have ended, whose relaunches
-        are done and on which no host runs. Its entry leaves the queue first, conditionally, so
-        that one dashboard starts it; one whose commit cannot be resolved stays queued."""
+        """Start the oldest queued launch of a size whose runs have ended, whose relaunches are
+        done, whose last queued start is older than `QUEUE_START_GUARD` and on which no host
+        runs. Its entry leaves the queue first, conditionally, so that one dashboard starts it;
+        one whose commit cannot be resolved stays queued. An entry is taken only while this
+        dashboard runs no other job, so that its start begins at once, within the guard."""
+        read = self.launch_queue.read()
         heads: dict[Any, dict[str, Any]] = {}
-        for entry in self.launch_queue.entries():
+        for entry in read["entries"]:
             heads.setdefault(entry.get("size"), entry)
         for size, entry in heads.items():
+            if self._busy():
+                return
             if size in relaunching or any(r.size == size and r.running for r, _ in found):
+                continue
+            last = read["started"].get(str(size))
+            if last is not None and now < parse_iso(last) + QUEUE_START_GUARD:
                 continue
             try:
                 if self._size_hosts(size):
@@ -436,6 +449,11 @@ class Launches:
             taken = self.launch_queue.take(str(entry.get("queue_id")), now, QUEUE_START_GUARD)
             if taken is not None:
                 self._submit("launch", _queued_description(taken), self._queued(taken, commit))
+
+    def _busy(self) -> bool:
+        """Whether a job of this dashboard is queued or running."""
+        with self.lock:
+            return any(job.state in ACTIVE for job in self.jobs)
 
     def _queued(self, entry: dict[str, Any], commit: str) -> Callable[[Job], None]:
         return lambda job: self._launch_queued(job, entry, commit)
