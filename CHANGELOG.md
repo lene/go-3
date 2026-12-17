@@ -45,5 +45,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.85]: https://github.com/lene/go-3/compare/0.7.84...0.7.85
 [0.7.84]: https://github.com/lene/go-3/compare/0.7.83...0.7.84
 [0.7.83]: https://github.com/lene/go-3/compare/0.7.80...0.7.83
