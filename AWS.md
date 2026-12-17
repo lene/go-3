@@ -180,7 +180,9 @@ few minutes and on a spot interruption notice, so that the next run of the size 
 `training/control/<run-id>/stop` the stop marker that the training dashboard (or the operator)
 writes and the host polls every minute (`s3:GetObject`, which its role has) to end the run as on
 a spot interruption, next to the run's `state.json` and `relaunch` claim, which only the
-dashboards (with the operator's profile) read and write. The
+dashboards (with the operator's profile) read and write, as they do
+`training/control/queue.json`, the launches queued for a size whose host runs (one host runs per
+size). The
 stack holds only the global parts of it (`infra/terraform/go3d-readonly/training.tf`): the
 instance role and profile `go3d-training` (the model bucket and SSM Session Manager), the role
 `go3d-training-terminate` that each host's one-time EventBridge Scheduler schedule assumes to

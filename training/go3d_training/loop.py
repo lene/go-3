@@ -75,6 +75,8 @@ LOG_SUFFIX = ".log"
 # the commit part of the id of a run on this machine, which runs the checkout as it is
 LOCAL_LABEL = "local"
 RUN_ID_TIME = "%Y%m%dT%H%M%SZ"
+# a run id: its start time, its size and its label (`run_id`)
+RUN_ID = re.compile(r"(\d{8}T\d{6}Z)-(\d+)-(.+)")
 LOG_TIME = "%Y-%m-%dT%H:%M:%SZ"
 # the exit code of a loop stopped by TERM or Ctrl-C: 128 plus the signal number
 STOPPED_EXIT_CODE = 128 + signal.SIGTERM
@@ -111,6 +113,12 @@ class LoopOptions:
 def run_id(started: datetime, size: int, label: str) -> str:
     """The id of a run: its start time, its size and the commit it runs (`label`)."""
     return f"{started:{RUN_ID_TIME}}-{size}-{label}"
+
+
+def run_size(run_id: str) -> int | None:
+    """The size of a run from its id, None if it is not a run id."""
+    match = RUN_ID.fullmatch(run_id)
+    return int(match.group(2)) if match else None
 
 
 def default_log(runs: Path, started: datetime, size: int) -> Path:

@@ -1,6 +1,6 @@
 // What the page shows of the API's values.
 
-import type { Job, Month, Progress, Relaunch, Run, TestJob } from "./types";
+import type { Job, Month, Plan, Progress, Relaunch, Run, TestJob } from "./types";
 
 export const NONE = "—";
 
@@ -73,6 +73,26 @@ export function canStop(run: Run): boolean {
 /** Whether a job, a launch or a test match, is queued or running: it can still be stopped. */
 export function isActive(job: Pick<Job, "state"> | Pick<TestJob, "state">): boolean {
   return job.state === "queued" || job.state === "running";
+}
+
+/** Whether a job is a launch in the bucket's queue, which any dashboard can cancel. */
+export function canCancel(job: Job): boolean {
+  return job.state === "waiting" && Boolean(job.queue_id);
+}
+
+/** What confirming a plan does: launch it now, or queue it behind what its size waits for. */
+export function confirmText(plan: Plan): string {
+  const reserve = usd(plan.reservation.usd);
+  return plan.queued_behind === null
+    ? `confirm: reserve ${reserve} and launch`
+    : `confirm: queue, to reserve at most ${reserve} at its start`;
+}
+
+/** The commit a plan runs: a queued one without a commit given runs master at its start. */
+export function planCommit(plan: Plan): string {
+  return plan.queued_behind !== null && !plan.commit_given
+    ? "master at its start"
+    : `commit ${plan.commit}`;
 }
 
 /** The server's most relaunches, until its defaults have come. */

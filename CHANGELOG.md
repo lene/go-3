@@ -4,6 +4,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.86] - 2026-12-17
+
+### Changed
+
+- One training host runs per size, not one in all: `cloud-run`, the dashboard's launches and its
+  relaunches refuse only a running host of the same size, read from the host's run id (#268).
+
+### Added
+
+- A launch confirmed on the dashboard for a busy size is queued in the model bucket,
+  `training/control/queue.json`, where every dashboard lists it and can cancel it. The watcher
+  starts the oldest queued launch of a size once its host has ended and its relaunches are done,
+  planned again (on master's head as GitHub has it then, if no commit was given) and only if its
+  reservation is at most the one confirmed and it still fits the limits (#268).
+
 ## [0.7.85] - 2026-12-17
 
 ### Fixed
@@ -45,6 +60,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.86]: https://github.com/lene/go-3/compare/0.7.85...0.7.86
 [0.7.85]: https://github.com/lene/go-3/compare/0.7.84...0.7.85
 [0.7.84]: https://github.com/lene/go-3/compare/0.7.83...0.7.84
 [0.7.83]: https://github.com/lene/go-3/compare/0.7.80...0.7.83

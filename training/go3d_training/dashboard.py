@@ -9,6 +9,10 @@ the local run logs (`runs/`) and the local store, and acts through `cloud.py`:
 - a launch is planned first (the offers, the reservation and the month's cost, through
   `plan_run`) and launched only when the page confirms that plan, which planned again must
   offer the same hosts at the same or a lower price;
+- one host runs per size: a launch confirmed for a size whose host runs is queued in the bucket,
+  `training/control/queue.json`, where every dashboard shows it and can cancel it, and the
+  watcher starts it once that size's host has ended, if its reservation planned again is at
+  most the one confirmed and it still fits the limits;
 - a cloud run stops through its stop marker, which its host sees within a minute; a local run
   stops with TERM to its process group; both go on from there in the next run;
 - a reclaimed cloud run, one whose log has the spot interruption line, is relaunched with the
@@ -64,10 +68,17 @@ from go3d_training.evaluation import (
     Generations,
     TestMatches,
 )
-from go3d_training.launches import MAX_RELAUNCHES, RELAUNCH_TRIES, Launches, offer_json
+from go3d_training.launches import (
+    DEFAULT_BRANCH,
+    MAX_RELAUNCHES,
+    RELAUNCH_TRIES,
+    Launches,
+    offer_json,
+)
 from go3d_training.sources import (
     Bucket,
     DashboardError,
+    LaunchQueue,
     LocalProcesses,
     RunSources,
     RunStates,
@@ -98,9 +109,7 @@ WATCH_SECONDS = 60
 REQUEST_HEADER = "X-Training-Dashboard"
 # the largest body of a request, far above any form's
 MAX_BODY = 64 * 1024
-AUTO_RELAUNCH_NOTE = "auto-relaunch works only while the dashboard runs"
-# a launch without a commit runs the head of this branch, as GitHub has it when it is planned
-DEFAULT_BRANCH = "master"
+AUTO_RELAUNCH_NOTE = "auto-relaunch and queued launches work only while a dashboard runs"
 GITHUB_REPOSITORY = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?")
 GITHUB_COMMITS = "https://api.github.com/repos/{repository}/commits/{ref}"
 GITHUB_TIMEOUT_SECONDS = 10
@@ -168,7 +177,13 @@ class Dashboard:
         self.sources = RunSources(config.stack, config.runs, aws, clock, self.processes)
         self.run_states = RunStates(self.sources.bucket)
         self.launches = Launches(
-            config.stack, aws, self.sources, self.run_states, dashboard_id(config.runs)
+            config.stack,
+            aws,
+            self.sources,
+            self.run_states,
+            dashboard_id(config.runs),
+            LaunchQueue(self.sources.bucket),
+            lambda ref: self.github(config.stack.repository, ref),
         )
         self.limits: TtlCache[cloud.Limits] = TtlCache(clock, LIMITS_SECONDS)
         self.price_state: dict[str, Any] | None = None
@@ -203,6 +218,9 @@ class Dashboard:
 
     def confirm_launch(self, plan_id: str) -> dict[str, Any]:
         return self.launches.confirm(plan_id)
+
+    def cancel_queued(self, queue_id: str) -> dict[str, Any]:
+        return self.launches.cancel(queue_id)
 
     def jobs_view(self) -> dict[str, Any]:
         return self.launches.jobs_view()
@@ -333,7 +351,8 @@ class Dashboard:
             "simulations": loop.DEFAULT_SIMULATIONS,
         }
 
-    def _launch_options(self, form: dict[str, Any]) -> tuple[cloud.RunOptions, int]:
+    def _launch_options(self, form: dict[str, Any]) -> tuple[cloud.RunOptions, int, bool]:
+        """The options of a launch form, its relaunches, and whether it named the commit."""
         given = str(form.get("commit", "")).strip()
         if given and not cloud.COMMIT.fullmatch(given):
             raise DashboardError(f"{given!r} is not a commit hash (7 to 40 hex digits)")
@@ -349,7 +368,7 @@ class Dashboard:
         stack = self.config.stack
         commit = self.github(stack.repository, given or DEFAULT_BRANCH)
         options = replace(stack, commit=commit, hours=hours, loop_args=tuple(args), size=size)
-        return options, relaunches
+        return options, relaunches, bool(given)
 
     def stop(self, run_id: str) -> dict[str, Any]:
         run, _ = self.sources.find(run_id)
@@ -460,6 +479,7 @@ POST_ROUTES: list[tuple[re.Pattern[str], Route]] = [
     (re.compile(r"/api/prices"), lambda d, m, f: d.prices(refresh=True)),
     (re.compile(r"/api/launch/plan"), lambda d, m, f: d.plan_launch(f)),
     (re.compile(r"/api/launch/confirm"), lambda d, m, f: d.confirm_launch(str(f.get("plan_id")))),
+    (re.compile(r"/api/queue/([^/]+)/cancel"), lambda d, m, f: d.cancel_queued(m.group(1))),
     (re.compile(r"/api/runs/([^/]+)/stop"), lambda d, m, f: d.stop(m.group(1))),
     (re.compile(r"/api/runs/([^/]+)/relaunches"), lambda d, m, f: d.set_relaunches(m.group(1), f)),
     (re.compile(r"/api/local"), lambda d, m, f: d.start_local(f)),

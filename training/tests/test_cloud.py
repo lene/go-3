@@ -7,6 +7,7 @@ import stat
 import subprocess
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,7 @@ from go3d_training.cloud import (
     max_price,
     month_cost,
     parse_options,
+    plan_run,
     ranked,
     read_claim,
     relaunch_claim_key,
@@ -816,16 +818,42 @@ def test_over_month_launches_nothing(aws, capsys) -> None:
     assert aws.objects[LEDGER] == '{"reserved_usd": 25.0}\n'
 
 
-def test_a_running_host_launches_nothing(aws, capsys) -> None:
-    aws.hosts["us-west-2"] = [launched_host("i-0running", "20261208T090000Z-5-abcdef0")]
+def test_a_running_host_of_the_size_launches_nothing(aws, capsys) -> None:
+    aws.hosts["us-west-2"] = [launched_host("i-0running", "20261208T090000Z-7-abcdef0")]
     assert run_failing(aws, *launch_args()) == 1
     error = capsys.readouterr().err
     assert "training host i-0running (g4dn.xlarge in us-west-2" in error
-    assert "20261208T090000Z-5-abcdef0" in error
+    assert "20261208T090000Z-7-abcdef0" in error
     assert not aws.operations("run-instances")
     [call] = [c for c in aws.operations("describe-instances") if "us-west-2" in c]
     assert f"Name=instance-state-name,Values={','.join(ACTIVE_STATES)}" in call
     assert not aws.operations("describe-vpcs")
+
+
+def test_a_running_host_of_another_size_launches_all_the_same(aws) -> None:
+    aws.hosts["us-west-2"] = [launched_host("i-0running", "20261208T090000Z-9-abcdef0")]
+    run(aws, *launch_args())
+    assert len(aws.operations("run-instances")) == 1
+
+
+def test_a_host_whose_run_id_has_no_size_holds_up_every_size(aws, capsys) -> None:
+    aws.hosts["us-west-2"] = [launched_host("i-0running", "by-hand")]
+    assert run_failing(aws, *launch_args()) == 1
+    assert "training host i-0running" in capsys.readouterr().err
+    assert not aws.operations("run-instances")
+
+
+def test_a_plan_to_queue_names_the_hosts_of_its_size_instead_of_refusing(aws) -> None:
+    other = launched_host("i-0other", "20261208T090000Z-9-abcdef0")
+    busy = launched_host("i-0running", "20261208T090000Z-7-abcdef0")
+    aws.hosts["us-west-2"] = [other, busy]
+    options = parse_options(launch_args())
+    plan = plan_run(options, aws, NOW, lambda line: None, queue_ok=True)
+    assert [host.instance_id for host in plan.busy] == ["i-0running"]
+    assert plan.busy[0].size == 7
+    assert plan.offers
+    aws.objects[generation_zero(BUCKET, 5)] = "model"
+    assert plan_run(replace(options, size=5), aws, NOW, lambda line: None).busy == ()
 
 
 def test_a_region_whose_hosts_cannot_be_listed_launches_nothing(aws, capsys) -> None:

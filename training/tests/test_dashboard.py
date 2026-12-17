@@ -24,6 +24,7 @@ from test_cloud import (
     REGIONS,
     FakeAws,
     etag,
+    generation_zero,
     launched_host,
 )
 from test_cloud import (
@@ -44,6 +45,7 @@ from go3d_training.dashboard import (
     github_commit,
     serve,
 )
+from go3d_training.launches import QUEUE_START_GUARD
 from go3d_training.loop import LoopOptions
 from go3d_training.runs import ledger_entries
 from go3d_training.sources import TtlCache
@@ -203,7 +205,8 @@ def test_a_cloud_run_shows_the_stage_and_games_of_its_log(board, aws, clock) -> 
     assert run["host_state"] == "running"
     assert run["instance_id"] == INSTANCE
     assert run["cost_usd"] == pytest.approx((1 + 31 / 3600) * (0.66 + 0.015959))
-    assert board.runs_view()["note"] == "auto-relaunch works only while the dashboard runs"
+    note = "auto-relaunch and queued launches work only while a dashboard runs"
+    assert board.runs_view()["note"] == note
 
 
 def test_a_region_that_cannot_be_asked_leaves_its_runs_unknown(board, aws) -> None:
@@ -450,9 +453,10 @@ def test_a_confirmed_plan_launches_as_cloud_run_does(board, aws, clock) -> None:
 def test_a_refused_plan_launches_nothing(board, aws) -> None:
     with pytest.raises(CloudError, match="per-run limit of 10.00 USD"):
         board.plan_launch(launch_form(hours=16))
-    aws.hosts["us-west-2"] = [launched_host("i-0running", "20261208T090000Z-5-abcdef0")]
-    with pytest.raises(CloudError, match="training host i-0running"):
-        board.plan_launch(launch_form())
+    # nor one that would wait for a busy size: the limits are checked as for any other
+    aws.hosts["us-west-2"] = [launched_host("i-0running", "20261208T090000Z-7-abcdef0")]
+    with pytest.raises(CloudError, match="per-run limit of 10.00 USD"):
+        board.plan_launch(launch_form(hours=16))
     assert not aws.operations("run-instances")
     assert LEDGER not in aws.objects
 
@@ -1057,6 +1061,425 @@ def test_a_run_launched_in_an_earlier_month_is_settled_in_that_ledger(board, aws
     assert LEDGER not in aws.objects
 
 
+# one host per size, and the queue of the launches of a busy size
+
+NINE = "20261209T100000Z-9-abcdef0"
+QUEUE = f"s3://{BUCKET}/training/control/queue.json"
+
+
+def nine_busy(aws: BucketAws) -> None:
+    """A host of size 9 runs; size 9 has its generation 0."""
+    aws.objects[generation_zero(BUCKET, 9)] = "model"
+    aws.hosts["us-west-2"] = [launched_host("i-0nine", NINE)]
+
+
+def nine_ends(aws: BucketAws, clock: Clock) -> None:
+    """The host of size 9 is gone, and the host listings are read again."""
+    aws.hosts.pop("us-west-2", None)
+    clock.advance(seconds=31)
+
+
+def queued(board: Dashboard, **changes: Any) -> dict[str, Any]:
+    """Plan and confirm a launch of size 9, which waits for the host of size 9."""
+    plan = board.plan_launch(launch_form(size=9, **changes))
+    assert plan["queued_behind"] is not None
+    return board.confirm_launch(plan["plan_id"])
+
+
+def waiting(board: Dashboard) -> list[dict[str, Any]]:
+    return [job for job in board.jobs_view()["jobs"] if job["state"] == "waiting"]
+
+
+def started_jobs(board: Dashboard) -> list[dict[str, Any]]:
+    return [job for job in board.jobs_view()["jobs"] if job["state"] != "waiting"]
+
+
+def sent_requests(aws: BucketAws) -> list[dict[str, Any]]:
+    return [
+        json.loads(call[call.index("--cli-input-json") + 1])
+        for call in aws.operations("run-instances")
+    ]
+
+
+def change_prices(aws: BucketAws, by: float) -> None:
+    for region in REGIONS:
+        aws.prices[region] = [
+            (name, zone, f"{float(price) + by:.4f}") for name, zone, price in aws.prices[region]
+        ]
+
+
+def test_a_host_of_another_size_does_not_hold_up_a_launch(board, aws) -> None:
+    nine_busy(aws)
+    plan = board.plan_launch(launch_form())
+    assert plan["queued_behind"] is None
+    assert board.confirm_launch(plan["plan_id"])["state"] == "queued"
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert (job["state"], job["run_id"]) == ("done", RUN_ID), job["error"]
+    assert len(aws.operations("run-instances")) == 1
+
+
+def test_a_launch_of_a_busy_size_is_queued_behind_its_run(board, aws) -> None:
+    nine_busy(aws)
+    plan = board.plan_launch(launch_form(size=9, relaunches=2))
+    assert plan["offers"]
+    assert plan["commit_given"] is True
+    assert f"training host i-0nine (g4dn.xlarge in us-west-2, run {NINE})" in plan["queued_behind"]
+    entry = board.confirm_launch(plan["plan_id"])
+    assert (entry["state"], entry["size"]) == ("waiting", 9)
+    [shown] = waiting(board)
+    assert (shown["queue_id"], shown["queued_at"]) == (entry["queue_id"], "2026-12-09T12:00:00Z")
+    assert shown["description"] == f"queued launch of size 9 for 9 h ({COMMIT})"
+    assert not board.work_once(timeout=0.01)
+    assert not aws.operations("run-instances")
+    assert json.loads(aws.objects[QUEUE])["entries"] == [
+        {
+            "queue_id": entry["queue_id"],
+            "size": 9,
+            "hours": 9,
+            "loop_args": ["--size", "9", "--promotions", "1"],
+            "commit": COMMIT,
+            "commit_given": True,
+            "relaunches": 2,
+            "reserved_usd": plan["reservation"]["usd"],
+            "queued_at": "2026-12-09T12:00:00Z",
+            "queued_behind": plan["queued_behind"],
+        }
+    ]
+
+
+def test_a_queued_launch_starts_once_the_host_of_its_size_has_ended(board, aws, clock) -> None:
+    nine_busy(aws)
+    queued(board, relaunches=2)
+    board.watch()
+    assert not board.work_once(timeout=0.01)
+    nine_ends(aws, clock)
+    board.watch()
+    assert waiting(board) == []
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert job["state"] == "done", job["error"]
+    assert job["run_id"] == "20261209T120031Z-9-be4b25e"
+    # the commit given, not master's head
+    [sent] = sent_requests(aws)
+    assert f"COMMIT={COMMIT}\n" in sent["UserData"]
+    assert board.run_states.get(job["run_id"]) == {"relaunches": 2, "used": 0}
+    assert json.loads(aws.objects[QUEUE])["entries"] == []
+    clock.advance(minutes=11)
+    board.watch()
+    assert not board.work_once(timeout=0.01)
+
+
+def test_a_queued_launch_that_fails_to_start_is_a_failed_job_and_leaves_the_queue(
+    board, aws, clock
+) -> None:
+    nine_busy(aws)
+    queued(board)
+    nine_ends(aws, clock)
+    aws.failing |= {("run-instances", region) for region in REGIONS}
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert job["state"] == "failed"
+    assert "every launch failed" in job["error"]
+    clock.advance(minutes=11)
+    board.watch()
+    assert not board.work_once(timeout=0.01)
+    assert waiting(board) == []
+
+
+def test_a_queued_launch_that_got_cheaper_starts(board, aws, clock) -> None:
+    nine_busy(aws)
+    entry = queued(board)
+    assert entry["reserved_usd"] == pytest.approx((9 + 1 / 6) * (0.66 + 0.015959), abs=1e-4)
+    nine_ends(aws, clock)
+    change_prices(aws, -0.05)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert job["state"] == "done", job["error"]
+    [sent] = sent_requests(aws)
+    assert sent["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"] == "0.6000"
+
+
+def test_a_queued_launch_that_got_dearer_does_not_start(board, aws, clock) -> None:
+    nine_busy(aws)
+    queued(board)
+    nine_ends(aws, clock)
+    change_prices(aws, 0.05)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert job["state"] == "failed"
+    assert "is above the one confirmed, 6.20 USD" in job["error"]
+    assert not aws.operations("run-instances")
+    assert waiting(board) == []
+
+
+def test_a_queued_launch_over_the_limit_at_its_start_does_not_start(board, aws, clock) -> None:
+    nine_busy(aws)
+    queued(board)
+    # the month moved on while it waited
+    write_ledger(aws, ledger_entry("20261209T110000Z-5-abcdef0", reserved_usd=25.0))
+    nine_ends(aws, clock)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = started_jobs(board)
+    assert job["state"] == "failed"
+    assert "over the monthly limit of 30.00 USD" in job["error"]
+    assert not aws.operations("run-instances")
+    assert waiting(board) == []
+
+
+def test_a_queued_launch_waits_for_the_relaunch_of_its_size(board, aws, clock) -> None:
+    reclaimed(aws, board, 1)
+    clock.advance(hours=1)
+    plan = board.plan_launch(launch_form())
+    assert plan["queued_behind"] == f"the relaunch of {RUN_ID}"
+    board.confirm_launch(plan["plan_id"])
+    board.watch()
+    assert board.work_once(timeout=1)
+    [entry, relaunch] = board.jobs_view()["jobs"]
+    assert (entry["state"], relaunch["kind"], relaunch["state"]) == ("waiting", "relaunch", "done")
+    relaunched = relaunch["run_id"]
+    aws.hosts["us-east-1"] = [launched_host(INSTANCE, relaunched)]
+    clock.advance(seconds=31)
+    board.watch()
+    assert not board.work_once(timeout=0.01)
+    assert len(waiting(board)) == 1
+    # the relaunched host ends
+    log = f"s3://{BUCKET}/training/logs/{relaunched}.log"
+    aws.objects[log] = host_line("14:00:00", "done: promotion-loop finished")
+    aws.hosts.clear()
+    clock.advance(seconds=31)
+    board.watch()
+    assert board.work_once(timeout=1)
+    job = board.jobs_view()["jobs"][0]
+    assert (job["kind"], job["state"]) == ("launch", "done"), job["error"]
+    assert waiting(board) == []
+
+
+def test_a_queued_launch_without_a_commit_starts_master_as_github_has_it_then(
+    config, aws, clock
+) -> None:
+    heads = {"master": MASTER_HEAD}
+
+    def github(repository: str, ref: str) -> str:
+        if ref not in heads:
+            raise DashboardError(f"GitHub does not answer for {ref}: timed out")
+        return heads[ref]
+
+    board = Dashboard(config, aws, clock, FakeProcesses(), github=github)
+    nine_busy(aws)
+    entry = queued(board, commit="")
+    assert entry["description"] == "queued launch of size 9 for 9 h (master at its start)"
+    nine_ends(aws, clock)
+    heads.clear()
+    board.watch()
+    # GitHub unreachable: it stays queued, and is tried again on the next pass
+    assert not board.work_once(timeout=0.01)
+    assert len(waiting(board)) == 1
+    moved = "0123456789abcdef0123456789abcdef01234567"
+    heads["master"] = moved
+    clock.advance(minutes=1)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert job["state"] == "done", job["error"]
+    assert job["run_id"].endswith("-9-0123456")
+    [sent] = sent_requests(aws)
+    assert f"COMMIT={moved}\n" in sent["UserData"]
+
+
+def test_two_dashboards_start_a_queued_launch_once(board, tmp_path, aws, clock) -> None:
+    other = other_board(tmp_path, aws, clock)
+    nine_busy(aws)
+    queued(board)
+    nine_ends(aws, clock)
+    # both see the size free
+    assert len(waiting(other)) == 1
+    board.watch()
+    other.watch()
+    assert board.work_once(timeout=1)
+    assert not other.work_once(timeout=0.01)
+    assert started_jobs(other) == []
+    assert len(aws.operations("run-instances")) == 1
+    clock.advance(seconds=31)
+    assert waiting(other) == []
+
+
+def test_the_oldest_queued_launch_of_a_size_starts_first(board, aws, clock) -> None:
+    nine_busy(aws)
+    queued(board, hours=4)
+    later = queued(board, hours=5)
+    nine_ends(aws, clock)
+    # a launch planned before the watcher took the queue's next is queued behind it
+    plan = board.plan_launch(launch_form(size=9, hours=6))
+    assert plan["queued_behind"] == "2 queued launches of size 9"
+    board.watch()
+    assert board.work_once(timeout=1)
+    [left] = waiting(board)
+    assert left["queue_id"] == later["queue_id"]
+    [job] = started_jobs(board)
+    assert job["description"] == f"queued launch of size 9 for 4 h ({COMMIT})"
+    assert job["state"] == "done", job["error"]
+
+
+def test_a_plan_just_after_a_queued_start_of_its_size_names_that_start(board, aws, clock):
+    nine_busy(aws)
+    queued(board)
+    nine_ends(aws, clock)
+    board.watch()
+    plan = board.plan_launch(launch_form(size=9))
+    assert plan["queued_behind"] == "the queued launch of size 9 started at 2026-12-09T12:00:31Z"
+
+
+def test_an_active_job_of_the_dashboard_holds_up_a_queued_start(board, aws, clock) -> None:
+    nine_busy(aws)
+    queued(board)
+    other = board.plan_launch(launch_form())
+    board.confirm_launch(other["plan_id"])
+    nine_ends(aws, clock)
+    board.watch()
+    assert len(waiting(board)) == 1
+    assert board.work_once(timeout=1)
+    board.watch()
+    assert waiting(board) == []
+    assert board.work_once(timeout=1)
+    assert [job["state"] for job in board.jobs_view()["jobs"]] == ["done", "done"]
+
+
+def test_a_relaunch_that_waits_for_its_next_try_holds_up_a_queued_launch(board, aws, clock):
+    reclaimed(aws, board, 1, next_try="2026-12-09T14:00:00Z", tries=1)
+    clock.advance(hours=1)
+    plan = board.plan_launch(launch_form())
+    assert plan["queued_behind"] == f"the relaunch of {RUN_ID}"
+    board.confirm_launch(plan["plan_id"])
+    board.watch()
+    assert not board.work_once(timeout=0.01)
+    assert len(waiting(board)) == 1
+
+
+def test_a_running_run_of_the_size_holds_up_a_queued_start_while_its_host_is_unlisted(
+    board, aws, clock
+) -> None:
+    nine = "20261209T110000Z-9-be4b25e"
+    loop_args = ["--size", "9", "--promotions", "1"]
+    write_ledger(aws, ledger_entry(nine, launched_at="2026-12-09T11:00:00Z", loop_args=loop_args))
+    aws.objects[f"s3://{BUCKET}/training/logs/{nine}.log"] = host_line("11:05:00", "promotion-loop")
+    aws.objects[generation_zero(BUCKET, 9)] = "model"
+    aws.hosts["us-east-1"] = [launched_host("i-0nine", nine)]
+    queued(board)
+    # the host listing of the page still has its host; the listing of every region has not
+    aws.hosts.clear()
+    board.watch()
+    assert not board.work_once(timeout=0.01)
+    assert len(waiting(board)) == 1
+
+
+def test_a_start_of_a_size_holds_up_the_next_of_the_size_for_a_while(board, clock) -> None:
+    queue = board.launches.launch_queue
+    first, second, other = ({"queue_id": q, "size": s} for q, s in (("a", 9), ("b", 9), ("c", 7)))
+    for entry in (first, second, other):
+        queue.add(entry)
+    # not the oldest of its size
+    assert queue.take("b", clock.now, QUEUE_START_GUARD) is None
+    assert queue.take("a", clock.now, QUEUE_START_GUARD) == first
+    assert queue.take("c", clock.now, QUEUE_START_GUARD) == other
+    clock.advance(minutes=9)
+    assert queue.take("b", clock.now, QUEUE_START_GUARD) is None
+    clock.advance(minutes=1)
+    assert queue.take("b", clock.now, QUEUE_START_GUARD) == second
+    assert queue.entries() == []
+
+
+def test_two_dashboards_that_queue_at_once_keep_both_entries(board, tmp_path, aws, clock) -> None:
+    other = other_board(tmp_path, aws, clock)
+    nine_busy(aws)
+    mine = board.plan_launch(launch_form(size=9))
+    theirs = other.plan_launch(launch_form(size=9, hours=4))
+    # the other queues between this one's read of the queue and its write
+    aws.before_put.append(lambda: other.confirm_launch(theirs["plan_id"]))
+    board.confirm_launch(mine["plan_id"])
+    assert [entry["hours"] for entry in json.loads(aws.objects[QUEUE])["entries"]] == [4, 9]
+
+
+def test_a_queued_launch_is_cancelled_on_every_dashboard(board, tmp_path, aws, clock) -> None:
+    other = other_board(tmp_path, aws, clock)
+    nine_busy(aws)
+    entry = queued(board)
+    # a second dashboard on the bucket shows it and can cancel it
+    [seen] = waiting(other)
+    assert seen["queue_id"] == entry["queue_id"]
+    assert other.cancel_queued(seen["queue_id"])["queue_id"] == entry["queue_id"]
+    assert waiting(other) == []
+    clock.advance(seconds=31)
+    assert waiting(board) == []
+    with pytest.raises(DashboardError, match="not queued"):
+        board.cancel_queued(entry["queue_id"])
+    nine_ends(aws, clock)
+    board.watch()
+    assert not board.work_once(timeout=0.01)
+
+
+def test_a_queued_launch_that_started_cannot_be_cancelled(board, aws, clock) -> None:
+    nine_busy(aws)
+    entry = queued(board)
+    nine_ends(aws, clock)
+    board.watch()
+    with pytest.raises(DashboardError, match="not queued"):
+        board.cancel_queued(entry["queue_id"])
+
+
+def test_queued_launches_survive_a_restart_of_the_dashboard(board, config, aws, clock) -> None:
+    nine_busy(aws)
+    entry = queued(board)
+    restarted = Dashboard(config, aws, clock, FakeProcesses(), github=fake_github)
+    assert [job["queue_id"] for job in waiting(restarted)] == [entry["queue_id"]]
+    nine_ends(aws, clock)
+    restarted.watch()
+    assert restarted.work_once(timeout=1)
+    [job] = restarted.jobs_view()["jobs"]
+    assert job["state"] == "done", job["error"]
+
+
+@pytest.mark.parametrize(
+    "queue", ["[]", '{"entries": [], "started": {"9": "yesterday"}}', '{"entries": 1}']
+)
+def test_a_broken_queue_leaves_the_watcher_settling(board, aws, clock, queue) -> None:
+    write_ledger(aws, ledger_entry())
+    aws.objects[LOG] = RECLAIMED
+    aws.objects[QUEUE] = queue
+    clock.advance(hours=1)
+    board.watch()
+    assert json.loads(aws.objects[LEDGER].splitlines()[-1])["run_id"] == RUN_ID
+    with pytest.raises(CloudError, match="fix it by hand"):
+        board.launches.launch_queue.read()
+
+
+def test_a_queue_that_cannot_be_read_leaves_the_jobs_of_this_dashboard(board, aws, clock):
+    plan = board.plan_launch(launch_form())
+    board.confirm_launch(plan["plan_id"])
+    aws.objects[QUEUE] = "[]"
+    clock.advance(seconds=31)
+    view = board.jobs_view()
+    assert [job["state"] for job in view["jobs"]] == ["queued"]
+    assert "queue.json in the model bucket is not a JSON object" in view["queue_error"]
+
+
+def test_a_launch_of_a_busy_size_is_refused_by_the_worker_if_it_was_not_queued(board, aws) -> None:
+    # planned while its size was free, confirmed after a host of the size started elsewhere
+    aws.objects[generation_zero(BUCKET, 9)] = "model"
+    plan = board.plan_launch(launch_form(size=9))
+    board.confirm_launch(plan["plan_id"])
+    aws.hosts["us-west-2"] = [launched_host("i-0nine", NINE)]
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert job["state"] == "failed"
+    assert "training host i-0nine" in job["error"]
+    assert not aws.operations("run-instances")
+
+
 # local runs
 
 
@@ -1231,6 +1654,17 @@ def test_the_api_names_a_refusal(server, aws) -> None:
     assert "per-run limit" in json.loads(body)["error"]
 
 
+def test_a_queued_launch_is_cancelled_through_the_api(server, board, aws) -> None:
+    nine_busy(aws)
+    entry = queued(board)
+    path = f"/api/queue/{entry['queue_id']}/cancel"
+    status, _, body = request(server, "POST", path, {}, POST)
+    assert (status, json.loads(body)["queue_id"]) == (200, entry["queue_id"])
+    status, _, body = request(server, "POST", path, {}, POST)
+    assert status == 400
+    assert "not queued" in json.loads(body)["error"]
+
+
 def test_the_generations_and_test_matches_are_served(server, config) -> None:
     make_model(generation_dir(config.models, 5, 0))
     make_model(generation_dir(config.models, 5, 1))
@@ -1346,7 +1780,7 @@ def test_main_serves_until_interrupted(monkeypatch, tmp_path, capsys) -> None:
     dashboard_module.main(["--port", str(port), "--runs", str(runs)], aws_factory=lambda p: aws)
     assert served == [("127.0.0.1", port)]
     output = capsys.readouterr().out
-    assert "auto-relaunch works only while the dashboard runs" in output
+    assert "auto-relaunch and queued launches work only while a dashboard runs" in output
     assert f"copied the state of {RUN_ID} to the bucket" in output
     assert json.loads(aws.objects[STATE]) == {"relaunches": 3}
 
