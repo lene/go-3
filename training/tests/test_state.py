@@ -1,13 +1,16 @@
 import fnmatch
 import json
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
 from go3d_training.state import (
+    PUSH_SECONDS,
     StateError,
     StateSync,
+    aws_command,
     latest_match_log,
     published_generations,
 )
@@ -34,11 +37,13 @@ class FakeS3:
     def __init__(self) -> None:
         self.objects: dict[str, str] = {}
         self.calls: list[list[str]] = []
+        self.timeouts: list[float | None] = []
         self.failing: set[str] = set()
 
-    def __call__(self, args: Sequence[str]) -> str:
+    def __call__(self, args: Sequence[str], timeout: float | None = None) -> str:
         args = list(args)
         self.calls.append(args)
+        self.timeouts.append(timeout)
         if any(failing in " ".join(args) for failing in self.failing):
             raise StateError(f"aws {' '.join(args[:2])}: AccessDenied")
         if args[:2] == ["s3api", "list-objects-v2"]:
@@ -306,3 +311,27 @@ def test_the_published_generations_are_those_of_the_listing() -> None:
     assert published_generations("") == []
     with pytest.raises(StateError, match="not JSON"):
         published_generations("<html>")
+
+
+def test_each_sync_of_a_push_is_limited_as_the_host_limits_it(s3, tmp_path) -> None:
+    sync = state_sync(s3, tmp_path)
+    sync.pull(lambda line: None)
+    pulls = len(s3.calls)
+    sync.push(lambda line: None)
+    assert s3.timeouts[:pulls] == [None] * pulls
+    assert s3.timeouts[pulls:] == [PUSH_SECONDS, PUSH_SECONDS]
+    assert PUSH_SECONDS == 60
+
+
+def test_a_push_that_takes_too_long_is_a_failed_push(tmp_path) -> None:
+    # an AWS CLI that answers the pull's calls at once and hangs on a push
+    script = "import sys, time; time.sleep(30) if '--delete' in sys.argv else None"
+    aws = aws_command(f'{sys.executable} -c "{script}"')
+    sync = StateSync(aws, BUCKET, 5, tmp_path / "models", tmp_path / "selfplay", push_seconds=0.5)
+    sync.pull(lambda line: None)
+    said: list[str] = []
+    sync.push(said.append)
+    assert said == [
+        f"the push to {STATE}/models/ failed: aws s3 sync timed out after 0.5 s",
+        f"the push to {STATE}/selfplay/ failed: aws s3 sync timed out after 0.5 s",
+    ]

@@ -100,6 +100,19 @@ jobs:
         with:
           engine: true
       - run: ci/sbt-retry.sh test
+      # the launcher that a cloud host's loop runs instead of sbt (--engine): staged as the host
+      # stages it, then one real self-play game on the CPU with the committed fixture model
+      - run: ci/sbt-retry.sh engine/stage
+      - name: Run the staged engine launcher
+        run: |
+          out=$(mktemp -d)
+          engine/target/universal/stage/bin/go-3d-engine -main go3d.engine.SelfPlay -- \
+            --size 5 --generation 0 --games 1 --simulations 2 --parallel 1 \
+            --model-store engine/src/test/resources/models --device cpu --out "$out"
+          if ! compgen -G "$out/5/0/*.json" > /dev/null; then
+            echo "::error::the staged launcher wrote no self-play record"
+            exit 1
+          fi
       - name: Publish test report
         if: always()
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1

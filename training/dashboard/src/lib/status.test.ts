@@ -8,12 +8,14 @@ interface Element {
 
 interface StatusPage {
   SIZES: number[];
-  sizeCard(size: number, status: unknown): string;
+  STALE_SECONDS: number;
+  sizeCard(size: number, status: unknown, now: number): string;
   monthCard(month: unknown): string;
   render(
     fetcher: (name: string) => Promise<Response>,
     sizes: Element,
     month: Element,
+    now?: number,
   ): Promise<void>;
 }
 
@@ -40,6 +42,9 @@ const RUNNING = {
   promotion: { wins: 61, games: 100 },
 };
 
+// a minute after RUNNING's update
+const NOW = Date.parse("2026-12-18T17:01:00Z");
+
 const MONTH = { month: "2026-12", counted_usd: 12.5, limit_usd: 30, as_of: "2026-12-18T17:01:00Z" };
 
 describe("the status page", () => {
@@ -50,7 +55,7 @@ describe("the status page", () => {
   });
 
   it("renders a size's run and its latest generation", () => {
-    const card = statusPage().sizeCard(5, RUNNING);
+    const card = statusPage().sizeCard(5, RUNNING, NOW);
     for (const text of [
       "Size 5",
       "running",
@@ -66,14 +71,31 @@ describe("the status page", () => {
   });
 
   it("renders a size before its first promotion", () => {
-    const card = statusPage().sizeCard(7, { ...RUNNING, latest_generation: 0, promotion: null });
+    const card = statusPage().sizeCard(
+      7,
+      { ...RUNNING, latest_generation: 0, promotion: null },
+      NOW,
+    );
     expect(card).toContain("0 (no promotion yet)");
   });
 
   it("escapes what the files hold", () => {
-    const card = statusPage().sizeCard(5, { ...RUNNING, stage: "<img src=x>" });
+    const card = statusPage().sizeCard(5, { ...RUNNING, stage: "<img src=x>" }, NOW);
     expect(card).not.toContain("<img");
     expect(card).toContain("&#60;img");
+  });
+
+  it("says a status is stale once its writer left it twice its refresh interval", () => {
+    const status = statusPage();
+    // REFRESH_SECONDS of training/go3d_training/status.py, twice
+    expect(status.STALE_SECONDS).toBe(2 * 600);
+    const updated = Date.parse(RUNNING.updated);
+    const fresh = status.sizeCard(5, RUNNING, updated + 1200 * 1000);
+    expect(fresh).toContain(">running<");
+    expect(fresh).not.toContain("stale");
+    const old = status.sizeCard(5, RUNNING, updated + 1201 * 1000);
+    expect(old).toContain("stale: running, no update since 2026-12-18 17:00 UTC");
+    expect(status.sizeCard(5, { ...RUNNING, updated: null }, NOW)).toContain("no update since never");
   });
 
   it("renders the month against its limit", () => {
@@ -95,7 +117,7 @@ describe("the status page", () => {
     };
     const sizes = { innerHTML: "" };
     const month = { innerHTML: "" };
-    await status.render(fetcher, sizes, month);
+    await status.render(fetcher, sizes, month, NOW);
     expect(asked.sort()).toEqual(["5.json", "7.json", "9.json", "month.json"]);
     const cards = sizes.innerHTML.split("</article>").filter((card) => card);
     expect(cards).toHaveLength(3);

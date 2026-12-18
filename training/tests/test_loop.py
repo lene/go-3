@@ -402,10 +402,10 @@ class SyncedSteps(FakeSteps):
         self.events: list[str] = []
         self.s3 = s3
 
-    def aws(self, arguments) -> str:
+    def aws(self, arguments, timeout=None) -> str:
         if arguments[:2] == ["s3", "sync"]:
             self.events.append("push" if arguments[-1].startswith("s3://") else "pull")
-        return self.s3(arguments)
+        return self.s3(arguments, timeout)
 
     def __call__(self, command: Command) -> int:
         self.events.append(type(command.step).__name__)
@@ -431,6 +431,21 @@ def test_a_loop_with_a_bucket_pulls_first_and_pushes_after_every_step_and_at_the
     assert f"{state}/models/1/model.onnx" in s3.objects
     assert f"{state}/selfplay/0/000003.json" in s3.objects
     assert "state: 1 self-play records, 0 interrupted matches" in log_path(options).read_text()
+
+
+def test_a_loop_on_a_host_that_syncs_the_state_only_publishes(options):
+    s3 = FakeS3()
+    steps = SyncedSteps(options, [True], s3)
+    extra = ["--match-games", "4", "--threshold", "2", "--bucket", "go3d-models"]
+    main(args(options, *extra, "--host-syncs-state"), steps, steps.aws)
+    assert steps.events == ["SelfPlayStep", "TrainStep", "MatchStep", "PublishStep"]
+    assert s3.calls == []
+
+
+def test_the_engine_launcher_is_taken_as_an_absolute_path(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    parsed = parse_loop_options(["--size", "5", "--promotions", "1", "--engine", "bin/engine"])
+    assert parsed.engine == str(tmp_path / "bin" / "engine")
 
 
 def test_a_loop_whose_state_cannot_be_pulled_ends_before_its_first_step(options, capsys):

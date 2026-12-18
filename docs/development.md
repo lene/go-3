@@ -437,20 +437,26 @@ cuda), `--models DIR` (default `../models`), `--records DIR` (default `../selfpl
 `--repository DIR` (where sbt runs, default `..`), `--sbt CMD` (default `sbt`), `--engine
 LAUNCHER` (default none: sbt), `--bucket B` (publish to the model bucket `B` after each
 promotion, see Publishing, and pull and push the size's state there, below; default none),
-`--aws CMD` (the AWS CLI of that state, default `aws`) and `--log FILE` (the run log, below). The
+`--aws CMD` (the AWS CLI of that state, default `aws`), `--host-syncs-state` (a cloud host's
+bootstrap passes it: the host pulls and pushes the state itself, and the loop with `--bucket` only
+publishes) and `--log FILE` (the run log, below). `--engine` is taken as an absolute path, since
+the steps run in `--repository`. The
 paths are passed to sbt as absolute paths and may not contain spaces.
 
 With `--bucket`, a loop on this machine keeps the size's state in the bucket as a cloud host does
 (Cloud training, below; `go3d_training/state.py`), so that a local run goes on from a cloud run
 of its size and the other way round. Before its first step it fetches the published match log
-`<size>/matches.jsonl` and the state's, and stops with code 1, writing nothing, if the local one,
-the published one and the state's do not all start the longest; then it syncs the published
-generations into `models/<size>/`, the state's records and store over the local ones, keeps the
-longest match log and logs `state: N self-play records, M interrupted matches`. After every step
-and at its end, however it ends, it pushes the store's unpublished part (generations not
-published when it pulled, candidates, rejected candidates, the match log) and the records to
-`training/state/<size>/` with `aws s3 sync --delete`, hidden files left out; a push that fails is
-logged and the loop goes on. The AWS CLI uses the credentials and region of its environment
+`<size>/matches.jsonl` and the state's, and stops with code 1, writing nothing to the store, if
+the local one, the published one and the state's do not all start the longest; then it syncs the
+published generations into `models/<size>/`, the state's records and store over the local ones,
+keeps the longest match log and logs `state: N self-play records, M interrupted matches`. A sync
+of the pull that fails stops the loop with code 1 too, after what the syncs before it wrote (the
+match log is written last), and no push follows; a rerun pulls again. After every step and at
+its end, however it ends, it pushes the store's unpublished part (generations not published when
+it pulled, candidates, rejected candidates, the match log) and the records to
+`training/state/<size>/` with `aws s3 sync --delete`, hidden files left out, each sync limited to
+60 s as on a host; a push that fails or times out is logged and the loop goes on, and the next
+one catches up. The AWS CLI uses the credentials and region of its environment
 (`AWS_PROFILE`, `AWS_REGION`), which the training dashboard sets for the loops it starts.
 
 The loop writes its lines and the output of its steps to stdout and to the run log, by default
@@ -634,9 +640,10 @@ of its region's default VPC (no ingress, created by `cloud-run` if missing) and 
 lacks it, uv and sbt, clones the repository at the commit, pulls `s3://<bucket>/<size>/` into
 `models/<size>/`, pulls the state of an earlier run of the size (below), builds the engine's
 launcher once (`sbt engine/stage`, the only sbt run of the host), syncs the training environment
-and runs `promotion-loop ... --bucket <bucket> --engine <launcher>`. S3 calls go to the bucket's
+and runs `promotion-loop ... --bucket <bucket> --engine <launcher> --host-syncs-state`. S3 calls go to the bucket's
 region, whatever the host's. While the loop runs, the host logs the GPU's load once a minute,
-`gpu: <utilization> %, <used> of <total> MiB` (`nvidia-smi --query-gpu`; no GPU, no line).
+`gpu: <utilization> %, <used> of <total> MiB` (`nvidia-smi --query-gpu`, limited to 10 s; no
+GPU, no line).
 
 The host log (each step with its duration, the loop's output, the cause of the end) goes to
 `s3://<bucket>/training/logs/<run id>.log` every 5 minutes, 3 minutes before the deadline and
@@ -688,7 +695,7 @@ uploads the log and takes the path of a spot interruption: it stops the loop ste
 state, logs `stopped: the stop marker ... is set, a later run goes on from here`, uploads the log
 and powers off. The launcher's `cloud_bootstrap.sh` decides this, not the commit the host checks
 out: a host launched by a launcher before the marker ignores it. The bootstrap passes `--log` and
-`--engine` only to a loop that has them, builds the engine only for a loop with `--engine`, and
+`--engine` and `--host-syncs-state` only to a loop that has them, builds the engine only for a loop with `--engine`, and
 writes the status only with a checkout that has `go3d_training/status.py`, so an older commit
 runs as it did, with sbt in every step. `cloud-run` sends the bootstrap without its comment
 lines, which EC2's 16 KiB limit on user data leaves no room for.
@@ -704,13 +711,19 @@ Terraform; no external script), which loads `status/<size>.json` and `status/mon
 it every minute and shows "no data" for a missing one. They hold no log line, run or instance
 id, region, commit, account id or bucket name (`go3d_training/status.py`):
 
-- a cloud host writes its size's `<size>.json` with every upload of its log, from its log and its
-  match log (`python -m go3d_training.status host`), to the bucket that `cloud-run` reads from
-  the SSM parameter `/go3d/training/status-bucket` and passes it as `STATUS_BUCKET`; a write that
-  fails is logged and the run goes on, and `cloud-run` itself writes no status;
+- a cloud host writes its size's `<size>.json` with every periodic upload of its log and at its
+  end, not on the way to a spot interruption or a stop, from its log and its match log (`python
+  -m go3d_training.status host`, each of its two calls limited to 60 s), to the bucket that
+  `cloud-run` reads from the SSM parameter `/go3d/training/status-bucket` and passes it as
+  `STATUS_BUCKET`; a write that fails is logged and the run goes on, and `cloud-run` itself
+  writes no status;
 - the training dashboard's watcher writes, every minute, the `<size>.json` of each size whose
   latest run is local, and `month.json` (the month's counted cost, the limit and when), each when
-  it changed and at least every 10 minutes.
+  it changed and at least every 10 minutes; a write that fails is logged and the others go on.
+
+The page calls a size's status stale, with the time of its last update, once that is more than
+20 minutes old (twice the dashboard's refresh): a host that died without its last write, or a
+local run whose dashboard stopped, otherwise shows as running.
 
 
 #### Training dashboard
@@ -787,8 +800,11 @@ What the page does, through `cloud.py`:
   it goes on from the size's state in the bucket, pushes its own and publishes its promotions like
   a host. Refused while a local run runs, or while a cloud run of its size runs, naming it.
 - One run per size: a cloud plan of a size that runs locally is refused (not queued), naming the
-  local run, and a queued launch or a relaunch of such a size waits until the local run has
-  ended.
+  local run, and so is its confirmation and its launch if the local run started after the plan;
+  a queued launch or a relaunch of such a size waits until the local run has ended. Only this
+  dashboard enforces it, from the local runs of its own `runs/` and the cloud runs of the
+  ledger: `cloud-run`, a loop started from a shell, and a dashboard on another machine do not
+  see the other's local runs.
 - Relaunches: the number of times a reclaimed run is launched again. A run whose log has the spot
   interruption line, and only such a run, is relaunched once its host is gone, with the commit,
   hours and loop arguments of its ledger entry, through the same plan and launch, without the

@@ -21,8 +21,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
   published generations before its first step, and pushes its state after every step and at its
   end, with a cloud host's rules (published generations left out, `--delete` only after a pull,
   the match logs merged or the run refused before its first step), so a local run goes on from a
-  cloud run and the other way round. The dashboard starts every local run with the model bucket,
-  its profile and region, so they publish promotions too.
+  cloud run and the other way round; each sync of a push has 60 s, as on a host. A cloud host
+  passes `--host-syncs-state`, so its loop leaves the state to the host. The dashboard starts every
+  local run with the model bucket, its profile and region, so they publish promotions too.
 - One run per size across local and cloud: the dashboard refuses a local start of a size whose
   cloud run runs and a cloud plan of a size that runs locally, each naming the other run, and
   holds a queued launch or a relaunch of such a size until the local run has ended.
@@ -31,7 +32,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
   Terraform output `status_page_url`): per size the run's state, stage, progress, elapsed time,
   deadline and latest generation with its promotion's wins, and the month's spend against the
   limit; no log, id, region, commit, account or bucket name. Cloud hosts write their size's
-  status with every log upload, the dashboard's watcher that of local runs and the month's.
+  status with every periodic log upload and at their end, the dashboard's watcher that of local
+  runs and the month's. A status not updated for 20 minutes shows as stale.
+
+### Changed
+
+- A local run started from the dashboard now needs AWS access: it gets the model bucket, the
+  dashboard's profile and the stack's region, and refuses to start if its state cannot be pulled.
+  One run per size is enforced by the dashboard only, not by `cloud-run`, a loop started from a
+  shell or a dashboard on another machine.
 
 ## [0.7.90] - 2026-12-18
 

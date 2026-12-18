@@ -54,6 +54,10 @@ IMDS_TIMEOUT=2
 STOP_SECONDS=${GO3D_STOP_SECONDS:-30}
 # the time limit of one sync of a push, so that a hung one leaves time for the next
 PUSH_SECONDS=60
+# the time limits of a status write's two calls and of a GPU sample, so that neither holds up
+# the watcher
+STATUS_SECONDS=60
+GPU_SECONDS=10
 UV_VERSION=0.13.7
 JDK_PACKAGE=openjdk-21-jdk-headless
 # ONNX Runtime GPU 1.32 (build.sbt) loads CUDA 13, which the AMI has, and cuDNN 9
@@ -106,18 +110,19 @@ log() {
 upload_log() {
   aws s3 cp --only-show-errors --region "$BUCKET_REGION" "$LOG" "$LOG_URI" ||
     log "the upload of the log to $LOG_URI failed"
-  write_status
 }
 
-# the size's public status from the log and the match log, by a checkout that has the writer; a
-# failed write is logged, and the run goes on
+# the size's public status from the log and the match log, by a checkout that has the writer,
+# with the periodic uploads of the log and at the end, not on the way to an interruption; each
+# call has STATUS_SECONDS, and a failed write is logged, and the run goes on
 write_status() {
   if [ -z "$STATUS_BUCKET" ] || [ ! -e "$SYNCED" ] || [ ! -f "$STATUS_WRITER" ]; then return 0; fi
-  if ! (cd "$CHECKOUT/training" && uv run --no-sync python -m go3d_training.status host \
-    --size "$SIZE" --log "$LOG" --match-log "$MODELS/$MATCH_LOG" --started "$STARTED" \
-    --deadline "$DEADLINE") >"$STATUS_FILE" ||
-    ! aws s3 cp --only-show-errors --region "$BUCKET_REGION" --content-type application/json \
-      --cache-control no-cache "$STATUS_FILE" "s3://$STATUS_BUCKET/status/$SIZE.json"; then
+  if ! (cd "$CHECKOUT/training" && timeout -k 5 "$STATUS_SECONDS" uv run --no-sync python -m \
+    go3d_training.status host --size "$SIZE" --log "$LOG" --match-log "$MODELS/$MATCH_LOG" \
+    --started "$STARTED" --deadline "$DEADLINE") >"$STATUS_FILE" ||
+    ! timeout -k 5 "$STATUS_SECONDS" aws s3 cp --only-show-errors --region "$BUCKET_REGION" \
+      --content-type application/json --cache-control no-cache "$STATUS_FILE" \
+      "s3://$STATUS_BUCKET/status/$SIZE.json"; then
     log "the status of size $SIZE could not be written"
   fi
 }
@@ -125,8 +130,8 @@ write_status() {
 # one line per GPU with its load and memory, none without a GPU
 log_gpu() {
   local load used total
-  nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits \
-    2>/dev/null | while IFS=', ' read -r load used total; do
+  timeout -k 2 "$GPU_SECONDS" nvidia-smi --format=csv,noheader,nounits \
+    --query-gpu=utilization.gpu,memory.used,memory.total 2>/dev/null | while IFS=', ' read -r load used total; do
     if [ -n "$total" ]; then log "gpu: $load %, $used of $total MiB"; fi
   done
 }
@@ -207,6 +212,7 @@ finish() {
   push_state
   log "$1"
   upload_log
+  write_status
   poweroff
   exit "${2:-0}"
 }
@@ -275,9 +281,11 @@ watch_deadline() {
       log "deadline: the run is still going, the host powers off at $(date -u -d "@$DEADLINE")"
       push_state
       upload_log
+      write_status
     elif [ $((ticks % UPLOAD_TICKS)) -eq 0 ]; then
       push_state
       upload_log
+      write_status
     fi
   done
 }
@@ -388,14 +396,21 @@ sync_training() {
   cd "$CHECKOUT/training" && uv sync --locked --no-build && touch "$SYNCED"
 }
 
-# the loop writes its run log to the host's log, which captures its output already, and runs
-# the engine's launcher; a loop of a commit before --log gets no log, one before --engine runs sbt
+# the loop writes its run log to the host's log, which captures its output already, runs the
+# engine's launcher, and leaves the state's pull and push to the host; a loop of a commit before
+# --log gets no log, one before --engine runs sbt, one before --host-syncs-state has no state
+# sync of its own
 promotion_loop() {
+  local code
   cd "$CHECKOUT/training" || return
   if has_option --log; then set -- "$@" --log "$LOG"; fi
   if has_option --engine; then set -- "$@" --engine "$ENGINE"; fi
+  if has_option --host-syncs-state; then set -- "$@" --host-syncs-state; fi
   touch "$LOOP_RUNNING"
   uv run --no-sync promotion-loop "$@"
+  code=$?
+  rm -f "$LOOP_RUNNING"
+  return "$code"
 }
 
 log "run $RUN_ID of commit $COMMIT, promotion-loop $*"

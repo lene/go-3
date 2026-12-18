@@ -121,6 +121,9 @@
         // the training sizes, as TRAINING_SIZES in training/go3d_training/train.py
         const SIZES = [5, 7, 9];
         const RELOAD_MILLISECONDS = 60000;
+        // twice REFRESH_SECONDS of training/go3d_training/status.py: a status that its writer
+        // left this long is that of a run nobody watches any more, whatever its state says
+        const STALE_SECONDS = 1200;
         const NO_DATA = '<p class="empty">no data</p>';
 
         function escape(value) {
@@ -171,20 +174,28 @@
           );
         }
 
-        function sizeCard(size, status) {
+        function stale(status, now) {
+          const updated = Date.parse(status.updated);
+          return !isFinite(updated) || (now - updated) / 1000 > STALE_SECONDS;
+        }
+
+        function sizeCard(size, status, now) {
           const title = "<h2>Size " + escape(size) + "</h2>";
           if (!status || typeof status !== "object") {
             return '<article class="card">' + title + NO_DATA + "</article>";
           }
           const state = String(status.state || "unknown");
-          const kind = state.replace(/[^a-z]+/g, "-");
+          const old = stale(status, now);
+          const kind = old ? "stale" : state.replace(/[^a-z]+/g, "-");
+          const since = time(status.updated) || "never";
+          const shown = old ? "stale: " + state + ", no update since " + since : state;
           return (
             '<article class="card">' +
             title +
             '<span class="state ' +
             escape(kind) +
             '">' +
-            escape(state) +
+            escape(shown) +
             "</span>" +
             rows([
               ["stage", status.stage],
@@ -232,7 +243,8 @@
             });
         }
 
-        function render(fetcher, sizesElement, monthElement) {
+        function render(fetcher, sizesElement, monthElement, now) {
+          const at = typeof now === "number" ? now : Date.now();
           const sizes = Promise.all(
             SIZES.map(function (size) {
               return load(fetcher, size + ".json");
@@ -240,13 +252,19 @@
           );
           return Promise.all([sizes, load(fetcher, "month.json")]).then(function (loaded) {
             sizesElement.innerHTML = SIZES.map(function (size, index) {
-              return sizeCard(size, loaded[0][index]);
+              return sizeCard(size, loaded[0][index], at);
             }).join("");
             monthElement.innerHTML = monthCard(loaded[1]);
           });
         }
 
-        root.go3dStatus = { SIZES: SIZES, sizeCard: sizeCard, monthCard: monthCard, render: render };
+        root.go3dStatus = {
+          SIZES: SIZES,
+          STALE_SECONDS: STALE_SECONDS,
+          sizeCard: sizeCard,
+          monthCard: monthCard,
+          render: render,
+        };
 
         if (root.document && root.fetch) {
           const sizesElement = root.document.getElementById("sizes");

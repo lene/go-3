@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -6,7 +8,9 @@ import pytest
 
 from go3d_training import runs
 from go3d_training.cloud import Limits, MonthCost
+from go3d_training.loop import MatchStep, PublishStep, SelfPlayStep, TrainStep
 from go3d_training.status import (
+    REFRESH_SECONDS,
     SETTING_UP,
     StatusWriter,
     host_status,
@@ -219,3 +223,29 @@ def test_the_page_shows_the_training_sizes() -> None:
     page = Path(__file__).resolve().parents[2] / "infra/terraform/go3d-readonly/status/index.html"
     sizes = ", ".join(map(str, TRAINING_SIZES))
     assert f"const SIZES = [{sizes}];" in page.read_text()
+
+
+@pytest.mark.parametrize(
+    ("step", "public"),
+    [
+        (SelfPlayStep(1, 2), "self-play of generation 1, batch 2"),
+        (TrainStep(3), "training of candidate 3"),
+        (MatchStep(3, 2), "match of candidate 3, attempt 2"),
+        (PublishStep(3, BUCKET), "publish of generation 3"),
+    ],
+)
+def test_the_stage_of_every_loop_step_is_shown(step, public) -> None:
+    # the loop's own wording, which its run log and the dashboard read too
+    assert public_stage(step.describe()) == public
+
+
+def test_the_page_calls_a_status_stale_after_two_refreshes_of_its_writer() -> None:
+    page = Path(__file__).resolve().parents[2] / "infra/terraform/go3d-readonly/status/index.html"
+    assert f"const STALE_SECONDS = {2 * REFRESH_SECONDS};" in page.read_text()
+
+
+def test_the_status_writer_loads_no_pytorch() -> None:
+    # the host runs it every few minutes, next to the JVM steps
+    script = "import sys, go3d_training.status; print('torch' in sys.modules)"
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert result.stdout.strip() == "False", result.stderr

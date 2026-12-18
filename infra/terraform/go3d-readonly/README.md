@@ -33,7 +33,7 @@ Managed resources:
     only, SSE AES256), served over S3's HTTPS endpoint (output `status_page_url`), with the
     page `status/index.html` from `status/index.html` here and the SSM parameter
     `/go3d/training/status-bucket` that names the bucket. The training role gets `s3:PutObject`
-    on `status/*` only. An account-level S3 Block Public Access setting refuses its policy.
+    on `status/*.json` only, not on the page. An account-level S3 Block Public Access setting refuses its policy.
 
   The hosts, their spot requests, their termination schedules and the per-region security
   group `go3d-training` (no ingress) are made by `cloud-run`, not by this stack. Creating the

@@ -198,8 +198,8 @@ The public training status page has a bucket of its own (`infra/terraform/go3d-r
 `status/` are public-read through its bucket policy (`s3:GetObject` only; ACLs stay blocked,
 `BucketOwnerEnforced`, TLS only, SSE-S3) and served over S3's HTTPS endpoint, with no website
 hosting and no CloudFront (output `status_page_url`). Terraform uploads the static page
-`status/index.html`; the training hosts' role may only `s3:PutObject` under `status/` (their
-size's `status/<size>.json`), and the training dashboard writes `status/month.json` and the
+`status/index.html`; the training hosts' role may only `s3:PutObject` on `status/*.json` (their
+size's `status/<size>.json`, not the page), and the training dashboard writes `status/month.json` and the
 status of local runs with the operator's profile. Its name is the SSM parameter
 `/go3d/training/status-bucket`, which `cloud-run` passes to each host. The model bucket keeps its
 full public access block. An account-level S3 Block Public Access setting would refuse the

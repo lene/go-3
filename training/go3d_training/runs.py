@@ -23,8 +23,8 @@ from go3d_training.cloud import (
     is_settlement,
     valid_settlement,
 )
+from go3d_training.common import DEFAULT_EPOCHS
 from go3d_training.loop import LOCAL_LABEL, LOG_TIME, PROGRAM, RUN_ID, RUN_ID_TIME, run_size
-from go3d_training.train import DEFAULT_EPOCHS
 
 CLOUD = "cloud"
 LOCAL = "local"

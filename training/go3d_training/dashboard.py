@@ -61,6 +61,7 @@ import urllib.request
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from functools import partial
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -250,20 +251,40 @@ class Dashboard:
 
     def publish_status(self) -> None:
         """Write the status of each size whose latest run is local, and the month's, to the
-        status bucket; a write that fails is reported, and the watcher goes on."""
-        try:
-            now = self.clock()
-            found = [run for run, _ in self.sources.cloud_runs()] + self.sources.local_runs()
+        status bucket, each on its own: one that fails is reported, and the others and the
+        watcher go on."""
+        now = self.clock()
+        found: list[runs.Run] = []
+        if self._status_step("runs", lambda: found.extend(self._all_runs())):
             for size, run in status.latest_local_runs(found).items():
-                match_log = self._local_match_log(run)
-                public = status.size_status(size, status.run_status(run), match_log, now)
-                self.status.write(status.status_key(size), public)
-            ledger = self.bucket().read(cloud.ledger_key(now)) or ""
-            limits = self._limits()
-            month = status.month_status(cloud.month_cost(ledger), limits, now)
-            self.status.write(status.MONTH_KEY, month)
+                self._status_step(status.status_key(size), partial(self._write_size, size, run))
+        self._status_step(status.MONTH_KEY, lambda: self._write_month(now))
+
+    def _all_runs(self) -> list[runs.Run]:
+        return [run for run, _ in self.sources.cloud_runs()] + self.sources.local_runs()
+
+    def _write_size(self, size: int, run: runs.Run) -> None:
+        public = status.run_status(run)
+        match_log = self._local_match_log(run)
+        self.status.write(
+            status.status_key(size), status.size_status(size, public, match_log, self.clock())
+        )
+
+    def _write_month(self, now: datetime) -> None:
+        ledger = self.bucket().read(cloud.ledger_key(now)) or ""
+        month = status.month_status(cloud.month_cost(ledger), self._limits(), now)
+        self.status.write(status.MONTH_KEY, month)
+
+    def _status_step(self, what: str, step: Callable[[], Any]) -> bool:
+        """Run one step of the status; whether it succeeded, its failure reported."""
+        try:
+            step()
         except (cloud.CloudError, OSError) as error:
-            print(f"{PROGRAM}: the public status cannot be written: {error}", file=sys.stderr)
+            print(
+                f"{PROGRAM}: the public status ({what}) cannot be written: {error}", file=sys.stderr
+            )
+            return False
+        return True
 
     def _limits(self) -> cloud.Limits:
         stack = self.config.stack

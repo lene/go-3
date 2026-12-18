@@ -257,10 +257,7 @@ class Launches:
         """The offers, the reservation and the month of a launch, which `confirm` then launches,
         and what it is queued behind if its size is busy; a refusal of `cloud.py` is the
         error."""
-        local = self._local_runs(options.size)
-        if local:
-            runs_text = ", ".join(local)
-            raise DashboardError(f"size {options.size} runs locally: {runs_text}; stop it first")
+        self._refuse_local(options.size)
         now = self.clock()
         lines: list[str] = []
         plan = cloud.plan_run(options, self.aws, now, lines.append, queue_ok=True)
@@ -307,6 +304,13 @@ class Launches:
             "lines": lines,
         }
 
+    def _refuse_local(self, size: int) -> None:
+        """Refuse a launch of `size` while a local run of the size runs, naming it."""
+        local = self._local_runs(size)
+        if local:
+            runs_text = ", ".join(local)
+            raise DashboardError(f"size {size} runs locally: {runs_text}; stop it first")
+
     def _local_runs(self, size: int | None) -> list[str]:
         """The local runs of `size` that run on this machine: one run per size, local or cloud."""
         return [run.run_id for run in self.sources.local_runs() if run.running and run.size == size]
@@ -343,6 +347,8 @@ class Launches:
         now = self.clock()
         if pending is None or now > pending.expires:
             raise DashboardError("the plan is gone or expired: plan again")
+        # a local run of the size may have started since the plan
+        self._refuse_local(pending.options.size)
         if pending.queued_behind is not None:
             return queued_json(self.launch_queue.add(_queue_entry(pending, now)))
         options = pending.options
@@ -358,6 +364,7 @@ class Launches:
 
     def _launch(self, job: Job, pending: PendingLaunch) -> None:
         options = pending.options
+        self._refuse_local(options.size)
         now = self.clock()
         plan = cloud.plan_run(options, self.aws, now, job.lines.append)
         offers = approved(plan.offers, pending.offers)

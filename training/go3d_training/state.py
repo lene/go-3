@@ -7,16 +7,18 @@ A local loop with `--bucket` does the same, with the host's layout and rules, so
 run goes on from a cloud run of its size and the other way round:
 
 - the pull fetches the published match log (`<size>/matches.jsonl`) and that of the state first,
-  and fails before anything is written if neither the local one, the published one nor the
-  state's continues the others: the match log only grows, so the longest is the latest if every
-  other is its start. Then it syncs the published generations (`<size>/<g>/`) into the store, the
-  state's records and store over the local ones, and keeps the longest match log;
+  and fails before anything is written to the store if neither the local one, the published one
+  nor the state's continues the others: the match log only grows, so the longest is the latest
+  if every other is its start. Then it syncs the published generations (`<size>/<g>/`) into the
+  store, the state's records and store over the local ones, and keeps the longest match log. A
+  sync that fails ends the pull, after what the syncs before it wrote: the match log is written
+  last, and a rerun pulls again;
 - the push mirrors the store's unpublished part (`[0-9]*/`, `candidates/`, `rejected/` and the
   match log, without the generations that the pull found published) and the records to the
   state, deleting there what the loop moved away, and never before a pull: a push with
   `--delete` before it would empty the state. Hidden files and directories are partial, a record
-  being written or training's staging directory, and stay out. A failed push is reported, and
-  the next one catches up.
+  being written or training's staging directory, and stay out. A push that fails or takes more
+  than `PUSH_SECONDS` per sync is reported, and the next one catches up.
 
 All calls go through the AWS CLI, with the credentials and region of its environment.
 """
@@ -28,6 +30,7 @@ import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 
 STATE_PREFIX = "training/state"
 MATCH_LOG = "matches.jsonl"
@@ -39,8 +42,17 @@ GENERATIONS = "[0-9]*/*"
 # the store's part that a push mirrors: generations, candidates, rejected ones, the match log
 STORE_PARTS = (GENERATIONS, "candidates/*", "rejected/*", MATCH_LOG)
 
-Aws = Callable[[Sequence[str]], str]
-"""Runs `aws <args>` and returns its output, or raises a StateError."""
+# the time limit of one sync of a push, as the host's (cloud_bootstrap.sh), so that a hung one
+# leaves the loop going; the next push catches up
+PUSH_SECONDS = 60
+
+
+class Aws(Protocol):
+    """Runs `aws <args>`, within `timeout` seconds if given, and returns its output, or raises a
+    StateError."""
+
+    def __call__(self, args: Sequence[str], timeout: float | None = None) -> str: ...
+
 
 Say = Callable[[str], None]
 
@@ -54,11 +66,13 @@ def aws_command(command: str) -> Aws:
     """The AWS CLI `command` (e.g. `aws --profile p`), as an Aws."""
     prefix = shlex.split(command)
 
-    def run(args: Sequence[str]) -> str:
+    def run(args: Sequence[str], timeout: float | None = None) -> str:
         try:
             result = subprocess.run(  # nosec B603: no shell, and the loop builds the arguments
-                [*prefix, *args], capture_output=True, text=True, check=False
+                [*prefix, *args], capture_output=True, text=True, check=False, timeout=timeout
             )
+        except subprocess.TimeoutExpired as error:
+            raise StateError(f"aws {' '.join(args[:2])} timed out after {timeout:g} s") from error
         except OSError as error:
             raise StateError(f"the AWS CLI could not start: {error}") from error
         if result.returncode != 0:
@@ -111,6 +125,7 @@ class StateSync:
     records: Path
     pulled: bool = False
     published: list[int] = field(default_factory=list)
+    push_seconds: float = PUSH_SECONDS
 
     @property
     def state_uri(self) -> str:
@@ -166,7 +181,7 @@ class StateSync:
 
     def push(self, say: Say) -> None:
         """The store's unpublished part and the records to the state, once it is pulled; a
-        failed sync is reported, not raised."""
+        failed sync, or one that takes more than `push_seconds`, is reported, not raised."""
         if not self.pulled:
             return
         published = [arg for g in self.published for arg in ("--exclude", f"{g}/*")]
@@ -177,7 +192,8 @@ class StateSync:
         ]
         for source, target, filters in mirrors:
             try:
-                self._sync(source, target, "--delete", *filters, *HIDDEN)
+                filters = [*filters, *HIDDEN]
+                self._sync(source, target, "--delete", *filters, timeout=self.push_seconds)
             except StateError as error:
                 say(f"the push to {target} failed: {error}")
 
@@ -187,5 +203,5 @@ class StateSync:
         path = directory / MATCH_LOG
         return path.read_text() if path.is_file() else None
 
-    def _sync(self, source: str, target: str, *filters: str) -> None:
-        self.aws(["s3", "sync", QUIET, *filters, source, target])
+    def _sync(self, source: str, target: str, *filters: str, timeout: float | None = None) -> None:
+        self.aws(["s3", "sync", QUIET, *filters, source, target], timeout)

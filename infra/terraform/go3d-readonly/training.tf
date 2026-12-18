@@ -67,11 +67,11 @@ data "aws_iam_policy_document" "training_models" {
     resources = ["${aws_s3_bucket.models.arn}/${local.training_state_prefix}"]
   }
 
-  # the size's public status, on every upload of the log (status.tf)
+  # the size's public status, on every upload of the log (status.tf); not the page itself
   statement {
     sid       = "WriteStatus"
     actions   = ["s3:PutObject"]
-    resources = ["${aws_s3_bucket.status.arn}/${local.status_prefix}/*"]
+    resources = ["${aws_s3_bucket.status.arn}/${local.status_prefix}/*.json"]
   }
 }
 

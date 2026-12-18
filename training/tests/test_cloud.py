@@ -1437,7 +1437,8 @@ STUBS = {
     ' echo sbt.version=1.13.1 > "$4/project/build.properties";'
     ' [ -n "${FAKE_OLD_LOOP:-}" ] || echo \'"--log",\' > "$4/training/go3d_training/loop.py";'
     ' code="$4/training/go3d_training"; if [ -n "${FAKE_NEW_LOOP:-}" ]; then'
-    ' echo \'"--engine",\' >> "$code/loop.py"; touch "$code/status.py"; fi; fi',
+    ' echo \'"--engine", "--host-syncs-state",\' >> "$code/loop.py";'
+    ' touch "$code/status.py"; fi; fi',
     # the build of the engine stages its launcher, unless it fails with FAKE_SBT_EXIT
     "sbt": 'launcher=engine/target/universal/stage/bin; [ -z "${FAKE_SBT_EXIT:-}" ] ||'
     ' exit "$FAKE_SBT_EXIT"; mkdir -p "$launcher"; touch "$launcher/go-3d-engine";'
@@ -1594,8 +1595,11 @@ def test_bootstrap_builds_the_engine_once_and_the_loop_runs_it_without_sbt(host:
     assert pulled < calls.index(build) < calls.index("uv sync --locked --no-build")
     host_log = host / "log" / "training.log"
     loop = "uv run --no-sync promotion-loop --size 5 --promotions 1"
-    assert f"{loop} --log {host_log} --engine {work / LAUNCHER}" in calls
+    # the host pulls and pushes the state itself, so the loop does not
+    assert f"{loop} --log {host_log} --engine {work / LAUNCHER} --host-syncs-state" in calls
     assert "building the engine took" in log
+    # no GPU sample after the loop's end
+    assert not (host / "work" / "loop-running").exists()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
@@ -1610,7 +1614,11 @@ def test_bootstrap_ends_when_the_engine_cannot_be_built(host: Path) -> None:
 def test_bootstrap_of_an_older_commit_runs_sbt_per_step_and_writes_no_status(host: Path) -> None:
     calls, log = bootstrap(host, in_an_hour(), STATUS_BUCKET)
     assert not any(call.startswith("sbt") for call in calls)
-    assert not any("--engine" in call or "go3d_training.status" in call for call in calls)
+    assert not any(
+        option in call
+        for call in calls
+        for option in ("--engine", "--host-syncs-state", "go3d_training.status")
+    )
     assert not any(STATUS_BUCKET in call for call in calls)
     assert log.rstrip().endswith("done: promotion-loop finished")
 
@@ -1662,6 +1670,38 @@ def test_bootstrap_goes_on_when_the_status_cannot_be_written(host: Path, failure
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+@pytest.mark.parametrize("cause", ["spot", "stop"])
+def test_bootstrap_writes_no_status_on_the_way_to_an_interruption(host: Path, cause: str) -> None:
+    trigger = host / cause
+    environment = (
+        {"FAKE_SPOT_NOTICE": str(trigger)}
+        if cause == "spot"
+        else {"FAKE_STOP_MARKER": str(trigger)}
+    )
+    process = start_bootstrap(
+        host,
+        in_an_hour(),
+        STATUS_BUCKET,
+        FAKE_NEW_LOOP="1",
+        FAKE_LOOP_SECONDS="120",
+        GO3D_WATCH_SECONDS="1",
+        GO3D_STOP_TICKS="1",
+        **environment,
+    )
+    wait_for_the_loop(host)
+    trigger.write_text('{"action": "terminate", "time": "2026-12-10T10:02:00Z"}')
+    process.wait(timeout=60)
+    calls, _ = outcome(host)
+    # the log goes up at once, and the status only at the end, after the last upload
+    writes = [i for i, call in enumerate(calls) if call.startswith("uv run --no-sync python")]
+    log_uploads = [i for i, call in enumerate(calls) if call.endswith(".log")]
+    assert len(log_uploads) >= 2
+    assert len(writes) == 1
+    assert writes[0] > log_uploads[-1]
+    assert calls[-1] == "poweroff"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
 def test_bootstrap_without_a_status_bucket_writes_no_status(host: Path) -> None:
     calls, log = bootstrap(host, in_an_hour(), FAKE_NEW_LOOP="1")
     assert not any("go3d_training.status" in call for call in calls)
@@ -1681,7 +1721,7 @@ def test_bootstrap_logs_the_gpu_once_a_minute_while_the_loop_runs(host: Path) ->
     lines = [line for line in log.splitlines() if " go3d-training: gpu: " in line]
     assert lines
     assert all(line.endswith("go3d-training: gpu: 37 %, 1234 of 15360 MiB") for line in lines)
-    query = "--query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits"
+    query = "--format=csv,noheader,nounits --query-gpu=utilization.gpu,memory.used,memory.total"
     assert f"nvidia-smi {query}" in calls
     # not before the loop: the first sample follows its start
     loop = next(i for i, line in enumerate(log.splitlines()) if line.endswith(": promotion-loop"))

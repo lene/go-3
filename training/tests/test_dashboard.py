@@ -1961,6 +1961,41 @@ def test_a_cloud_plan_of_a_size_that_runs_locally_is_refused(board, aws) -> None
     assert board.plan_launch(launch_form())["queued_behind"] is None
 
 
+def test_a_confirmation_after_a_local_start_of_the_size_is_refused(board, aws) -> None:
+    plan = board.plan_launch(launch_form())
+    started = board.start_local({"size": 7, "loop_args": "--promotions 1"})
+    with pytest.raises(DashboardError, match=f"size 7 runs locally: {started['run_id']}"):
+        board.confirm_launch(plan["plan_id"])
+    assert not aws.operations("run-instances")
+
+
+def test_a_launch_whose_size_started_locally_before_its_job_ran_is_refused(board, aws) -> None:
+    plan = board.plan_launch(launch_form())
+    assert board.confirm_launch(plan["plan_id"])["state"] == "queued"
+    started = board.start_local({"size": 7, "loop_args": "--promotions 1"})
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert job["state"] == "failed"
+    assert f"size 7 runs locally: {started['run_id']}" in job["error"]
+    assert not aws.operations("run-instances")
+    assert LEDGER not in aws.objects
+
+
+def test_a_relaunch_waits_for_the_local_run_of_its_size(board, aws, clock) -> None:
+    reclaimed(aws, board, 2)
+    started = board.start_local({"size": 7, "loop_args": "--promotions 1"})
+    clock.advance(hours=1)
+    board.watch()
+    assert not board.work_once(timeout=0.01)
+    assert not aws.operations("run-instances")
+    board.processes.terminate(started["pid"])
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = [job for job in board.jobs_view()["jobs"] if job["kind"] == "relaunch"]
+    assert job["state"] == "done", job["error"]
+    assert len(aws.operations("run-instances")) == 1
+
+
 def test_a_queued_launch_waits_for_the_local_run_of_its_size(board, aws, clock) -> None:
     nine_busy(aws)
     queued(board)
@@ -2048,9 +2083,29 @@ def test_a_status_that_cannot_be_written_leaves_the_watcher_going(board, aws, cl
     board.status.aws = failing
     clock.advance(hours=2)
     board.watch()
-    assert "the public status cannot be written: aws s3 cp: AccessDenied" in capsys.readouterr().err
+    assert "the public status (status/month.json) cannot be written: aws s3 cp: AccessDenied" in (
+        capsys.readouterr().err
+    )
     # the watcher settled the run that ended all the same
     assert ledger_entries([aws.objects[LEDGER]])[0].get("settled_usd") is not None
+
+
+def test_a_status_write_that_fails_leaves_the_others_written(board, aws, clock, capsys):
+    aws.parameters["/go3d/training/status-bucket"] = STATUS_BUCKET
+    board.start_local({"size": 5, "loop_args": "--promotions 1"})
+    writes = aws.__call__
+
+    def failing(args, stdin=None):
+        if f"s3://{STATUS_BUCKET}/status/5.json" in args:
+            raise CloudError("aws s3 cp: SlowDown")
+        return writes(args, stdin)
+
+    board.status.aws = failing
+    board.watch()
+    assert "the public status (status/5.json) cannot be written: aws s3 cp: SlowDown" in (
+        capsys.readouterr().err
+    )
+    assert sorted(status_objects(aws)) == ["month.json"]
 
 
 def test_the_run_state_survives_a_restart_elsewhere(board, tmp_path, aws, clock) -> None:

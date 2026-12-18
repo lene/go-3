@@ -1,12 +1,14 @@
 """The public training status: `status/<size>.json` and `status/month.json` in the status bucket.
 
-The page `status/index.html` of that bucket (`training/dashboard/status/index.html`, uploaded by
-Terraform) renders them for anyone with its URL. A cloud host writes its size's status on every
-upload of its log (`cloud_bootstrap.sh`, through `python -m go3d_training.status host`), the
-training dashboard's watcher that of a size whose latest run is local, and the month's
-(`StatusWriter`). A status holds the run's state, stage, progress, start, elapsed time and
-deadline, and the size's latest generation with its promotion's wins; never a log line, a run or
-instance id, a region, a commit, an account or a bucket name.
+The page `status/index.html` of that bucket (`infra/terraform/go3d-readonly/status/index.html`,
+uploaded by Terraform) renders them for anyone with its URL. A cloud host writes its size's
+status with every periodic upload of its log and at its end (`cloud_bootstrap.sh`, through
+`python -m go3d_training.status host`), the training dashboard's watcher that of a size whose
+latest run is local, and the month's (`StatusWriter`). This module imports nothing that loads
+PyTorch, since the host runs it every few minutes. A status holds the run's state, stage,
+progress, start, elapsed time and deadline, and the size's latest generation with its
+promotion's wins; never a log line, a run or instance id, a region, a commit, an account or a
+bucket name.
 """
 
 import argparse
@@ -20,8 +22,7 @@ from pathlib import Path
 from typing import Any, TypeGuard
 
 from go3d_training import cloud, runs
-from go3d_training.loop import LOG_TIME
-from go3d_training.train import TRAINING_SIZES
+from go3d_training.common import LOG_TIME, TRAINING_SIZES
 
 STATUS_PREFIX = "status"
 MONTH_KEY = f"{STATUS_PREFIX}/month.json"

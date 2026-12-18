@@ -4,8 +4,8 @@
 # status of a size whose latest run is local. Its own bucket, named with a random suffix and
 # without the account id, is public-read through its policy (GetObject only) and served over S3's
 # HTTPS endpoint, with no website hosting and no CloudFront; the model bucket stays private. The
-# training hosts may only put objects under status/; the dashboard writes with the operator's
-# profile.
+# training hosts may only put status/*.json, not the page; the dashboard writes with the
+# operator's profile.
 
 locals {
   status_prefix = "status"

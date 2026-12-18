@@ -17,7 +17,8 @@ ONNX Runtime loads the CUDA provider once per JVM; with `--engine`, the engine's
 process of its own. With `--bucket`, each promotion is followed by `go3d.engine.PublishModels`,
 which publishes the promoted generations and the match log to that S3 bucket, and the loop pulls
 the size's state from the bucket before its first step and pushes it after every step and at its
-end, as a cloud host does (`state.py`); without it, nothing leaves the store. The loop stops
+end, as a cloud host does (`state.py`), unless `--host-syncs-state` says that the cloud host
+does that itself; without it, nothing leaves the store. The loop stops
 after `--promotions` promotions, and exits with an error after `--max-rejections` rejections in a
 row in this run, or at the first step that fails.
 
@@ -46,6 +47,14 @@ from types import FrameType
 from typing import Any, NoReturn, TextIO
 
 from go3d_training import state
+from go3d_training.common import (
+    CPU,
+    CUDA,
+    DEFAULT_MODELS,
+    DEFAULT_RECORDS,
+    LOG_TIME,
+    TRAINING_SIZES,
+)
 from go3d_training.processes import STOP_SECONDS
 from go3d_training.records import record_paths
 from go3d_training.store import (
@@ -55,7 +64,6 @@ from go3d_training.store import (
     promoted_generations,
     rejected_attempts,
 )
-from go3d_training.train import CPU, CUDA, DEFAULT_MODELS, DEFAULT_RECORDS, TRAINING_SIZES
 
 PROGRAM = "promotion-loop"
 FAILURE_EXIT_CODE = 1
@@ -86,7 +94,6 @@ LOCAL_LABEL = "local"
 RUN_ID_TIME = "%Y%m%dT%H%M%SZ"
 # a run id: its start time, its size and its label (`run_id`)
 RUN_ID = re.compile(r"(\d{8}T\d{6}Z)-(\d+)-(.+)")
-LOG_TIME = "%Y-%m-%dT%H:%M:%SZ"
 # the exit code of a loop stopped by TERM or Ctrl-C: 128 plus the signal number
 STOPPED_EXIT_CODE = 128 + signal.SIGTERM
 INTERRUPTED_EXIT_CODE = 128 + signal.SIGINT
@@ -120,6 +127,8 @@ class LoopOptions:
     bucket: str | None = None
     # the AWS CLI that pulls and pushes the state of a loop with a bucket
     aws: str = DEFAULT_AWS
+    # a cloud host pulls and pushes the state itself (cloud_bootstrap.sh): the loop does not
+    host_syncs_state: bool = False
     log: Path | None = None
 
 
@@ -416,6 +425,11 @@ def positive_int(text: str) -> int:
     return value
 
 
+def absolute_path(text: str) -> str:
+    """`text` as an absolute path, for an option of a parser: the steps run in the repository."""
+    return str(Path(text).absolute())
+
+
 def bucket_name(text: str) -> str:
     """`text` if it is the name of an S3 bucket, for an option of a parser."""
     if not BUCKET_NAME.fullmatch(text):
@@ -484,6 +498,7 @@ def option_parser(
     parser.add_argument("--sbt", default=DEFAULT_SBT, help="the sbt command, e.g. 'sbt --client'")
     parser.add_argument(
         "--engine",
+        type=absolute_path,
         help="the engine's launcher, engine/target/universal/stage/bin/go-3d-engine after "
         "`sbt engine/stage`, which runs the JVM steps without sbt (default: sbt)",
     )
@@ -495,6 +510,12 @@ def option_parser(
     )
     parser.add_argument(
         "--aws", default=DEFAULT_AWS, help="the AWS CLI command that pulls and pushes the state"
+    )
+    parser.add_argument(
+        "--host-syncs-state",
+        action="store_true",
+        help="the cloud host pulls and pushes the size's state itself: the loop with --bucket "
+        "only publishes",
     )
     parser.add_argument(
         "--log",
@@ -554,8 +575,9 @@ def run_with_state(
 ) -> int:
     """`run_loop`, and with a bucket, the size's state pulled from it before the first step and
     pushed to it after every step and at the end, however the loop ends; a pull that fails
-    ends the loop before its first step."""
-    if options.bucket is None:
+    ends the loop before its first step. On a cloud host, which syncs the state itself, the loop
+    only publishes."""
+    if options.bucket is None or options.host_syncs_state:
         return run_loop(options, runner, output)
     sync = state.StateSync(
         aws or state.aws_command(options.aws),
