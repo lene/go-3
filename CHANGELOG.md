@@ -4,7 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
-## [0.7.88] - 2026-12-18
+## [0.7.89] - 2026-12-18
 
 ### Added
 
@@ -13,6 +13,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
   launch's spot max price instead of the price times `--price-factor`, within the same limits. A
   launch queued with a bid starts at the offers' price then, at or below the bid; a relaunch
   after a spot reclaim drops the bid. Without a bid nothing changes (#272).
+
+## [0.7.88] - 2026-12-18
+
+### Changed
+
+- Training keeps only the two stone planes of each sample, as `uint8`, and builds the five input
+  planes a batch at a time: the other three (black to move, moves played, previous pass) follow
+  from the move's index and the move before. The planes are bit for bit those of before; on
+  size-9 records the loaded records take 0.21 instead of 0.55 GiB.
 
 ## [0.7.87] - 2026-12-18
 
@@ -83,6 +92,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.89]: https://github.com/lene/go-3/compare/0.7.88...0.7.89
 [0.7.88]: https://github.com/lene/go-3/compare/0.7.87...0.7.88
 [0.7.87]: https://github.com/lene/go-3/compare/0.7.86...0.7.87
 [0.7.86]: https://github.com/lene/go-3/compare/0.7.85...0.7.86

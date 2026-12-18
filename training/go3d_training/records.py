@@ -23,7 +23,8 @@ from go3d_training.encoding import (
     Color,
     Point,
     action_count,
-    encode,
+    encode_stones,
+    expand,
     player_to_move,
     point_count,
 )
@@ -51,8 +52,8 @@ class RecordError(ValueError):
 @dataclass(frozen=True)
 class Record:
     """A self-play game: its moves (a point, or None for a pass) in order, the stones each move
-    captured by the index of the move, the planes of the position before each move, the policy
-    of each move, the winner and the score."""
+    captured by the index of the move, the stone planes (`encode_stones`) of the position before
+    each move, the policy of each move, the winner and the score."""
 
     path: Path
     size: int
@@ -60,7 +61,7 @@ class Record:
     komi: float
     moves: tuple[Point | None, ...]
     captures: dict[int, tuple[Point, ...]]
-    planes: np.ndarray
+    stones: np.ndarray
     policies: np.ndarray
     winner: Color
     black_score: int
@@ -91,14 +92,23 @@ def winner(black: int, white: int, komi: float) -> Color:
 
 @dataclass(frozen=True)
 class Samples:
-    """`planes` `[n, 5, s, s, s]`, `policies` `[n, s³ + 1]` and `values` `[n]`, all float32."""
+    """The `n` samples' `stones` `[n, 2, s, s, s]` (`encode_stones`, uint8), `moves_played` and
+    `previous_pass` `[n]`, from which `planes` builds the input planes, `policies` `[n, s³ + 1]`
+    and `values` `[n]`, float32. The input planes, ten times the size of the stones, are built
+    for a batch at a time only."""
 
-    planes: np.ndarray
+    stones: np.ndarray
+    moves_played: np.ndarray
+    previous_pass: np.ndarray
     policies: np.ndarray
     values: np.ndarray
 
     def __len__(self) -> int:
         return len(self.values)
+
+    def planes(self, batch: np.ndarray | slice = slice(None)) -> np.ndarray:
+        """The input planes `[b, 5, s, s, s]`, float32, of the samples `batch` (default all)."""
+        return expand(self.stones[batch], self.moves_played[batch], self.previous_pass[batch])
 
 
 @dataclass(frozen=True)
@@ -110,8 +120,8 @@ class Position:
     moves_played: int
     previous_pass: bool
 
-    def planes(self, size: int) -> np.ndarray:
-        return encode(size, self.black, self.white, self.moves_played, self.previous_pass)
+    def stones(self, size: int) -> np.ndarray:
+        return encode_stones(size, self.black, self.white, self.moves_played)
 
 
 def load_record(path: Path, size: int, generation: int | None) -> Record:
@@ -170,7 +180,7 @@ def _parse(data: dict[str, Any], path: Path, size: int, generation: int | None) 
         komi=komi,
         moves=moves,
         captures=captures,
-        planes=_replay(moves, captures, size),
+        stones=_replay(moves, captures, size),
         policies=policies.astype(np.float32),
         winner=WINNER_NAMES[data["winner"]],
         black_score=int(data["score"]["black"]),
@@ -276,9 +286,9 @@ def _check_winner(record: Record) -> None:
 def _replay(
     moves: tuple[Point | None, ...], captures: dict[int, tuple[Point, ...]], size: int
 ) -> np.ndarray:
-    """The planes `[n, 5, s, s, s]` of the position before each of the `n` moves; the replay
-    checks the stones of every move."""
-    return np.stack([position.planes(size) for position in _positions(moves, captures)])
+    """The stone planes `[n, 2, s, s, s]` of the position before each of the `n` moves; the
+    replay checks the stones of every move."""
+    return np.stack([position.stones(size) for position in _positions(moves, captures)])
 
 
 def _positions(
@@ -308,8 +318,11 @@ def samples(record: Record, komi: float) -> Samples:
     values = [
         WIN if player_to_move(index) is winner else LOSS for index in range(len(record.moves))
     ]
+    moves = record.moves
     return Samples(
-        planes=record.planes,
+        stones=record.stones,
+        moves_played=np.arange(len(moves), dtype=np.int32),
+        previous_pass=np.array([i > 0 and moves[i - 1] is None for i in range(len(moves))]),
         policies=record.policies,
         values=np.array(values, dtype=np.float32),
     )
@@ -319,21 +332,24 @@ def all_samples(records: list[Record], komi: float) -> Samples:
     """The samples at `komi` of every record of `records`, which must not be empty, in order.
 
     It empties `records`, copying each record into arrays allocated once and dropping it, so
-    that its planes are freed once copied and the samples never take their memory twice.
+    that its stones are freed once copied and the samples never take their memory twice.
     """
     count = sum(len(record.moves) for record in records)
-    planes = np.empty((count, *records[0].planes.shape[1:]), dtype=records[0].planes.dtype)
-    policies = np.empty((count, records[0].policies.shape[1]), dtype=records[0].policies.dtype)
-    values = np.empty(count, dtype=np.float32)
+    first = samples(records[0], komi)
+    fields = ("stones", "moves_played", "previous_pass", "policies", "values")
+    arrays = {
+        field: np.empty((count, *getattr(first, field).shape[1:]), getattr(first, field).dtype)
+        for field in fields
+    }
+    del first
     end = count
     while records:
         part = samples(records.pop(), komi)
         start = end - len(part)
-        planes[start:end] = part.planes
-        policies[start:end] = part.policies
-        values[start:end] = part.values
+        for field in fields:
+            arrays[field][start:end] = getattr(part, field)
         end = start
-    return Samples(planes=planes, policies=policies, values=values)
+    return Samples(**arrays)
 
 
 def refit_komi(margins: Sequence[int], size: int) -> float:
