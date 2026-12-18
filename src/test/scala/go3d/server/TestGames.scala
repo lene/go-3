@@ -3,6 +3,7 @@ package go3d.server
 import go3d.BadColor
 import go3d.Black
 import go3d.Move
+import go3d.White
 import org.junit.jupiter.api.{Assertions, Test}
 import org.scalatest.TryValues.*
 
@@ -47,6 +48,9 @@ class TestGames:
   @Test def testZeroMoveGamesExpireAfterATwelfthOfTheTimeout(): Unit =
     val zeroMoves = registerGame(3)
     val oneMove = registerGame(3)
+    // players first: with a save directory set by an earlier suite, a move saves the game
+    Games.registerPlayer(oneMove, Black).success.value
+    Games.registerPlayer(oneMove, White).success.value
     Games.update(oneMove)(_.makeMove(Move(1, 1, 1, Black))).success.value
     Thread.sleep(200)
     // a twelfth of 1800 ms is 150 ms, less than the wait; the timeout itself is far above it
