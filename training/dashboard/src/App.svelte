@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { Api, errorText } from "./lib/api";
+  import { generationZeroEnded } from "./lib/evaluation";
   import { MAX_RELAUNCHES, isActive } from "./lib/format";
   import type {
     Defaults,
@@ -85,6 +86,8 @@
   }
 
   function showJobs(value: JobsView) {
+    // a generation 0 that a job has just published shows in its size's panel
+    if (generationZeroEnded(jobs, value.jobs)) refreshGenerations();
     jobs = value.jobs;
     queueError = value.queue_error;
   }
@@ -158,7 +161,13 @@
     <LocalPanel {api} {defaults} onstarted={refreshRuns} />
   </div>
 
-  <GenerationsPanel view={generations} error={errors.generations ?? null} />
+  <GenerationsPanel
+    {api}
+    view={generations}
+    error={errors.generations ?? null}
+    {jobs}
+    onqueued={refreshJobs}
+  />
 
   <TestMatchPanel {api} {defaults} {generations} onstarted={refreshTests} />
 

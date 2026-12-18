@@ -40,6 +40,16 @@ describe("api", () => {
     });
   });
 
+  it("creates a size's generation 0 with the dashboard's header", async () => {
+    const calls: Call[] = [];
+    const api = new Api(fakeFetch(200, { job_id: "j", kind: "generation 0" }, calls));
+    expect((await api.createGenerationZero(11)).kind).toBe("generation 0");
+    const { input, init } = calls[0];
+    expect(input).toBe("/api/generations/11/zero");
+    expect(init?.method).toBe("POST");
+    expect(init?.headers).toEqual({ "Content-Type": "application/json", [REQUEST_HEADER]: "1" });
+  });
+
   it("sends the spot bid of a launch as max_price_usd", async () => {
     const calls: Call[] = [];
     const api = new Api(fakeFetch(200, { plan_id: "p" }, calls));

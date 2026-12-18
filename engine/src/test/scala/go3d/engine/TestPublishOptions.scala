@@ -40,9 +40,17 @@ class TestPublishOptions:
     Assertions.assertTrue(failure(Seq("--size", "5")).contains("bucket"))
     Assertions.assertTrue(failure(Seq("--bucket", "go3d-models")).contains("size"))
 
+  @Test def testSizesElevenAndThirteenArePublished(): Unit =
+    Seq(11, 13).foreach { size =>
+      Assertions.assertEquals(
+        Right(size),
+        PublishOptions.parse(Seq("--size", size.toString, "--bucket", "go3d-models")).map(_.size)
+      )
+    }
+
   @Test def testOtherSizesAreRefused(): Unit =
-    val message = failure(Seq("--size", "11", "--bucket", "go3d-models"))
-    Assertions.assertTrue(message.contains("5, 7, 9"), message)
+    val message = failure(Seq("--size", "15", "--bucket", "go3d-models"))
+    Assertions.assertTrue(message.contains("5, 7, 9, 11, 13"), message)
 
   @Test def testBadOptionsExitWithoutAClient(): Unit =
     val code = Console.withErr(ByteArrayOutputStream())(

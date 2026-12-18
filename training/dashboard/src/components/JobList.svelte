@@ -15,7 +15,7 @@
 
 {#if jobs.length || error || queueError || cancelError}
   <section>
-    <h2>Launches</h2>
+    <h2>Launches and generation 0</h2>
     {#if error}<p class="error">{error}</p>{/if}
     {#if queueError}<p class="error">queue: {queueError}</p>{/if}
     {#if cancelError}<p class="error">cancel: {cancelError}</p>{/if}

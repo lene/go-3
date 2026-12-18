@@ -22,7 +22,6 @@ from go3d_training.status import (
     run_status,
     size_status,
 )
-from go3d_training.train import TRAINING_SIZES
 
 STARTED = datetime(2026, 12, 18, 15, 0, 0, tzinfo=UTC)
 DEADLINE = STARTED + timedelta(hours=9)
@@ -217,12 +216,6 @@ def test_the_host_prints_its_status(tmp_path: Path, capsys) -> None:
     matches.unlink()
     main([*argv, "--started", str(started), "--deadline", str(deadline)], clock=lambda: NOW)
     assert json.loads(capsys.readouterr().out)["promotion"] is None
-
-
-def test_the_page_shows_the_training_sizes() -> None:
-    page = Path(__file__).resolve().parents[2] / "infra/terraform/go3d-readonly/status/index.html"
-    sizes = ", ".join(map(str, TRAINING_SIZES))
-    assert f"const SIZES = [{sizes}];" in page.read_text()
 
 
 @pytest.mark.parametrize(

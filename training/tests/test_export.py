@@ -136,6 +136,19 @@ def test_cli_writes_the_model(tmp_path, capsys):
     assert metadata["actions"] == "28"
 
 
+@pytest.mark.parametrize(("size", "actions"), [(11, "1332"), (13, "2198")])
+def test_generation_zero_of_the_larger_sizes_has_the_contracts_defaults(tmp_path, size, actions):
+    # as the dashboard's "create generation 0" runs it: no shape, komi or seed of the size's own
+    main(["--size", str(size), "--generation", "0", "--out", str(tmp_path)])
+    path = model_path(tmp_path, size, 0)
+    expected = {**EXPECTED_METADATA, "board_size": str(size), "actions": actions}
+    assert {prop.key: prop.value for prop in onnx.load(path).metadata_props} == expected
+    seeded = build_network(NetworkConfig(size), SEED)
+    loaded = load_checkpoint(checkpoint_path(tmp_path, size, 0))
+    for name, weights in seeded.state_dict().items():
+        torch.testing.assert_close(loaded.state_dict()[name], weights)
+
+
 def test_cli_seed_draws_the_network(tmp_path):
     config = NetworkConfig(3, blocks=1, channels=4)
     argv = ["--size", "3", "--generation", "0", "--blocks", "1", "--channels", "4", "--seed", "1"]

@@ -34,7 +34,7 @@
 
   async function makePlan() {
     const problem =
-      launchProblem(size, hours, relaunchCount, defaults?.max_relaunches) ?? bidProblem(bid);
+      launchProblem(hours, relaunchCount, defaults?.max_relaunches) ?? bidProblem(bid);
     if (problem) {
       error = problem;
       return;
@@ -76,11 +76,15 @@
   <p>
     <label>
       size
-      <select bind:value={size}>
-        {#each defaults?.sizes ?? [5, 7, 9] as option (option)}
-          <option value={option}>{option}</option>
-        {/each}
-      </select>
+      {#if defaults}
+        <select bind:value={size}>
+          {#each defaults.sizes as option (option)}
+            <option value={option}>{option}</option>
+          {/each}
+        </select>
+      {:else}
+        <span class="muted">loading the sizes…</span>
+      {/if}
     </label>
     <label>hours <input class="number" type="number" min="0" step="0.5" bind:value={hours} /></label>
     <label>
@@ -101,7 +105,7 @@
     a busy size is queued. The watcher, which
     relaunches and starts the queued launches, runs in a dashboard's process only.
   </p>
-  <button onclick={makePlan} disabled={busy}>plan</button>
+  <button onclick={makePlan} disabled={busy || !defaults}>plan</button>
   {#if busy}<span class="muted">asking AWS…</span>{/if}
   {#if error}<p class="error">{error}</p>{/if}
 

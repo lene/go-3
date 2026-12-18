@@ -32,11 +32,15 @@
   <p>
     <label>
       size
-      <select bind:value={size}>
-        {#each defaults?.sizes ?? [5, 7, 9] as option (option)}
-          <option value={option}>{option}</option>
-        {/each}
-      </select>
+      {#if defaults}
+        <select bind:value={size}>
+          {#each defaults.sizes as option (option)}
+            <option value={option}>{option}</option>
+          {/each}
+        </select>
+      {:else}
+        <span class="muted">loading the sizes…</span>
+      {/if}
     </label>
   </p>
   <p><label>loop arguments <input class="args" bind:value={loopArgs} /></label></p>
@@ -45,7 +49,7 @@
     size's state there, pushes its own and publishes its promotions. Refused while a cloud run of
     the size runs. A stop sends TERM, and the next run goes on.
   </p>
-  <button onclick={start}>start</button>
+  <button onclick={start} disabled={!defaults}>start</button>
   {#if error}<p class="error">{error}</p>{/if}
   {#if started}<p>started {started}</p>{/if}
 </section>

@@ -594,17 +594,29 @@ def model_bucket(account: str, options: RunOptions) -> str:
     return f"go3d-models-{account}-{options.stack_region}{options.suffix}"
 
 
-def _exists(aws: Aws, bucket: str, region: str, key: str) -> bool:
+# the training dashboard's action that exports and publishes the generation 0 of a size
+CREATE_GENERATION_ZERO = "create generation 0"
+
+
+def generation_zero_key(size: int) -> str:
+    """The key of the model of a size's generation 0 in the bucket, which a host pulls first."""
+    return f"{size}/0/{MODEL_FILE_NAME}"
+
+
+def exists(aws: Aws, bucket: str, region: str, key: str) -> bool:
+    """Whether the bucket has an object at `key`."""
     listing = call(aws, region, "s3api", "list-objects-v2", "--bucket", bucket, "--prefix", key)
     return key in [entry["Key"] for entry in listing.get("Contents", [])]
 
 
 def check_generation_zero(aws: Aws, bucket: str, options: RunOptions) -> None:
     """Refuse a run whose size has no generation 0 in the bucket for the host to pull."""
-    key = f"{options.size}/0/{MODEL_FILE_NAME}"
-    if not _exists(aws, bucket, options.stack_region, key):
-        publish = "publish the size's generations first (PublishModels)"
-        raise CloudError(f"no generation 0 at s3://{bucket}/{key}: {publish}")
+    key = generation_zero_key(options.size)
+    if not exists(aws, bucket, options.stack_region, key):
+        create = (
+            f"{CREATE_GENERATION_ZERO} on the training dashboard, or publish it (PublishModels)"
+        )
+        raise CloudError(f"no generation 0 at s3://{bucket}/{key}: {create}")
 
 
 def ledger_key(now: datetime) -> str:

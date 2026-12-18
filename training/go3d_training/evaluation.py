@@ -350,8 +350,19 @@ class Generations:
             error = problem or error
             matches = merged_matches(_read(match_log_path(self.models, size)), *remote_logs)
             tests = jsonl(_read(test_log_path(self.models, size)))
-            sizes.append(size_view(size, self.local(size), remote, matches, tests))
+            view = size_view(size, self.local(size), remote, matches, tests)
+            sizes.append({**view, "generation_zero": self.generation_zero(size, remote)})
         return {"sizes": sizes, "bucket_error": error}
+
+    def generation_zero(
+        self, size: int, remote: dict[int, StoredGeneration] | None
+    ) -> dict[str, bool | None]:
+        """Where a size's generation 0 is, the model of it: in the local store, and in the
+        bucket (None if it could not be read). The page offers to create a missing one."""
+        return {
+            "local": model_path(self.models, size, 0).is_file(),
+            "bucket": 0 in remote if remote is not None else None,
+        }
 
     def local(self, size: int) -> dict[int, StoredGeneration]:
         found = {}

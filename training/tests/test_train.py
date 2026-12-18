@@ -18,7 +18,7 @@ from go3d_training.records import load_record, refit_komi
 from go3d_training.runs import EPOCH
 from go3d_training.store import candidate_dir, checkpoint_path, generation_dir, model_path
 from go3d_training.symmetry import IDENTITY, SYMMETRIES, augment
-from go3d_training.train import TrainingOptions, damp_komi, main, resolve_device
+from go3d_training.train import TrainingOptions, _parser, damp_komi, main, resolve_device
 
 SIZE = 5
 SMALL = NetworkConfig(SIZE, blocks=1, channels=4)
@@ -306,10 +306,21 @@ def test_record_generations(generation, window, generations):
     assert options.parent == generation - 1
 
 
+@pytest.mark.parametrize("size", [11, 13])
+def test_sizes_11_and_13_can_be_trained(size):
+    assert _parser().parse_args(["--size", str(size), "--generation", "1"]).size == size
+
+
+def test_other_sizes_are_refused_naming_the_sizes(capsys):
+    with pytest.raises(SystemExit):
+        _parser().parse_args(["--size", "15", "--generation", "1"])
+    assert "5, 7, 9, 11, 13" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     "args",
     [
-        ["--size", "11", "--generation", "1"],
+        ["--size", "15", "--generation", "1"],
         ["--size", "5", "--generation", "0"],
         ["--size", "5", "--generation", "1", "--window", "0"],
         ["--size", "5", "--generation", "1", "--epochs", "0"],

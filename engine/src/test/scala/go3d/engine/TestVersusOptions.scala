@@ -75,9 +75,17 @@ class TestVersusOptions:
     Assertions.assertTrue(failure(required ++ Seq("--games", "9")).contains("even"))
     Assertions.assertTrue(failure(required ++ Seq("--games", "0")).contains("games"))
 
-  @Test def testSizeThatIsNotTrainedIsRefused(): Unit =
-    val message = failure(options("11", "1", "0"))
-    Assertions.assertTrue(message.contains("size must be one of 5, 7, 9"), message)
+  @Test def testSizesElevenAndThirteenArePlayed(): Unit =
+    Seq(11, 13).foreach { size =>
+      Assertions.assertEquals(
+        Right(size),
+        VersusOptions.parse(options(size.toString, "0", "random")).map(_.size)
+      )
+    }
+
+  @Test def testSizeThatIsNotATrainingSizeIsRefused(): Unit =
+    val message = failure(options("15", "1", "0"))
+    Assertions.assertTrue(message.contains("size must be one of 5, 7, 9, 11, 13"), message)
 
   @Test def testNoSimulationsOrParallelGames(): Unit =
     Assertions.assertTrue(failure(required ++ Seq("--simulations", "0")).contains("simulations"))

@@ -1,10 +1,12 @@
 // What the generations panel and the test matches show of the API's values, and the checks of
 // the test match form (go3d_training/evaluation.py checks them again).
 
-import { NONE } from "./format";
+import { NONE, isActive } from "./format";
 import type {
   GenerationRow,
+  Job,
   MatchSummary,
+  SizeGenerations,
   TestForm,
   TestJob,
   TestLine,
@@ -50,6 +52,41 @@ export function rating(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return NONE;
   const rounded = Math.round(value);
   return rounded > 0 ? `+${rounded}` : String(rounded);
+}
+
+/** The kind of the job that exports and publishes a size's generation 0. */
+export const GENERATION_ZERO_JOB = "generation 0";
+
+function creatingZero(job: Job, size?: number): boolean {
+  return job.kind === GENERATION_ZERO_JOB && (size === undefined || job.size === size);
+}
+
+/** Whether the panel offers "create generation 0" for a size: only for one whose bucket has no
+ * generation 0, which the bucket must have answered, and none of whose such jobs is under way. */
+export function offersGenerationZero(size: SizeGenerations, jobs: Job[]): boolean {
+  if (size.generation_zero.bucket !== false) return false;
+  return !jobs.some((job) => creatingZero(job, size.size) && isActive(job));
+}
+
+/** What "create generation 0" does for a size that the panel offers it for. */
+export function generationZeroText(size: SizeGenerations): string {
+  const publish = "publishes it to the bucket, after which the size launches like any other";
+  if (size.generation_zero.local) {
+    return `Generation 0 of size ${size.size} is in the local store only: "create generation 0" ${publish}.`;
+  }
+  return (
+    `No generation 0 of size ${size.size} in the bucket: "create generation 0" exports it ` +
+    `untrained (6 blocks of 64 channels, komi 4.5, seed 0) and ${publish}.`
+  );
+}
+
+/** Whether a generation 0 job that `before` had under way has ended in `after`, so that the
+ * panel lists what it published. */
+export function generationZeroEnded(before: Job[], after: Job[]): boolean {
+  const running = new Set(
+    before.filter((job) => creatingZero(job) && isActive(job)).map((job) => job.job_id),
+  );
+  return after.some((job) => running.has(job.job_id) && !isActive(job));
 }
 
 /** Where a generation is stored. */

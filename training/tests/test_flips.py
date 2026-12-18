@@ -206,6 +206,6 @@ def test_missing_directory_is_an_error(tmp_path):
 
 
 def test_other_sizes_are_refused_naming_the_sizes(tmp_path, capsys):
-    code, error = exited(["--size", "11", str(tmp_path)], capsys)
+    code, error = exited(["--size", "15", str(tmp_path)], capsys)
     assert code == 2
-    assert "5, 7, 9" in error
+    assert "5, 7, 9, 11, 13" in error

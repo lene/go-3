@@ -4,7 +4,7 @@ not load PyTorch for them."""
 
 from pathlib import Path
 
-TRAINING_SIZES = (5, 7, 9)
+TRAINING_SIZES = (5, 7, 9, 11, 13)
 DEFAULT_MODELS = Path("../models")
 DEFAULT_RECORDS = Path("../selfplay")
 DEFAULT_EPOCHS = 10

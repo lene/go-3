@@ -28,7 +28,9 @@ the local run logs (`runs/`) and the local store, and acts through `cloud.py`:
 - the monthly limit is written to its SSM parameter, which `cloud-run` reads too, if it is at least
   the per-run limit and what the month counts already; Terraform sets only its first value;
 - the watcher writes the public status (`status.py`) of each size whose latest run is local, and
-  the month's, to the status bucket.
+  the month's, to the status bucket;
+- "create generation 0" of a training size without one in the bucket exports it and publishes it
+  as a job of the launches' worker (`generation_zero.py`), after which the size launches.
 
 What the dashboard keeps of a cloud run (its relaunches, tries and stop request) is in the
 bucket, `training/control/<run id>/state.json`, so every dashboard on every checkout sees the
@@ -76,11 +78,14 @@ from go3d_training.evaluation import (
     Generations,
     TestMatches,
 )
+from go3d_training.generation_zero import GenerationZero
 from go3d_training.launches import (
     DEFAULT_BRANCH,
     MAX_RELAUNCHES,
     RELAUNCH_TRIES,
+    Job,
     Launches,
+    job_json,
     offer_json,
 )
 from go3d_training.sources import (
@@ -119,6 +124,8 @@ WATCH_SECONDS = 60
 REQUEST_HEADER = "X-Training-Dashboard"
 # the largest body of a request, far above any form's
 MAX_BODY = 64 * 1024
+# the kind of the job that exports and publishes a size's generation 0
+GENERATION_ZERO_JOB = "generation 0"
 AUTO_RELAUNCH_NOTE = "auto-relaunch and queued launches work only while a dashboard runs"
 GITHUB_REPOSITORY = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?")
 GITHUB_COMMITS = "https://api.github.com/repos/{repository}/commits/{ref}"
@@ -213,6 +220,13 @@ class Dashboard:
             config.device,
             config.parallel,
             clock=clock,
+        )
+        self.generation_zero = GenerationZero(
+            config.models,
+            config.repository,
+            config.sbt,
+            _aws_environment(config.stack),
+            TRAINING_DIR,
         )
 
     def bucket(self) -> Bucket:
@@ -496,6 +510,25 @@ class Dashboard:
             raise DashboardError(f"the run's chain has used {used} relaunches already")
         return self.run_states.update(run_id, relaunches=count)
 
+    def create_generation_zero(self, size_text: str) -> dict[str, Any]:
+        """Queue the export and publish of generation 0 of a training size that has none in the
+        bucket (`generation_zero.py`); the job, which the job list shows."""
+        size = _training_size(size_text)
+        bucket = self.bucket()
+        key = cloud.generation_zero_key(size)
+        if cloud.exists(self.aws, bucket.name, bucket.region, key):
+            raise DashboardError(f"size {size} has generation 0 already")
+
+        def create(job: Job) -> None:
+            try:
+                self.generation_zero.create(size, bucket.name, job.lines.append)
+            finally:
+                # the Generations panel lists the bucket's generation 0 at its next refresh
+                bucket.changed(key)
+
+        description = f"{cloud.CREATE_GENERATION_ZERO} of size {size}"
+        return job_json(self.launches.submit(GENERATION_ZERO_JOB, description, create, size))
+
     def start_local(self, form: dict[str, Any]) -> dict[str, Any]:
         """Start a local loop with the model bucket, so that it goes on from the size's state
         there, pushes its own and publishes its promotions like a host; refused while a local
@@ -589,11 +622,17 @@ def _count(value: Any, name: str, most: int) -> int:
     return int(number)
 
 
-def _loop_args(form: dict[str, Any]) -> tuple[int, list[str]]:
-    """The size of a form and its loop arguments, the size in front."""
-    size = _number(form.get("size"), "size")
+def _training_size(value: Any) -> int:
+    """`value` as a training size, refused with the list if it is none."""
+    size = _number(value, "size")
     if size not in TRAINING_SIZES:
         raise DashboardError(f"the size must be one of {', '.join(map(str, TRAINING_SIZES))}")
+    return int(size)
+
+
+def _loop_args(form: dict[str, Any]) -> tuple[int, list[str]]:
+    """The size of a form and its loop arguments, the size in front."""
+    size = _training_size(form.get("size"))
     try:
         args = ["--size", str(int(size)), *shlex.split(str(form.get("loop_args", "")))]
     except ValueError as error:
@@ -637,6 +676,7 @@ POST_ROUTES: list[tuple[re.Pattern[str], Route]] = [
     (re.compile(r"/api/local"), lambda d, m, f: d.start_local(f)),
     (re.compile(r"/api/tests"), lambda d, m, f: d.tests.start(f)),
     (re.compile(r"/api/tests/([^/]+)/stop"), lambda d, m, f: d.tests.stop(m.group(1))),
+    (re.compile(r"/api/generations/([^/]+)/zero"), lambda d, m, f: d.create_generation_zero(m[1])),
 ]
 MISSING_FRONT_END = (
     "<!doctype html><title>training dashboard</title><p>The front end is not built: "

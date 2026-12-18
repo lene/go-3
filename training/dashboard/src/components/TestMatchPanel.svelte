@@ -95,11 +95,15 @@
   <p>
     <label>
       size
-      <select bind:value={size}>
-        {#each defaults?.sizes ?? [5, 7, 9] as option (option)}
-          <option value={option}>{option}</option>
-        {/each}
-      </select>
+      {#if defaults}
+        <select bind:value={size}>
+          {#each defaults.sizes as option (option)}
+            <option value={option}>{option}</option>
+          {/each}
+        </select>
+      {:else}
+        <span class="muted">loading the sizes…</span>
+      {/if}
     </label>
     <label>
       generation
@@ -147,7 +151,7 @@
       </select>
     </label>
   </p>
-  <button onclick={start}>start</button>
+  <button onclick={start} disabled={!defaults}>start</button>
   {#if error}<p class="error">{error}</p>{/if}
   {#if started}<p>queued: {started}</p>{/if}
 </section>

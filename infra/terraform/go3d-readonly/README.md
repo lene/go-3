@@ -15,7 +15,8 @@ Managed resources:
 - Cloud GPU training (`training.tf`, `cloud-run` in `docs/development.md`):
   - the IAM role and instance profile `go3d-training` of the training hosts (output
     `training_instance_profile_name`): `s3:ListBucket` and `s3:GetObject` on the model bucket,
-    `s3:PutObject` only on `5/*`, `7/*`, `9/*`, `training/logs/*` and `training/state/*`
+    `s3:PutObject` only on the prefixes `<size>/*` of the training sizes (variable
+    `training_sizes`, default 5, 7, 9, 11 and 13), `training/logs/*` and `training/state/*`
     (not on cloud-run's ledger `training/ledger/*`), `s3:DeleteObject` only on
     `training/state/*` (the loop's state that a host mirrors, to resume a run), and
     `AmazonSSMManagedInstanceCore` for Session Manager;
@@ -31,7 +32,8 @@ Managed resources:
     (output `status_bucket_name`; no account id in its name), public-read under `status/`
     through its bucket policy (`s3:GetObject` only; ACLs blocked, `BucketOwnerEnforced`, TLS
     only, SSE AES256), served over S3's HTTPS endpoint (output `status_page_url`), with the
-    page `status/index.html` from `status/index.html` here and the SSM parameter
+    page `status/index.html` from the template `status/index.html` here, with a card per
+    training size (`training_sizes`), and the SSM parameter
     `/go3d/training/status-bucket` that names the bucket. The training role gets `s3:PutObject`
     on `status/*.json` only, not on the page. An account-level S3 Block Public Access setting refuses its policy.
 

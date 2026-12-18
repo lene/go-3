@@ -72,7 +72,8 @@ KNOWN_ERRORS: tuple[type[Exception], ...] = (cloud.CloudError, DashboardError, O
 
 @dataclass
 class Job:
-    """A launch or a relaunch in the worker thread, with the lines `cloud.py` reports."""
+    """A launch, a relaunch or the creation of a generation 0 in the worker thread, with the
+    lines it reports; `size` is that of a job of one size, if it says it."""
 
     job_id: str
     kind: str
@@ -81,6 +82,7 @@ class Job:
     lines: list[str] = field(default_factory=list)
     run_id: str | None = None
     error: str | None = None
+    size: int | None = None
 
 
 class Stopped(Exception):
@@ -166,6 +168,7 @@ def job_json(job: Job) -> dict[str, Any]:
         "lines": list(job.lines),
         "run_id": job.run_id,
         "error": job.error,
+        "size": job.size,
     }
 
 
@@ -353,7 +356,7 @@ class Launches:
             return queued_json(self.launch_queue.add(_queue_entry(pending, now)))
         options = pending.options
         description = f"launch of size {options.size} for {options.hours:g} h"
-        return job_json(self._submit("launch", description, lambda job: self._launch(job, pending)))
+        return job_json(self.submit("launch", description, lambda job: self._launch(job, pending)))
 
     def cancel(self, queue_id: str) -> dict[str, Any]:
         """Take a queued launch out of the bucket's queue."""
@@ -385,9 +388,17 @@ class Launches:
             jobs = [job_json(job) for job in reversed(self.jobs)]
         return {"jobs": [*waiting, *jobs], "queue_error": error}
 
-    def _submit(self, kind: str, description: str, action: Callable[[Job], None]) -> Job:
-        job = Job(secrets.token_hex(8), kind, description)
+    def submit(
+        self, kind: str, description: str, action: Callable[[Job], None], size: int | None = None
+    ) -> Job:
+        """Queue `action` as a job for the worker, which runs the jobs one at a time; a job of a
+        `size` is refused while one of its kind and size is queued or running."""
+        job = Job(secrets.token_hex(8), kind, description, size=size)
         with self.lock:
+            if size is not None and any(
+                j.kind == kind and j.size == size and j.state in ACTIVE for j in self.jobs
+            ):
+                raise DashboardError(f"a {kind} job of size {size} is queued or running already")
             self.jobs.append(job)
         self.work.put((job, action))
         return job
@@ -422,7 +433,7 @@ class Launches:
             with self.lock:
                 self.relaunching.add(run.run_id)
             description = f"relaunch of {run.run_id}"
-            self._submit("relaunch", description, self._relaunch_action(run))
+            self.submit("relaunch", description, self._relaunch_action(run))
         self._settle(found, now)
         try:
             self._start_queued(found, {run.size for run, _, _ in waiting}, now)
@@ -478,7 +489,7 @@ class Launches:
                 continue
             taken = self.launch_queue.take(str(entry.get("queue_id")), now, QUEUE_START_GUARD)
             if taken is not None:
-                self._submit("launch", _queued_description(taken), self._queued(taken, commit))
+                self.submit("launch", _queued_description(taken), self._queued(taken, commit))
 
     def _busy(self) -> bool:
         """Whether a job of this dashboard is queued or running."""

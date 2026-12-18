@@ -150,6 +150,11 @@ class Bucket:
             return
         with self.lock:
             self.objects[key] = (written.etag, written.text)
+        self.changed(key)
+
+    def changed(self, key: str) -> None:
+        """Take note of an object that may have been written: the listings that hold it are read
+        again."""
         self.listings.forget(key.startswith)
 
 

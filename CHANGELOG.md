@@ -4,6 +4,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.97] - 2026-12-18
+
+### Added
+
+- Sizes 11 and 13 can be started: one list of training sizes, 5, 7, 9, 11 and 13
+  (`TRAINING_SIZES` in `common.py`), that `train-generation`, `promotion-loop`, `flip-rate`, the
+  engine's commands (`Cli.Sizes`), the dashboard (from `/api/defaults` only, with no fallback
+  list), the host role's model prefixes and the status page's cards (the Terraform variable
+  `training_sizes`) follow; a test pins the copies outside Python to it. 15 and others are
+  refused with the list. They are not trained in 0.8.0 (#263).
+- "Create generation 0" on the dashboard's Generations panel, for a size without generation 0 in
+  the bucket (`POST /api/generations/<size>/zero`): a job exports it with the contract's defaults
+  (6 × 64, komi 4.5, seed 0) and publishes it with `PublishModels`, after which the size launches
+  like any other. A size that has one is refused, and a local generation 0 that a failed publish
+  left is published by the next try without an export. A plan of a size without generation 0
+  names the button (#263).
+
 ## [0.7.96] - 2026-12-18
 
 ### Fixed
@@ -191,6 +208,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.97]: https://github.com/lene/go-3/compare/0.7.96...0.7.97
 [0.7.96]: https://github.com/lene/go-3/compare/0.7.95...0.7.96
 [0.7.95]: https://github.com/lene/go-3/compare/0.7.94...0.7.95
 [0.7.94]: https://github.com/lene/go-3/compare/0.7.93...0.7.94

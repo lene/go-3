@@ -3,6 +3,7 @@
 import type {
   GenerationRow,
   Job,
+  SizeGenerations,
   MatchSummary,
   Plan,
   Relaunch,
@@ -127,6 +128,32 @@ export function generationRow(changes: Partial<GenerationRow> = {}): GenerationR
     komi: 5.5,
     rating: 120,
     tests: [testLine()],
+    ...changes,
+  };
+}
+
+export function sizeGenerations(changes: Partial<SizeGenerations> = {}): SizeGenerations {
+  return {
+    size: 11,
+    generations: [],
+    bots: [],
+    tests: [],
+    generation_zero: { local: false, bucket: false },
+    ...changes,
+  };
+}
+
+/** The creation of a size's generation 0 in the dashboard's job list. */
+export function generationZeroJob(changes: Partial<Job> = {}): Job {
+  return {
+    job_id: "fedcba9876543210",
+    kind: "generation 0",
+    description: "create generation 0 of size 11",
+    state: "running",
+    lines: [],
+    run_id: null,
+    error: null,
+    size: 11,
     ...changes,
   };
 }

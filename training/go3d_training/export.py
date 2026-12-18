@@ -157,3 +157,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     except ExportError as error:
         parser.exit(ERROR_EXIT_CODE, f"{PROGRAM}: error: {error}\n")
     print(f"wrote {path} and {path.with_name(CHECKPOINT_FILE_NAME)}")
+
+
+if __name__ == "__main__":
+    main()

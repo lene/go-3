@@ -169,17 +169,19 @@ export interface Plan {
   lines: string[];
 }
 
-/** A launch or relaunch of this dashboard, or a launch that waits in the bucket's queue for its
- * size's host to end ("waiting"), which every dashboard shows and can cancel. */
+/** A launch or relaunch of this dashboard, the creation of a size's generation 0, or a launch
+ * that waits in the bucket's queue for its size's host to end ("waiting"), which every
+ * dashboard shows and can cancel. */
 export interface Job {
   job_id: string;
-  kind: "launch" | "relaunch";
+  kind: "launch" | "relaunch" | "generation 0";
   description: string;
   state: "queued" | "running" | "done" | "failed" | "stopped" | "waiting";
   lines: string[];
   run_id: string | null;
   error: string | null;
-  size?: number;
+  /** The size of a queued launch or of a generation 0 job; null for other jobs. */
+  size?: number | null;
   queued_at?: string;
   queue_id?: string;
   reserved_usd?: number;
@@ -273,11 +275,18 @@ export interface BotRating {
   games: number;
 }
 
+/** Where the model of a size's generation 0 is; in the bucket null if it could not be read. */
+export interface GenerationZero {
+  local: boolean;
+  bucket: boolean | null;
+}
+
 export interface SizeGenerations {
   size: number;
   generations: GenerationRow[];
   bots: BotRating[];
   tests: TestLine[];
+  generation_zero: GenerationZero;
 }
 
 export interface GenerationsView {
@@ -313,7 +322,7 @@ export interface TestGame {
   replay: string;
 }
 
-export interface TestJob extends Omit<Job, "kind" | "state"> {
+export interface TestJob extends Omit<Job, "kind" | "state" | "size"> {
   kind: "test";
   state: "queued" | "running" | "done" | "failed" | "stopped";
   request: TestRequest | null;
