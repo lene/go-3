@@ -4,6 +4,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.95] - 2026-12-18
+
+### Changed
+
+- The GPU's load is on the loop's lines instead of a line of its own each minute: each line the
+  loop writes or passes through has after its time the average since the line before, `gpu
+  <utilization>% <used>/<total> MiB`, sampled every 10 s by the loop (`gpu.py`), local runs too;
+  no GPU or no sample since the last line, no field. The host's `gpu:` lines are gone, and the
+  dashboard reads lines with or without the field.
+
 ## [0.7.94] - 2026-12-18
 
 ### Changed
@@ -174,6 +184,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.95]: https://github.com/lene/go-3/compare/0.7.94...0.7.95
 [0.7.94]: https://github.com/lene/go-3/compare/0.7.93...0.7.94
 [0.7.93]: https://github.com/lene/go-3/compare/0.7.92...0.7.93
 [0.7.92]: https://github.com/lene/go-3/compare/0.7.91...0.7.92

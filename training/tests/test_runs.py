@@ -174,6 +174,16 @@ def test_a_log_with_times_in_front_of_the_loop_lines_reads_as_one_without(lines)
     assert summarize(timed(old)).pid == 4242
 
 
+def test_a_log_with_the_gpu_load_after_the_time_reads_as_one_without():
+    old = log(MATCH, "5 of 40 games played", "candidate won 60 of 100 games: 31 of 50 as Black")
+    # the loop's lines only: the host's own lines have no load
+    loaded = "".join(
+        line if " go3d-training: " in line else f"2026-12-10T09:00:00Z gpu 43% 153/15360 MiB {line}"
+        for line in old.splitlines(keepends=True)
+    )
+    assert summarize(loaded) == summarize(timed(old))
+
+
 def test_the_host_before_the_loop_has_no_stage():
     summary = summarize("\n".join(BOOT[:2]))
     assert summary.stage is None

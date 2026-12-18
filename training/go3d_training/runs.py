@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from go3d_training import gpu
 from go3d_training.cloud import (
     ACTIVE_STATES,
     OVERHEAD_USD_PER_HOUR,
@@ -48,7 +49,7 @@ EPOCHS = "epochs"
 LINE_TIME = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
 HOST_LINE = re.compile(rf"({LINE_TIME}) go3d-training: (.*)")
 # the time in front of a line of the loop or of its steps; the logs before it have none
-TIMED_LINE = re.compile(rf"({LINE_TIME}) (.*)")
+TIMED_LINE = re.compile(rf"({LINE_TIME}) (?:{gpu.FIELD.pattern} )?(.*)")
 # the cause of the end of a host, the last line of its log (cloud_bootstrap.sh)
 HOST_ENDS = (
     ("done: ", DONE),

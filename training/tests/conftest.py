@@ -24,6 +24,12 @@ def _only_record(records: Path) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def no_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test samples the GPU of the machine it runs on: the loop's lines have no load."""
+    monkeypatch.setattr("go3d_training.gpu.nvidia_smi", lambda: None)
+
+
 @pytest.fixture(scope="session")
 def fixture_records() -> Path:
     return FIXTURE_RECORDS
