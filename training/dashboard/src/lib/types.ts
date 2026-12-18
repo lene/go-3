@@ -132,6 +132,8 @@ export interface LaunchForm {
   hours: number;
   loop_args: string;
   relaunches: number;
+  /** The spot bid in USD/h, left out for none: no dearer offer, and the max price of each. */
+  max_price_usd?: number;
 }
 
 export interface Plan {
@@ -144,6 +146,8 @@ export interface Plan {
   hours: number;
   loop_args: string[];
   relaunches: number;
+  /** The spot bid in USD/h, rounded down to a hundredth of a cent; null without one. */
+  max_price_usd: number | null;
   offers: Offer[];
   reservation: {
     usd: number;

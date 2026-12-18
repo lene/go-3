@@ -1,6 +1,6 @@
 // What the page shows of the API's values.
 
-import type { Job, Month, Plan, Progress, Relaunch, Run, TestJob } from "./types";
+import type { Job, LaunchForm, Month, Plan, Progress, Relaunch, Run, TestJob } from "./types";
 
 export const NONE = "—";
 
@@ -93,6 +93,33 @@ export function planCommit(plan: Plan): string {
   return plan.queued_behind !== null && !plan.commit_given
     ? "master at its start"
     : `commit ${plan.commit}`;
+}
+
+/** What a plan's spot bid does; null without one. */
+export function bidText(plan: Plan): string | null {
+  if (plan.max_price_usd === null) return null;
+  const bid = price(plan.max_price_usd);
+  return `Spot bid ${bid}: only the offers at or below it, each reserved at the bid. A relaunch after a spot reclaim drops it.`;
+}
+
+/** When a queued plan starts: with a bid at the offers' price then, without one only if its
+ * reservation is at most the one confirmed. */
+export function queuedStartText(plan: Plan): string {
+  return plan.max_price_usd === null
+    ? "only if its reservation is at most this one and it still fits the limits"
+    : `on the offers at or below the bid of ${price(plan.max_price_usd)}, if it still fits the limits`;
+}
+
+/** The spot bid of a launch form, refused with the reason if it is given but no number above 0. */
+export function bidProblem(bid: string): string | null {
+  if (bid.trim() === "") return null;
+  const value = Number(bid);
+  return Number.isFinite(value) && value > 0 ? null : "the spot bid must be a number above 0";
+}
+
+/** The launch form to plan: the spot bid as `max_price_usd`, left out when it is empty. */
+export function launchForm(fields: Omit<LaunchForm, "max_price_usd">, bid: string): LaunchForm {
+  return bid.trim() === "" ? { ...fields } : { ...fields, max_price_usd: Number(bid) };
 }
 
 /** The server's most relaunches, until its defaults have come. */

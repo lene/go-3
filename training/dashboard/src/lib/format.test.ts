@@ -2,12 +2,16 @@ import { describe, expect, it } from "vitest";
 import { cloudRun, plan, relaunch, waitingJob } from "./fixtures";
 import {
   NONE,
+  bidProblem,
+  bidText,
   canCancel,
   canStop,
   confirmText,
   planCommit,
+  queuedStartText,
   duration,
   isActive,
+  launchForm,
   launchProblem,
   monthFigures,
   price,
@@ -144,6 +148,35 @@ describe("actions", () => {
     const busy = plan({ queued_behind: "training host i-0123 (run r) is running" });
     expect(planCommit(busy)).toBe("master at its start");
     expect(planCommit({ ...busy, commit_given: true })).toBe(commit);
+  });
+
+  it("names the spot bid of a plan, and how a queued one starts with it", () => {
+    expect(bidText(plan())).toBeNull();
+    const bid = plan({ max_price_usd: 0.65 });
+    expect(bidText(bid)).toMatch(/^Spot bid 0\.6500 USD\/h: only the offers at or below it/);
+    expect(bidText(bid)).toMatch(/relaunch after a spot reclaim drops it/);
+    expect(queuedStartText(plan())).toBe(
+      "only if its reservation is at most this one and it still fits the limits",
+    );
+    expect(queuedStartText(bid)).toBe(
+      "on the offers at or below the bid of 0.6500 USD/h, if it still fits the limits",
+    );
+  });
+
+  it("sends the spot bid as max_price_usd, and leaves it out when empty", () => {
+    const fields = { commit: "", size: 9, hours: 18, loop_args: "--promotions 1", relaunches: 3 };
+    expect(launchForm(fields, "")).toEqual(fields);
+    expect(launchForm(fields, "  ")).not.toHaveProperty("max_price_usd");
+    expect(launchForm(fields, "0.65")).toEqual({ ...fields, max_price_usd: 0.65 });
+    expect(launchForm(fields, " 0.654321 ").max_price_usd).toBe(0.654321);
+  });
+
+  it("refuses a spot bid that is no number above 0", () => {
+    expect(bidProblem("")).toBeNull();
+    expect(bidProblem("0.65")).toBeNull();
+    for (const bid of ["abc", "0", "-1", "nan", "Infinity"]) {
+      expect(bidProblem(bid)).toBe("the spot bid must be a number above 0");
+    }
   });
 
   it("refuses a launch form that is not valid", () => {
