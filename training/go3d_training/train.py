@@ -9,6 +9,7 @@ beats generation 0 in the JVM's `Match`, which `promotion-loop` (`loop.py`) runs
 """
 
 import argparse
+import copy
 import json
 import os
 import shutil
@@ -58,6 +59,13 @@ DEFAULT_WINDOW = 2
 DEFAULT_EPOCHS = 10
 DEFAULT_BATCH_SIZE = 256
 DEFAULT_LEARNING_RATE = 1e-3
+# the share of the games held out of training to measure each epoch on, and the share of the
+# training positions each epoch trains on: a game's positions share one result, so training on
+# all of them for every epoch learns the games' results by heart instead of judging positions
+DEFAULT_VALIDATION_SHARE = 0.05
+DEFAULT_SAMPLE_SHARE = 0.125
+# the most the komi moves from the parent's per generation, in points; 0 keeps it
+DEFAULT_KOMI_STEP = 1
 WEIGHT_DECAY = 1e-4
 CUDA = "cuda"
 CPU = "cpu"
@@ -78,6 +86,9 @@ class TrainingOptions:
     epochs: int = DEFAULT_EPOCHS
     batch_size: int = DEFAULT_BATCH_SIZE
     learning_rate: float = DEFAULT_LEARNING_RATE
+    validation_share: float = DEFAULT_VALIDATION_SHARE
+    sample_share: float = DEFAULT_SAMPLE_SHARE
+    komi_step: int = DEFAULT_KOMI_STEP
     seed: int = DEFAULT_SEED
     device: str = CUDA
 
@@ -94,22 +105,30 @@ class TrainingOptions:
 
 @dataclass(frozen=True)
 class EpochLosses:
-    """The mean losses over the samples of one epoch."""
+    """The mean losses over the samples of one epoch, and over the held-out samples after it
+    (None without held-out games)."""
 
     epoch: int
     policy: float
     value: float
     total: float
+    validation_policy: float | None = None
+    validation_value: float | None = None
+    validation_total: float | None = None
 
 
 @dataclass(frozen=True)
 class TrainingData:
-    """The samples of a training run at `komi`, the komi refitted from the parent's records,
-    and the number of records they come from."""
+    """The samples of a training run at `komi`: the komi refitted from the parent's records,
+    `refitted_komi`, moved at most the komi step from the parent's. The number of records they
+    come from, those held out of training among them, whose samples are `validation`."""
 
     komi: float
+    refitted_komi: float
     records: int
+    validation_records: int
     samples: Samples
+    validation: Samples | None
 
 
 @dataclass(frozen=True)
@@ -121,10 +140,16 @@ class TrainingMetrics:
     parent: int
     old_komi: float
     new_komi: float
+    refitted_komi: float
+    komi_step: int
     record_generations: list[int]
     records: int
+    validation_records: int
     samples: int
+    validation_samples: int
     epochs: int
+    sample_share: float
+    best_epoch: int
     batch_size: int
     learning_rate: float
     weight_decay: float
@@ -158,38 +183,79 @@ def fit(
     samples: Samples,
     options: TrainingOptions,
     device: torch.device,
-) -> list[EpochLosses]:
-    """Train `network` on `samples` in place, each sample under a random symmetry in each
-    epoch; the same seed and samples give the same weights on the CPU. Return the losses of
-    each epoch; `network` is left on the CPU in eval mode."""
+    validation: Samples | None = None,
+) -> tuple[list[EpochLosses], int]:
+    """Train `network` on `samples` in place, each epoch on a random `sample_share` of them,
+    each under a random symmetry; the same seed and samples give the same weights on the CPU.
+    With `validation`, measure it after each epoch and keep the weights of the epoch with the
+    lowest total loss on it, else those of the last. Return the losses of each epoch and the
+    epoch kept; `network` is left on the CPU in eval mode."""
     rng = np.random.default_rng(options.seed)
-    network.to(device).train()
+    network.to(device)
     optimizer = torch.optim.AdamW(
         network.parameters(), lr=options.learning_rate, weight_decay=WEIGHT_DECAY
     )
-    history = [
-        _epoch(network, optimizer, samples, options.batch_size, rng, device, epoch)
-        for epoch in range(1, options.epochs + 1)
-    ]
+    history: list[EpochLosses] = []
+    best: tuple[float, int, dict[str, torch.Tensor]] | None = None
+    for epoch in range(1, options.epochs + 1):
+        network.train()
+        trained = _epoch(network, optimizer, samples, options, rng, device, epoch)
+        losses_of_epoch = _validated(network, trained, validation, options.batch_size, device)
+        history.append(losses_of_epoch)
+        total = losses_of_epoch.validation_total
+        if total is not None and (best is None or total < best[0]):
+            best = (total, epoch, copy.deepcopy(network.state_dict()))
+    if best is not None:
+        network.load_state_dict(best[2])
     network.to(CPU).eval()
-    return history
+    return history, best[1] if best is not None else options.epochs
+
+
+def _validated(
+    network: PolicyValueNetwork,
+    trained: EpochLosses,
+    validation: Samples | None,
+    batch_size: int,
+    device: torch.device,
+) -> EpochLosses:
+    """`trained` with the losses on `validation`, measured in eval mode without symmetries."""
+    if validation is None:
+        return trained
+    network.eval()
+    policy_sum = value_sum = 0.0
+    with torch.no_grad():
+        for start in range(0, len(validation), batch_size):
+            batch = np.arange(start, min(start + batch_size, len(validation)))
+            policy_loss, value_loss = losses(
+                network,
+                torch.from_numpy(validation.planes(batch)).to(device),
+                torch.from_numpy(validation.policies[batch]).to(device),
+                torch.from_numpy(validation.values[batch]).to(device),
+            )
+            policy_sum += policy_loss.item() * len(batch)
+            value_sum += value_loss.item() * len(batch)
+    policy, value = policy_sum / len(validation), value_sum / len(validation)
+    print(f"epoch {trained.epoch}: held-out policy loss {policy:.4f}, value loss {value:.4f}")
+    return EpochLosses(
+        trained.epoch, trained.policy, trained.value, trained.total, policy, value, policy + value
+    )
 
 
 def _epoch(
     network: PolicyValueNetwork,
     optimizer: torch.optim.Optimizer,
     samples: Samples,
-    batch_size: int,
+    options: TrainingOptions,
     rng: np.random.Generator,
     device: torch.device,
     epoch: int,
 ) -> EpochLosses:
-    count = len(samples)
-    order = rng.permutation(count)
-    symmetries = rng.integers(len(SYMMETRIES), size=count)
+    count = max(1, round(len(samples) * options.sample_share))
+    order = rng.permutation(len(samples))[:count]
+    symmetries = rng.integers(len(SYMMETRIES), size=len(samples))
     policy_sum = value_sum = 0.0
-    for start in range(0, count, batch_size):
-        batch = order[start : start + batch_size]
+    for start in range(0, count, options.batch_size):
+        batch = order[start : start + options.batch_size]
         planes, policies = augment(
             samples.planes(batch), samples.policies[batch], symmetries[batch]
         )
@@ -272,14 +338,36 @@ def _records(options: TrainingOptions) -> list[Record]:
     return records
 
 
-def _training_data(options: TrainingOptions) -> TrainingData:
-    """The samples of the records of `options` at the komi refitted from the parent's records.
-    The records, which hold their planes too, are dropped as their samples are taken."""
+def damp_komi(old: float, refitted: float, step: int) -> float:
+    """`refitted`, moved to within `step` points of the parent's komi `old`: a komi that
+    swings from generation to generation relabels the games near it each time (a game cut at
+    the move limit, where Black has made one move more, ends just above 0 more often)."""
+    return min(max(refitted, old - step), old + step)
+
+
+def _held_out(records: list[Record], options: TrainingOptions) -> list[Record]:
+    """The `validation_share` of `records`, at least one but never all of them, chosen by
+    the seed; they are taken out of `records`."""
+    share = options.validation_share
+    count = min(len(records) - 1, max(1, round(len(records) * share))) if share > 0 else 0
+    chosen = np.random.default_rng(options.seed).permutation(len(records))[:count]
+    return [records.pop(index) for index in sorted(chosen.tolist(), reverse=True)][::-1]
+
+
+def _training_data(options: TrainingOptions, old_komi: float) -> TrainingData:
+    """The samples of the records of `options` at the komi refitted from the parent's records
+    and damped, those of the held-out records apart. The records, which hold their planes too,
+    are dropped as their samples are taken."""
     records = _records(options)
     margins = [record.margin for record in records if record.generation == options.parent]
-    komi = refit_komi(margins, options.size)
+    refitted = refit_komi(margins, options.size)
+    komi = damp_komi(old_komi, refitted, options.komi_step)
     count = len(records)
-    return TrainingData(komi, count, all_samples(records, komi))
+    held_out = _held_out(records, options)
+    held_out_count = len(held_out)
+    validation = all_samples(held_out, komi) if held_out else None
+    samples = all_samples(records, komi)
+    return TrainingData(komi, refitted, count, held_out_count, samples, validation)
 
 
 def train_generation(options: TrainingOptions) -> Path:
@@ -288,19 +376,25 @@ def train_generation(options: TrainingOptions) -> Path:
     started = time.monotonic()
     _check_free(options)
     network, old_komi = _parent(options)
-    data = _training_data(options)
+    data = _training_data(options, old_komi)
     device = resolve_device(options.device)
-    history = fit(network, data.samples, options, device)
+    history, best_epoch = fit(network, data.samples, options, device, data.validation)
     metrics = TrainingMetrics(
         size=options.size,
         generation=options.generation,
         parent=options.parent,
         old_komi=old_komi,
         new_komi=data.komi,
+        refitted_komi=data.refitted_komi,
+        komi_step=options.komi_step,
         record_generations=options.record_generations,
         records=data.records,
+        validation_records=data.validation_records,
         samples=len(data.samples),
+        validation_samples=len(data.validation) if data.validation is not None else 0,
         epochs=options.epochs,
+        sample_share=options.sample_share,
+        best_epoch=best_epoch,
         batch_size=options.batch_size,
         learning_rate=options.learning_rate,
         weight_decay=WEIGHT_DECAY,
@@ -346,6 +440,27 @@ def _positive_float(text: str) -> float:
     return value
 
 
+def _share(text: str) -> float:
+    value = float(text)
+    if not 0 < value <= 1:
+        raise argparse.ArgumentTypeError(f"{value} is not above 0 and at most 1")
+    return value
+
+
+def _held_out_share(text: str) -> float:
+    value = float(text)
+    if not 0 <= value < 1:
+        raise argparse.ArgumentTypeError(f"{value} is not 0 or more and below 1")
+    return value
+
+
+def _non_negative_int(text: str) -> int:
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"{value} is below 0")
+    return value
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROGRAM,
@@ -365,6 +480,24 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--epochs", type=_positive_int, default=DEFAULT_EPOCHS)
     parser.add_argument("--batch-size", type=_positive_int, default=DEFAULT_BATCH_SIZE)
     parser.add_argument("--learning-rate", type=_positive_float, default=DEFAULT_LEARNING_RATE)
+    parser.add_argument(
+        "--validation-share",
+        type=_held_out_share,
+        default=DEFAULT_VALIDATION_SHARE,
+        help="the share of the games held out to measure each epoch on; 0 holds out none",
+    )
+    parser.add_argument(
+        "--sample-share",
+        type=_share,
+        default=DEFAULT_SAMPLE_SHARE,
+        help="the share of the training positions each epoch trains on",
+    )
+    parser.add_argument(
+        "--komi-step",
+        type=_non_negative_int,
+        default=DEFAULT_KOMI_STEP,
+        help="the most the komi moves from the parent's, in points; 0 keeps it",
+    )
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument(
         "--device", choices=(CUDA, CPU), default=CUDA, help="cuda falls back to the CPU"

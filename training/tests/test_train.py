@@ -18,7 +18,7 @@ from go3d_training.records import load_record, refit_komi
 from go3d_training.runs import EPOCH
 from go3d_training.store import candidate_dir, checkpoint_path, generation_dir, model_path
 from go3d_training.symmetry import IDENTITY, SYMMETRIES, augment
-from go3d_training.train import TrainingOptions, main, resolve_device
+from go3d_training.train import TrainingOptions, damp_komi, main, resolve_device
 
 SIZE = 5
 SMALL = NetworkConfig(SIZE, blocks=1, channels=4)
@@ -132,11 +132,18 @@ def test_metrics(store, fixture_records, fixture_record_path):
     assert metrics["generation"] == 1
     assert metrics["parent"] == 0
     assert metrics["old_komi"] == 4.5
-    assert metrics["new_komi"] == refit_komi([record.margin], SIZE)
+    refitted = refit_komi([record.margin], SIZE)
+    assert metrics["refitted_komi"] == refitted
+    assert metrics["new_komi"] == damp_komi(4.5, refitted, 1)
+    assert metrics["komi_step"] == 1
     assert metrics["record_generations"] == [0]
     assert metrics["records"] == 1
+    assert metrics["validation_records"] == 0  # one record: none is held out
     assert metrics["samples"] == len(record.moves)
+    assert metrics["validation_samples"] == 0
     assert metrics["epochs"] == 2
+    assert metrics["sample_share"] == 0.125
+    assert metrics["best_epoch"] == 2  # the last, without held-out games
     assert metrics["batch_size"] == 32
     assert metrics["learning_rate"] == 0.002
     assert metrics["seed"] == 7
@@ -158,10 +165,16 @@ def test_metrics_keys_and_types(store, fixture_records):
         "parent": int,
         "old_komi": float,
         "new_komi": float,
+        "refitted_komi": float,
+        "komi_step": int,
         "record_generations": list,
         "records": int,
+        "validation_records": int,
         "samples": int,
+        "validation_samples": int,
         "epochs": int,
+        "sample_share": float,
+        "best_epoch": int,
         "batch_size": int,
         "learning_rate": float,
         "weight_decay": float,
@@ -176,15 +189,24 @@ def test_metrics_keys_and_types(store, fixture_records):
     assert metrics["size"] == SIZE
     assert metrics["weight_decay"] == 1e-4
     assert all(type(generation) is int for generation in metrics["record_generations"])
+    held_out = ["validation_policy", "validation_value", "validation_total"]
     for epoch in metrics["losses"]:
-        assert list(epoch) == ["epoch", "policy", "value", "total"]
-        assert [type(value) for value in epoch.values()] == [int, float, float, float]
+        assert list(epoch) == ["epoch", "policy", "value", "total", *held_out]
+        assert [type(epoch[key]) for key in ("epoch", "policy", "value", "total")] == [
+            int,
+            float,
+            float,
+            float,
+        ]
+        assert all(epoch[key] is None for key in held_out)  # one record: none held out
     assert text.startswith('{\n  "size": 5,\n')
     assert text.endswith("\n}\n")
 
 
 def test_losses_fall(store, fixture_records):
-    train(store, fixture_records, "--epochs", "10", "--learning-rate", "0.01")
+    train(
+        store, fixture_records, "--epochs", "10", "--learning-rate", "0.01", "--sample-share", "1"
+    )
     losses = json.loads((candidate_dir(store, SIZE, 1) / "training.json").read_text())["losses"]
     assert losses[-1]["policy"] < losses[0]["policy"]
     assert losses[-1]["value"] < losses[0]["value"]
@@ -292,6 +314,11 @@ def test_record_generations(generation, window, generations):
         ["--size", "5", "--generation", "1", "--batch-size", "0"],
         ["--size", "5", "--generation", "1", "--learning-rate", "0"],
         ["--size", "5", "--generation", "1", "--device", "tpu"],
+        ["--size", "5", "--generation", "1", "--validation-share", "1"],
+        ["--size", "5", "--generation", "1", "--validation-share", "-0.1"],
+        ["--size", "5", "--generation", "1", "--sample-share", "0"],
+        ["--size", "5", "--generation", "1", "--sample-share", "1.5"],
+        ["--size", "5", "--generation", "1", "--komi-step", "-1"],
     ],
 )
 def test_bad_arguments_write_nothing(store, fixture_records, capsys, args):
@@ -317,13 +344,73 @@ def test_window_trains_on_every_generation_and_refits_from_the_parent(
     records = tmp_path / "records"
     write_records(records, fixture_record_path, 0, [-30, -40, -50])
     write_records(records, fixture_record_path, 1, [10, 20])
-    train(store, records, generation=2)
+    train(store, records, "--komi-step", "100", generation=2)
     metrics = json.loads((candidate_dir(store, SIZE, 2) / "training.json").read_text())
     moves = len(load_record(fixture_record_path, SIZE, 0).moves)
     assert metrics["record_generations"] == [0, 1]
     assert metrics["records"] == 5
-    assert metrics["samples"] == 5 * moves
-    assert metrics["new_komi"] == refit_komi([10, 20], SIZE) == 15.5
+    assert metrics["validation_records"] == 1
+    assert metrics["samples"] == 4 * moves
+    assert metrics["validation_samples"] == moves
+    assert metrics["new_komi"] == metrics["refitted_komi"] == refit_komi([10, 20], SIZE) == 15.5
+
+
+def test_komi_moves_at_most_the_komi_step_from_the_parent(store, fixture_record_path, tmp_path):
+    promote(store, 1)  # at komi 4.5
+    records = tmp_path / "records"
+    write_records(records, fixture_record_path, 1, [10, 20])
+    train(store, records, generation=2)
+    metrics = json.loads((candidate_dir(store, SIZE, 2) / "training.json").read_text())
+    assert metrics["refitted_komi"] == 15.5
+    assert metrics["new_komi"] == 5.5
+
+
+@pytest.mark.parametrize(
+    "refitted, step, komi",
+    [(15.5, 1, 5.5), (-3.5, 1, 3.5), (5.5, 1, 5.5), (0.5, 2, 2.5), (9.5, 0, 4.5)],
+)
+def test_damp_komi(refitted, step, komi):
+    assert damp_komi(4.5, refitted, step) == komi
+
+
+def test_held_out_games_are_measured_and_the_best_epoch_kept(store, fixture_record_path, tmp_path):
+    records = tmp_path / "records"
+    write_records(records, fixture_record_path, 0, [-30, -10, 10, 30])
+    train(store, records, "--epochs", "4", "--validation-share", "0.25")
+    metrics = json.loads((candidate_dir(store, SIZE, 1) / "training.json").read_text())
+    assert metrics["validation_records"] == 1
+    totals = [epoch["validation_total"] for epoch in metrics["losses"]]
+    assert all(isinstance(total, float) for total in totals)
+    for epoch in metrics["losses"]:
+        assert epoch["validation_total"] == pytest.approx(
+            epoch["validation_policy"] + epoch["validation_value"]
+        )
+    assert metrics["best_epoch"] == 1 + totals.index(min(totals))
+
+
+def test_the_kept_epoch_is_the_one_measured_best(store, fixture_record_path, tmp_path):
+    """The candidate's weights are those of the best epoch: trained for just that many epochs,
+    the same seed gives the same weights."""
+    records = tmp_path / "records"
+    write_records(records, fixture_record_path, 0, [-30, -10, 10, 30])
+    args = ["--validation-share", "0.25", "--learning-rate", "0.05", "--seed", "2"]
+    train(store, records, "--epochs", "6", *args)
+    best = json.loads((candidate_dir(store, SIZE, 1) / "training.json").read_text())["best_epoch"]
+    kept = load_checkpoint(candidate_dir(store, SIZE, 1) / "model.pt").state_dict()
+    shutil.rmtree(candidate_dir(store, SIZE, 1))
+    train(store, records, "--epochs", str(best), *args)
+    alone = load_checkpoint(candidate_dir(store, SIZE, 1) / "model.pt").state_dict()
+    assert all(torch.equal(kept[name], alone[name]) for name in kept)
+
+
+def test_no_held_out_games_keeps_the_last_epoch(store, fixture_record_path, tmp_path):
+    records = tmp_path / "records"
+    write_records(records, fixture_record_path, 0, [-30, -10, 10, 30])
+    train(store, records, "--epochs", "3", "--validation-share", "0")
+    metrics = json.loads((candidate_dir(store, SIZE, 1) / "training.json").read_text())
+    assert metrics["validation_records"] == 0
+    assert metrics["samples"] == 4 * len(load_record(fixture_record_path, SIZE, 0).moves)
+    assert metrics["best_epoch"] == 3
 
 
 def test_training_draws_a_seeded_symmetry_per_sample(
@@ -340,10 +427,11 @@ def test_training_draws_a_seeded_symmetry_per_sample(
     count = len(load_record(fixture_record_path, SIZE, 0).moves)
     rng = np.random.default_rng(5)
     expected = []
+    trained = round(count * 0.125)  # the default sample share
     for _ in range(2):  # the epochs of FAST
-        order = rng.permutation(count)
+        order = rng.permutation(count)[:trained]
         symmetries = rng.integers(len(SYMMETRIES), size=count)
-        expected += [symmetries[order[start : start + 32]] for start in range(0, count, 32)]
+        expected += [symmetries[order[start : start + 32]] for start in range(0, trained, 32)]
     assert len(received) == len(expected)
     for got, want in zip(received, expected, strict=True):
         np.testing.assert_array_equal(got, want)

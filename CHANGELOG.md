@@ -4,6 +4,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.91] - 2026-12-18
+
+### Fixed
+
+- Training no longer learns the results of its games by heart. Each epoch trains on a random
+  `--sample-share` (default 0.125) of the positions, `--validation-share` (default 0.05) of the
+  games is held out and measured after every epoch, and the candidate keeps the weights of the
+  epoch with the lowest held-out loss. The size-9 candidates had a value loss of 0.10 to 0.15 on
+  their own games and 1.4 to 1.7 on games they had not seen.
+- The komi of a candidate moves at most `--komi-step` points (default 1) from its parent's,
+  instead of swinging with each refit (4.5, 5.5, 0.5, 2.5 on size 9). `training.json` keeps the
+  refitted komi as `refitted_komi`.
+
 ## [0.7.90] - 2026-12-18
 
 ### Changed
@@ -103,6 +116,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.91]: https://github.com/lene/go-3/compare/0.7.90...0.7.91
 [0.7.90]: https://github.com/lene/go-3/compare/0.7.89...0.7.90
 [0.7.89]: https://github.com/lene/go-3/compare/0.7.88...0.7.89
 [0.7.88]: https://github.com/lene/go-3/compare/0.7.87...0.7.88
