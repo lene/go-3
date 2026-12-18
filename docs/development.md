@@ -714,7 +714,8 @@ What the page does, through `cloud.py`:
   (`ssm put-parameter --overwrite`) in the stack's region, which `cloud-run`, plans and queued
   launches read. The dashboard refuses a value that is not a number, or that is below the per-run
   limit or what the month counts already (settled plus reserved, rounded up to a cent), and
-  writes nothing then; after a write the panel and the next plan show the new limit at once.
+  writes nothing then; after a write its panel and its next plan show the new limit at once, other
+  running dashboards within the 5 minutes they keep the limits.
 - Stop: a cloud run's stop marker (above); 3 minutes after it, a host that has not logged the stop
   is named with the command to terminate it by hand (which loses the state since its last push).
   A local run gets TERM to its process group. Both go on from there in the next run.

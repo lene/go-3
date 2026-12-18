@@ -166,6 +166,6 @@
 
   <div class="row">
     <PricesPanel {api} />
-    <MonthPanel {api} {month} error={errors.month ?? null} onsaved={refreshMonth} />
+    <MonthPanel {api} {month} error={errors.month ?? null} onsaved={(saved) => (month = saved)} />
   </div>
 </main>

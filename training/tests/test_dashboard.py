@@ -378,6 +378,21 @@ def test_the_monthly_limit_may_be_the_months_cost(board, aws) -> None:
     assert aws.parameters[MONTH_LIMIT] == "11.38"
 
 
+def test_a_float_error_above_a_cent_is_not_counted_as_one(board, aws) -> None:
+    # 10.3 + 0.3 sums to 10.600000000000001
+    write_ledger(aws, ledger_entry(reserved_usd=10.3), ledger_entry("x", reserved_usd=0.3))
+    board.set_month_limit({"month_limit_usd": 10.6})
+    assert aws.parameters[MONTH_LIMIT] == "10.6"
+
+
+def test_a_limit_under_the_next_cent_of_the_months_cost_is_refused(board, aws) -> None:
+    write_ledger(aws, ledger_entry(), ledger_entry("x", reserved_usd=5.171))
+    expected = "the monthly limit of 11.375 USD must be at least the 11.38 USD this month counts"
+    with pytest.raises(DashboardError, match=expected):
+        board.set_month_limit({"month_limit_usd": 11.375})
+    assert not aws.operations("put-parameter")
+
+
 @pytest.mark.parametrize("form", [{"month_limit_usd": v} for v in ("", "abc", "nan", "inf")] + [{}])
 def test_a_monthly_limit_that_is_not_a_number_is_refused(board, aws, form) -> None:
     with pytest.raises(DashboardError, match="^the monthly limit must be a number$"):
@@ -385,8 +400,8 @@ def test_a_monthly_limit_that_is_not_a_number_is_refused(board, aws, form) -> No
     assert not aws.operations("put-parameter")
 
 
-@pytest.mark.parametrize("operation", ["get-parameters", "put-parameter"])
-def test_a_failed_ssm_call_keeps_the_monthly_limit(server, board, aws, operation) -> None:
+@pytest.mark.parametrize("operation", ["get-parameters", "get-object", "put-parameter"])
+def test_a_failed_aws_call_keeps_the_monthly_limit(server, board, aws, operation) -> None:
     assert board.month()["month_limit_usd"] == 30.0
     aws.failing.add((operation, DEFAULT_STACK_REGION))
     status, _, body = request(server, "POST", "/api/month/limit", {"month_limit_usd": 50}, POST)

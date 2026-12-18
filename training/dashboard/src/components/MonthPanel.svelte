@@ -8,7 +8,7 @@
     api: Api;
     month: Month | null;
     error: string | null;
-    onsaved: () => void;
+    onsaved: (month: Month) => void;
   }
 
   let { api, month, error, onsaved }: Props = $props();
@@ -32,7 +32,7 @@
     limitError = saved.error;
     if (saved.month) {
       limit = saved.month.month_limit_usd;
-      onsaved();
+      onsaved(saved.month);
     }
   }
 </script>
@@ -45,7 +45,7 @@
     <p>
       <label>
         monthly limit, USD
-        <input class="number" type="number" min="0" step="any" bind:value={limit} />
+        <input class="number" type="number" min={month.run_limit_usd} step="any" bind:value={limit} />
       </label>
       <button onclick={save} disabled={saving}>set</button>
     </p>

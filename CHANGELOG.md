@@ -9,9 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 ### Added
 
 - The dashboard's Month panel edits the monthly limit: the dashboard writes the SSM parameter
-  `/go3d<suffix>/training/month-limit-usd`, which `cloud-run` reads too, if the value is a number
-  of at least the per-run limit and of what the month counts already, and shows the reason
-  otherwise (#271).
+  `/go3d<suffix>/training/month-limit-usd`, which `cloud-run` reads too. It refuses, with the
+  reason, a value below the per-run limit or below what the month counts already (#271).
 
 ### Changed
 

@@ -323,7 +323,7 @@ class Dashboard:
             raise DashboardError("the monthly limit must be a number")
         stack = self.config.stack
         limits = cloud.read_limits(self.aws, stack)
-        asked = f"the monthly limit of {usd:.2f} USD"
+        asked = f"the monthly limit of {_as_entered(usd)} USD"
         if usd < limits.run_usd:
             run_limit = f"the per-run limit of {limits.run_usd:.2f} USD"
             raise DashboardError(f"{asked} must be at least {run_limit}")
@@ -456,6 +456,11 @@ def _number(value: Any, name: str) -> float:
         return float(value)
     except (TypeError, ValueError) as error:
         raise DashboardError(f"the {name} must be a number") from error
+
+
+def _as_entered(usd: float) -> str:
+    """`usd` with two decimals, or all of its own where two would round it (9.999 is not 10.00)."""
+    return f"{usd:.2f}" if round(usd, 2) == usd else repr(usd)
 
 
 def _cents_up(usd: float) -> float:
