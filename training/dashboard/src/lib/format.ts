@@ -26,6 +26,11 @@ export function price(value: number): string {
   return `${value.toFixed(4)} USD/h`;
 }
 
+/** AWS's spot placement score of an offer's zone, out of 10. */
+export function score(value: number | null): string {
+  return value === null ? NONE : `${value} of 10`;
+}
+
 export function progress(value: Progress | null): string {
   if (value === null) return NONE;
   return value.unit === "games"

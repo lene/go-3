@@ -19,6 +19,7 @@ import {
   relaunchCountProblem,
   relaunchStatus,
   relaunches,
+  score,
   stage,
   time,
   usd,
@@ -54,6 +55,11 @@ describe("format", () => {
     expect(monthFigures(month)).toBe(
       "3.00 USD reserved, 0.30 USD settled; 28.70 USD of 30.00 USD remaining",
     );
+  });
+
+  it("gives the placement score of an offer out of 10, or none", () => {
+    expect(score(9)).toBe("9 of 10");
+    expect(score(null)).toBe(NONE);
   });
 
   it("gives games and epochs of a step", () => {

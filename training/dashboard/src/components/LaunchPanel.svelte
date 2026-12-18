@@ -10,6 +10,7 @@
     planCommit,
     price,
     queuedStartText,
+    score,
     usd,
   } from "../lib/format";
   import type { Defaults, Plan } from "../lib/types";
@@ -107,7 +108,9 @@
   {#if plan}
     <h2>Offers</h2>
     <table>
-      <thead><tr><th>region</th><th>zone</th><th>type</th><th>price</th></tr></thead>
+      <thead>
+        <tr><th>region</th><th>zone</th><th>type</th><th>price</th><th>placement score</th></tr>
+      </thead>
       <tbody>
         {#each plan.offers as offer, index (index)}
           <tr>
@@ -115,6 +118,7 @@
             <td>{offer.zone}</td>
             <td>{offer.instance_type} ({offer.gpu} {offer.gpu_gib} GiB)</td>
             <td>{price(offer.price_usd)}</td>
+            <td>{score(offer.score)}</td>
           </tr>
         {/each}
       </tbody>

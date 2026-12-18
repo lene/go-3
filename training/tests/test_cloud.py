@@ -39,6 +39,7 @@ from go3d_training.cloud import (
     max_price,
     month_cost,
     parse_options,
+    placement_scores,
     plan_run,
     ranked,
     read_claim,
@@ -67,6 +68,11 @@ INSTANCE = "i-0123456789abcdef0"
 OVERHEAD = 100 * 0.08 / 730 + 0.005
 # the hours of a run are reserved up to its termination schedule, 10 minutes after the deadline
 GRACE_HOURS = 1 / 6
+
+
+def zone_id(region: str, zone: str) -> str:
+    """The id of zone `zone` ("a", "b", ...) of `region`, which is not its name."""
+    return f"{region}-az{'abcdef'.index(zone) + 1}"
 
 
 def generation_zero(bucket: str, size: int) -> str:
@@ -145,6 +151,8 @@ class FakeAws:
             "us-east-1": [("g6.xlarge", "a", "0.5500"), ("g4dn.xlarge", "c", "0.2000")],
             "us-west-2": [("g4dn.xlarge", "a", "0.5600")],
         }
+        # the spot placement score of each zone id; zones left out have none
+        self.scores = {zone_id(r, z): 5 for r, zones in self.subnet_zones.items() for z in zones}
 
     def __call__(self, args: Sequence[str], stdin: str | None = None) -> str:
         args = list(args)
@@ -206,7 +214,11 @@ class FakeAws:
 
     def describe_subnets(self, region: str, args: list[str]) -> Any:
         subnets = [
-            {"AvailabilityZone": f"{region}{z}", "SubnetId": f"subnet-{region}{z}"}
+            {
+                "AvailabilityZone": f"{region}{z}",
+                "AvailabilityZoneId": zone_id(region, z),
+                "SubnetId": f"subnet-{region}{z}",
+            }
             for z in self.subnet_zones[region]
         ]
         return {"Subnets": subnets}
@@ -222,6 +234,18 @@ class FakeAws:
             for name, zone, price, *stamp in self.prices[region]
         ]
         return {"SpotPriceHistory": history}
+
+    def get_spot_placement_scores(self, region: str, args: list[str]) -> Any:
+        assert "--single-availability-zone" in args
+        assert args[args.index("--target-capacity") + 1] == "1"
+        regions = args[args.index("--region-names") + 1 : args.index("--region")]
+        scores = [
+            {"Region": r, "AvailabilityZoneId": zone, "Score": score}
+            for zone, score in self.scores.items()
+            for r in regions
+            if zone.startswith(f"{r}-az")
+        ]
+        return {"SpotPlacementScores": scores}
 
     def list_objects_v2(self, region: str, args: list[str]) -> Any:
         bucket, key = (args[args.index(option) + 1] for option in ("--bucket", "--prefix"))
@@ -356,7 +380,17 @@ def spec(name: str = "g6.xlarge") -> InstanceSpec:
 
 
 def offer(region: str, zone: str, price: float, name: str = "g6.xlarge") -> Offer:
-    return Offer(region, f"{region}{zone}", "subnet", "vpc", spec(name), price, "ami", "/dev/sda1")
+    return Offer(
+        region,
+        f"{region}{zone}",
+        zone_id(region, zone),
+        "subnet",
+        "vpc",
+        spec(name),
+        price,
+        "ami",
+        "/dev/sda1",
+    )
 
 
 def ledger_lines(aws: FakeAws) -> list[dict[str, Any]]:
@@ -407,6 +441,55 @@ def test_offers_are_ranked_by_price_then_region_zone_and_type() -> None:
         ("us-west-2", "us-west-2a", 0.5),
         ("eu-central-1", "eu-central-1a", 0.7),
     ]
+
+
+def west_3(*priced: tuple[str, float]) -> list[Survey]:
+    return [Survey("eu-west-3", tuple(offer("eu-west-3", zone, price) for zone, price in priced))]
+
+
+def west_3_scores(**scores: int) -> dict[str, int]:
+    return {zone_id("eu-west-3", zone): score for zone, score in scores.items()}
+
+
+def test_offers_of_one_price_go_by_placement_score_the_best_first() -> None:
+    surveys = west_3(("a", 0.0615), ("b", 0.0615), ("c", 0.0615))
+    order = [(o.zone, o.score) for o in ranked(surveys, west_3_scores(a=8, b=9, c=9))]
+    assert order == [("eu-west-3b", 9), ("eu-west-3c", 9), ("eu-west-3a", 8)]
+
+
+def test_a_better_placement_score_never_buys_a_dearer_offer() -> None:
+    surveys = west_3(("a", 0.0600), ("b", 0.0615))
+    assert [o.zone for o in ranked(surveys, west_3_scores(a=3, b=9))] == [
+        "eu-west-3a",
+        "eu-west-3b",
+    ]
+
+
+def test_an_offer_without_a_score_goes_after_the_scored_offers_of_its_price() -> None:
+    surveys = west_3(("c", 0.0615), ("a", 0.0615), ("b", 0.0615), ("d", 0.07))
+    order = [(o.zone, o.score) for o in ranked(surveys, west_3_scores(a=2, b=4, d=9))]
+    assert order == [("eu-west-3b", 4), ("eu-west-3a", 2), ("eu-west-3c", None), ("eu-west-3d", 9)]
+
+
+def test_placement_scores_ask_once_for_the_regions_of_the_cheapest_offers() -> None:
+    calls: list[list[str]] = []
+
+    def scores_aws(args: Sequence[str], stdin: str | None = None) -> str:
+        calls.append(list(args))
+        return json.dumps({"SpotPlacementScores": [{"AvailabilityZoneId": "z", "Score": 7}]})
+
+    # 12 regions, the dearer the later; the cheapest offers another type
+    surveys = [
+        Survey(f"r{i:02}", (offer(f"r{i:02}", "a", 0.1 + i / 100, "g6.2xlarge" if i else "g5"),))
+        for i in reversed(range(12))
+    ]
+    assert placement_scores(scores_aws, surveys) == {"z": 7}
+    [args] = calls
+    regions = args[args.index("--region-names") + 1 : args.index("--region")]
+    assert regions == [f"r{i:02}" for i in range(10)]
+    types = args[args.index("--instance-types") + 1 : args.index("--target-capacity")]
+    assert types == ["g5", "g6.2xlarge"]
+    assert args[args.index("--region") + 1] == "r00"
 
 
 @pytest.mark.parametrize(
@@ -1063,6 +1146,89 @@ def test_an_offer_at_the_bid_is_kept(aws) -> None:
     bid_prices(aws)
     plan = plan_run(parse_options(bid_args("0.5")), aws, NOW, lambda line: None)
     assert [o.price for o in plan.offers] == [0.5]
+
+
+def three_zones(aws: FakeAws, scores: tuple[int, int, int] = (8, 9, 9)) -> None:
+    """Offers of one price in the zones a, b and c of us-west-2 only, with these scores."""
+    aws.prices = {
+        "eu-central-1": [],
+        "us-east-1": [],
+        "us-west-2": [("g6.xlarge", zone, "0.0615") for zone in "abc"],
+    }
+    aws.scores = {
+        zone_id("us-west-2", zone): score for zone, score in zip("abc", scores, strict=True)
+    }
+
+
+def test_a_plan_lists_offers_of_one_price_by_score_with_the_score_on_each_line(aws) -> None:
+    three_zones(aws)
+    lines: list[str] = []
+    plan = plan_run(parse_options(launch_args()), aws, NOW, lines.append)
+    assert [o.zone for o in plan.offers] == ["us-west-2b", "us-west-2c", "us-west-2a"]
+    shown = [line for line in lines if line.startswith("  us-west-2")]
+    assert [line.split("; ")[1].split(")")[0] for line in shown] == [
+        "placement score 9",
+        "placement score 9",
+        "placement score 8",
+    ]
+    [scores] = aws.operations("get-spot-placement-scores")
+    assert scores[scores.index("--region-names") + 1 : scores.index("--region")] == ["us-west-2"]
+    assert not any("no placement scores" in line for line in lines)
+
+
+def test_a_failed_scores_call_ranks_as_before_and_says_so_once(aws, capsys) -> None:
+    three_zones(aws)
+    aws.failing.add(("get-spot-placement-scores", "us-west-2"))
+    run(aws, *launch_args())
+    assert request(aws)["SubnetId"] == "subnet-us-west-2a"
+    output = capsys.readouterr().out
+    [said] = [line for line in output.splitlines() if "no placement scores" in line]
+    assert said.startswith("cloud-run: no placement scores: aws get-spot-placement-scores: ")
+    assert "AccessDenied" in said
+    assert "  us-west-2       g6.xlarge in us-west-2a (" in output
+    assert "no placement score) at 0.0615 USD/h" in output
+
+
+def test_an_answer_without_a_score_ranks_as_before_and_says_so(aws) -> None:
+    three_zones(aws)
+    aws.scores = {}
+    lines: list[str] = []
+    plan = plan_run(parse_options(launch_args()), aws, NOW, lines.append)
+    assert [o.zone for o in plan.offers] == ["us-west-2a", "us-west-2b", "us-west-2c"]
+    said = "no placement scores: AWS gave no score; offers of one price go by region and zone"
+    assert [line for line in lines if "no placement scores" in line] == [f"cloud-run: {said}"]
+
+
+def test_a_zone_without_a_score_goes_after_the_scored_zones_of_its_price(aws) -> None:
+    three_zones(aws)
+    del aws.scores[zone_id("us-west-2", "b")]
+    plan = plan_run(parse_options(launch_args()), aws, NOW, lambda line: None)
+    assert [(o.zone, o.score) for o in plan.offers] == [
+        ("us-west-2c", 9),
+        ("us-west-2a", 8),
+        ("us-west-2b", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("prices", "expected"),
+    [
+        ("abc", ["us-west-2b", "us-west-2c"]),
+        ("a", ["us-west-2a"]),
+    ],
+)
+def test_a_relaunch_leaves_out_the_reclaimed_zone_unless_it_is_the_only_one(
+    aws, prices: str, expected: list[str]
+) -> None:
+    three_zones(aws, scores=(9, 8, 8))
+    aws.prices["us-west-2"] = [("g6.xlarge", zone, "0.0615") for zone in prices]
+    lines: list[str] = []
+    options = parse_options(launch_args())
+    plan = plan_run(options, aws, NOW, lines.append, avoid_zone="us-west-2a")
+    assert [o.zone for o in plan.offers] == expected
+    fallback = "cloud-run: only the reclaimed zone us-west-2a is usable: relaunching there"
+    left_out = "cloud-run: leaves out us-west-2a, the zone the run was reclaimed in"
+    assert (fallback in lines, left_out in lines) == (len(prices) == 1, len(prices) > 1)
 
 
 def test_a_bid_over_the_run_limit_is_refused_and_writes_nothing(aws, capsys) -> None:

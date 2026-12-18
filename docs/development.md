@@ -536,7 +536,16 @@ Before it launches, `cloud-run`
   (Ubuntu 24.04) supports (`AMI_FAMILIES`), a region with a default VPC and a spot G quota
   (`L-3819A6DF`) of at least the type's vCPUs, and an availability zone with a default subnet.
   The region must also have the AMI. It prints the five cheapest, and how many regions an AWS
-  error excluded, and takes the cheapest current spot price over all (region, zone, type);
+  error excluded, and takes the cheapest current spot price over all (region, zone, type).
+  Offers of one price go by AWS's spot placement score of their zone (1 to 10), the best first,
+  since spot reclaims follow capacity, not price: one `ec2 get-spot-placement-scores` call per
+  plan, for one host in one zone (`--single-availability-zone`, target capacity 1) of any type
+  offered, over the regions with offers (the 10 of the cheapest offers if there are more, the
+  call's limit), the scores mapped to the offers by zone id. An offer without a score goes after
+  the scored ones of its price, and a better score never buys a dearer offer. A failed call, or
+  one with no score, leaves the tie-break by region, zone and type, says so in one line ("no
+  placement scores: …") and never refuses the plan; it needs `ec2:GetSpotPlacementScores` on the
+  operator's credentials, no Terraform change. Each offer's line shows its score;
 - fixes the spot max price at `--price-factor` (default 1.2) times that price, rounded up to a
   hundredth of a cent. With a spot bid, `--max-price <USD/h>` (a number above 0, rounded down to
   a hundredth of a cent), it leaves out every offer dearer than the bid, refuses the run if none
@@ -681,11 +690,11 @@ those allowed. A cloud run without a log is booting; a host gone without a last 
 deadline if its log went up within 10 minutes of it, else it failed. A run's detail has the last 200
 lines of its log, refreshed every 30 s, and the matches of its size that finished during it (the
 state's match log in the bucket for a cloud run, the store's for a local one). The page also shows
-the 5 cheapest spot offers (surveyed on the first request and on each refresh; a failed survey keeps
-the last list and shows the error) and the month's figures: what its runs reserved, what the settled
-ones cost, and what remains of the monthly limit after the month's cost, the figure that the limit
-check counts (above). The API reads the bucket at most every 30 s, so an open page costs a few S3
-and EC2 read calls a minute.
+the 5 cheapest spot offers with their placement scores (surveyed on the first request and on each
+refresh; a failed survey keeps the last list and shows the error, and one without scores says why)
+and the month's figures: what its runs reserved, what the settled ones cost, and what remains of the
+monthly limit after the month's cost, the figure that the limit check counts (above). The API reads
+the bucket at most every 30 s, so an open page costs a few S3 and EC2 read calls a minute.
 
 What the page does, through `cloud.py`:
 
@@ -734,7 +743,10 @@ What the page does, through `cloud.py`:
   interruption line, and only such a run, is relaunched once its host is gone, with the commit,
   hours and loop arguments of its ledger entry, through the same plan and launch, without the
   spot bid the run may have had (its max price is the price times `--price-factor`, so it starts
-  whenever an offer is usable); the new run
+  whenever an offer is usable). Every try leaves out the zone the run was reclaimed in, its ledger
+  entry's `availability_zone`, since a reclaim empties a zone, unless it is the only usable one:
+  then its log says "only the reclaimed zone <zone> is usable: relaunching there". A launch that
+  is no relaunch keeps every zone. The new run
   inherits the count with one more used. A run stopped from the page, or one followed by a later
   run of the same size and commit (launched again by hand), is not relaunched. Without capacity
   (or any other refusal or failure) it is tried again every 20 minutes, 9 times at most, then the

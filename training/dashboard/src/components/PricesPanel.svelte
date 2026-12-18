@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { Api, errorText } from "../lib/api";
-  import { price, time } from "../lib/format";
+  import { price, score, time } from "../lib/format";
   import type { Prices } from "../lib/types";
 
   interface Props {
@@ -38,7 +38,9 @@
   {#if prices}
     {#if prices.error}<p class="error">{prices.error} (the list is of the last survey)</p>{/if}
     <table>
-      <thead><tr><th>region</th><th>zone</th><th>type</th><th>price</th></tr></thead>
+      <thead>
+        <tr><th>region</th><th>zone</th><th>type</th><th>price</th><th>placement score</th></tr>
+      </thead>
       <tbody>
         {#each prices.offers as offer, index (index)}
           <tr>
@@ -46,10 +48,12 @@
             <td>{offer.zone}</td>
             <td>{offer.instance_type}</td>
             <td>{price(offer.price_usd)}</td>
+            <td>{score(offer.score)}</td>
           </tr>
         {/each}
       </tbody>
     </table>
+    {#if prices.no_scores}<p class="muted">{prices.no_scores}</p>{/if}
     <p class="muted">
       surveyed {time(prices.surveyed_at)}{prices.excluded_by_errors.length
         ? `; excluded by AWS errors: ${prices.excluded_by_errors.join(", ")}`

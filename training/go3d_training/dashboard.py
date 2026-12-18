@@ -347,20 +347,27 @@ class Dashboard:
 
     def _survey(self, last: dict[str, Any] | None) -> dict[str, Any]:
         now = self.clock()
-        kept = last or {"offers": [], "excluded_by_errors": [], "surveyed_at": None}
+        kept = last or {
+            "offers": [],
+            "excluded_by_errors": [],
+            "no_scores": None,
+            "surveyed_at": None,
+        }
         try:
             regions = cloud.enabled_regions(self.aws, self.config.stack)
             surveys = cloud.survey(self.aws, regions, now)
         except cloud.CloudError as error:
             return {**kept, "error": str(error), "failed_at": iso(now)}
-        offers = cloud.ranked(surveys)
         failed = cloud.excluded_by_errors(surveys)
-        if not offers and failed:
+        if not any(survey.offers for survey in surveys) and failed:
             errors = "; ".join(e for s in surveys for e in s.errors)
             return {**kept, "error": f"no offer, AWS errors: {errors}", "failed_at": iso(now)}
+        scores, no_scores = cloud.scores_or_reason(self.aws, surveys)
+        offers = cloud.ranked(surveys, scores)
         return {
             "offers": [offer_json(offer) for offer in offers[: cloud.TOP_OFFERS]],
             "excluded_by_errors": failed,
+            "no_scores": no_scores,
             "surveyed_at": iso(now),
             "error": None,
         }
