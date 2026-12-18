@@ -6,7 +6,7 @@ import go3d.Color
 import scala.collection.concurrent
 
 /** Manages authentication tokens for players.
-  * Tokens expire after 24 hours and are automatically cleaned up.
+  * Tokens expire after [[ExpirationHours]] and are automatically cleaned up.
   *
   * Thread-safety: Uses TrieMap for lock-free concurrent access.
   * Individual operations (put, get, remove) are atomic, but
@@ -20,25 +20,25 @@ object Tokens extends LazyLogging:
   // TrieMap provides lock-free concurrent access for individual operations
   private val activeTokens = concurrent.TrieMap[String, AuthToken]()
 
+  /** The hours a token of a registered player is valid. */
+  val ExpirationHours: Int = 24
+
   /** Register a new authentication token.
     *
     * @param token The authentication token string
     * @param gameId The game this token grants access to
     * @param color The player color this token represents
-    * @param hoursUntilExpiration Hours until token expires (default: 24)
+    * @param hoursUntilExpiration Hours until token expires, [[ExpirationHours]] for a player
     */
-  def register(
-      token: String,
-      gameId: String,
-      color: Color,
-      hoursUntilExpiration: Int = 24
-  ): Unit =
+  def register(token: String, gameId: String, color: Color, hoursUntilExpiration: Int): Unit =
     cleanupExpiredTokens()
     val expiresAt = SecurityUtils.expirationTimestamp(hoursUntilExpiration)
     val authToken = AuthToken(token, gameId, color, expiresAt)
     activeTokens(token) = authToken
-    logger.debug(s"Token registered: gameId=$gameId, color=$color, " +
-      s"tokenHash=${SecurityUtils.tokenHashPrefix(token)}, expiresAt=$expiresAt")
+    val tokenHash = SecurityUtils.tokenHashPrefix(token)
+    logger.debug(
+      s"Token registered: gameId=$gameId, color=$color, tokenHash=$tokenHash, expiresAt=$expiresAt"
+    )
 
   /** Validate a token and return the associated AuthToken if valid.
     *

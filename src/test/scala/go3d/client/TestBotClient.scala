@@ -315,6 +315,22 @@ class TestBotClient:
     BotClient.makeOneMove(client, status, choice).success.value
     Assertions.assertEquals(List("set 2 2 2"), client.sent)
 
+  @Test def testParallelSelectsTheParallelStrategy(): Unit =
+    val limit = Seq("--max-thinking-time-ms", "500")
+    try
+      val parallelArgs = Seq(StrategyOpt, "closestToCenter", "--parallel") ++ limit
+      BotClient.parseArgs(gameArgs(parallelArgs*)).success.value
+      val parallel = BotClient.heuristicStrategy(3)
+      Assertions.assertEquals(Some(classOf[ParallelSetStrategy]), parallel.map(_.getClass))
+      Assertions.assertEquals(Some(500), parallel.map(_.maxThinkingTimeMs))
+      BotClient.parseArgs(gameArgs((Seq(StrategyOpt, "closestToCenter") ++ limit)*)).success.value
+      val sequential = BotClient.heuristicStrategy(3)
+      Assertions.assertEquals(Some(classOf[SetStrategy]), sequential.map(_.getClass))
+      Assertions.assertEquals(Some(500), sequential.map(_.maxThinkingTimeMs))
+    finally
+      // the later tests' bots are neither parallel nor limited
+      val _ = BotClient.parseArgs(gameArgs())
+
   @Test def testEngineChoiceSetsTheEngineMove(): Unit =
     val client = new RecordingClient
     val status = mockStatus(ready = true, moves = List())

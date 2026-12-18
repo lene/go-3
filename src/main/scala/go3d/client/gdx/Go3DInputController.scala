@@ -12,7 +12,11 @@ class Go3DInputController(camera: PerspectiveCamera) extends InputAdapter:
   private val defaultDirection = camera.direction.cpy
   private val defaultUp = camera.up.cpy
 
+  // the key callbacks of libGDX record which keys are held down
+  @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private var ctrl = false
+  // the key callbacks of libGDX record which keys are held down
+  @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private var rotatePressed: Map[Int, Boolean] = Map().withDefaultValue(false)
 
   override def keyDown(keycode: Int): Boolean =

@@ -2,6 +2,8 @@ package go3d.server
 
 import go3d.{Color, Move, Black, White}
 
+import scala.annotation.tailrec
+
 case class GameData(id: String, token: Map[Color, String]):
   def this(gameId: String, blackToken: String, whiteToken: String) =
     this(gameId, Map(Black -> blackToken, White -> whiteToken))
@@ -24,24 +26,23 @@ case class GameData(id: String, token: Map[Color, String]):
     getSR(s"${GameData.ServerURL}/pass/${id}", Map("Authentication" -> s"Bearer ${token(color)}"))
 
   def playRandomGame(finish: Boolean): Unit =
-    var gameOver = false
-    var color = Black
-    var numMoves = 0
-
-    def setOrPass(statusResponse: StatusResponse): StatusResponse =
+    def setOrPass(statusResponse: StatusResponse, color: Color): StatusResponse =
       if statusResponse.ready && statusResponse.game.possibleMoves(color).nonEmpty then
         set(Move(randomChoice(statusResponse.game.possibleMoves(color)), color))
       else
         pass(color)
 
-    while !gameOver do
+    @tailrec
+    def play(color: Color, numMoves: Int): Unit =
       val statusResponse = status(color)
       val boardSize: Int = statusResponse.game.size
       val maxNumMoves = boardSize * boardSize * boardSize
-      val newStatusResponse = setOrPass(statusResponse)
-      gameOver = if finish then newStatusResponse.game.isOver else numMoves >= maxNumMoves - 2
-      color = !color
-      numMoves += 1
+      val newStatusResponse = setOrPass(statusResponse, color)
+      val gameOver =
+        if finish then newStatusResponse.game.isOver else numMoves >= maxNumMoves - 2
+      if !gameOver then play(!color, numMoves + 1)
+
+    play(Black, 0)
 
 object GameData:
   val ServerURL = s"http://localhost:$TestPort"

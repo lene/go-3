@@ -41,11 +41,11 @@ class TestBug77:
     System.err.flush()
 
     // Replay the game move by move, testing the strategy at each step
-    var game = Game.start(7).success.value
+    val start = Game.start(7).success.value
     val strategy =
       SetStrategy(7, Array("prioritiseCapture", "minimizeOpponentLiberties", "closestToStarPoints"))
 
-    for (moveOrPass, index) <- saveGame.game.moves.zipWithIndex do
+    val _ = saveGame.game.moves.zipWithIndex.foldLeft(start) { case (game, (moveOrPass, index)) =>
       if index % 10 == 0 then
         System.err.println(s"Processing move $index/${saveGame.game.moves.length}")
         System.err.flush()
@@ -78,9 +78,10 @@ class TestBug77:
                   s"Strategy should return moves or have no moves at move $index"
                 )
 
-          game = game.makeMove(move).success.value
+          game.makeMove(move).success.value
         case pass: Pass =>
-          game = game.makeMove(pass).success.value
+          game.makeMove(pass).success.value
+    }
 
   @Test def testMinLibertiesWithEmptyAreas(): Unit =
     // Create a simple test case: Black has one stone in corner (1,1,1) which has only 3 neighbors

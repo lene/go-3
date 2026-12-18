@@ -150,10 +150,10 @@ class Goban private (val size: Int, val stones: IArray[IArray[IArray[Color]]]) e
     if at(move.position) != move.color || visited.contains(move.position) then Set()
     else
       visited += move.position
-      var connected = Set(move)
-      for position <- neighborsOfColor(move.position, move.color) if !visited.contains(position)
-      do connected = connected ++ connectedStonesHelper(Move(position, move.color), visited)
-      connected
+      neighborsOfColor(move.position, move.color).foldLeft(Set(move)) { (connected, position) =>
+        if visited.contains(position) then connected
+        else connected ++ connectedStonesHelper(Move(position, move.color), visited)
+      }
 
   def neighbors(position: Position): Seq[Position] = Goban.neighbors(size, position)
 

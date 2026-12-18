@@ -4,7 +4,6 @@ import go3d.Black
 import go3d.White
 import go3d.server.SecurityUtils
 import org.scalatest.funsuite.AnyFunSuite
-import org.scalatest.BeforeAndAfterEach
 
 /** Unit tests for DynamoDB integration layer.
   *
@@ -12,13 +11,7 @@ import org.scalatest.BeforeAndAfterEach
   * Integration tests against a real DynamoDB table require AWS credentials and
   * should be run manually: `sbt "testOnly go3d.server.aws.TestDynamoDB"`
   */
-class TestDynamoDB extends AnyFunSuite with BeforeAndAfterEach:
-
-  override def beforeEach(): Unit =
-    DynamoDBClient.close()
-
-  override def afterEach(): Unit =
-    DynamoDBClient.close()
+class TestDynamoDB extends AnyFunSuite:
 
   // --- DynamoDBConfig ---
 
@@ -50,11 +43,6 @@ class TestDynamoDB extends AnyFunSuite with BeforeAndAfterEach:
     if sys.env.contains("AWS_REGION") || sys.env.contains("AWS_DEFAULT_REGION") then
       cancel("AWS_REGION is set in this environment")
     assert(DynamoDBClient.get().isEmpty)
-  }
-
-  test("DynamoDBClient.close is idempotent") {
-    DynamoDBClient.close()
-    DynamoDBClient.close() // should not throw
   }
 
   // --- Token hashing ---

@@ -93,13 +93,14 @@ object GoServer extends LazyLogging:
       logger.info(s"Starting server on $host port $port, saving games to $saveDir")
       logger.info(s"Inactive game timeout: ${conf.inactiveGameTimeoutMinutes()} minutes")
       GoServer.loadGames(saveDir)
-      val shutdown = GoHttpService(port, host).server.allocated.unsafeRunSync()._2
+      // the server runs until the process ends, so its release is never needed
+      val _ = GoHttpService(port, host).server.allocated.unsafeRunSync()
       val cleanupIntervalMs = 5 * 60 * 1000L
-      var lastCleanup = System.currentTimeMillis()
-      while true do
+      @tailrec def expireStaleGamesForever(lastCleanup: Long): Unit =
         Thread.sleep(1000)
         val now = System.currentTimeMillis()
         if now - lastCleanup >= cleanupIntervalMs then
           Games.expireStaleGames(timeoutMs)
-          lastCleanup = now
-        if false then shutdown.unsafeRunSync()
+          expireStaleGamesForever(now)
+        else expireStaleGamesForever(lastCleanup)
+      expireStaleGamesForever(System.currentTimeMillis())

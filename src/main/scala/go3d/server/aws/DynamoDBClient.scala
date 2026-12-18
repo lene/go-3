@@ -12,48 +12,26 @@ import scala.util.{Failure, Success, Try}
   */
 object DynamoDBClient extends LazyLogging:
 
-  // Lazily built from DynamoDBConfig.fromEnv() on first access
-  private var _client: Option[DynamoDbClient] = None
-  private var _config: Option[DynamoDBConfig] = None
-  private var _initialised = false
+  // built once per JVM from DynamoDBConfig.fromEnv() on first use, as a warm Lambda wants
+  private lazy val clientAndConfig: Option[(DynamoDbClient, DynamoDBConfig)] = fromEnv()
 
   /** Returns (client, config) when DynamoDB is configured, None otherwise. */
-  def get(): Option[(DynamoDbClient, DynamoDBConfig)] =
-    if !_initialised then init()
-    for c <- _client; cfg <- _config yield (c, cfg)
+  def get(): Option[(DynamoDbClient, DynamoDBConfig)] = clientAndConfig
 
-  /** Initialise from environment. Called automatically on first use. */
-  def init(): Unit =
-    _initialised = true
+  private def fromEnv(): Option[(DynamoDbClient, DynamoDBConfig)] =
     DynamoDBConfig.fromEnv() match
       case None =>
         logger.debug("DynamoDB not configured (AWS_REGION not set or DYNAMODB_ENABLED=false)")
+        None
       case Some(config) =>
         Try(buildClient(config)) match
           case Success(client) =>
-            _client = Some(client)
-            _config = Some(config)
-            logger.info(
-              s"DynamoDB client initialised: region=${config.region}, " +
-                s"games=${config.gamesTable}, players=${config.playersTable}"
-            )
+            val tables = s"games=${config.gamesTable}, players=${config.playersTable}"
+            logger.info(s"DynamoDB client initialised: region=${config.region}, $tables")
+            Some((client, config))
           case Failure(e) =>
             logger.warn(s"Failed to initialise DynamoDB client: ${e.getMessage}")
-
-  /** Override config for testing. */
-  private[aws] def initWithConfig(config: DynamoDBConfig): Try[Unit] =
-    Try(buildClient(config)).map { client =>
-      _client = Some(client)
-      _config = Some(config)
-      _initialised = true
-    }
-
-  /** Close the client (for clean shutdown). */
-  def close(): Unit =
-    _client.foreach(_.close())
-    _client = None
-    _config = None
-    _initialised = false
+            None
 
   private def buildClient(config: DynamoDBConfig): DynamoDbClient =
     DynamoDbClient.builder()

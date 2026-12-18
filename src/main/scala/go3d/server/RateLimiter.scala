@@ -18,11 +18,13 @@ class SlidingWindowRateLimiter:
 
   private val requestLog = concurrent.TrieMap[String, List[Long]]()
 
-  def check(
-      ip: String,
-      maxRequests: Int = DefaultMaxRequests,
-      windowSecs: Long = DefaultWindowSecs
-  ): Try[Unit] =
+  /** At most [[DefaultMaxRequests]] requests of `ip` in [[DefaultWindowSecs]]. */
+  def check(ip: String): Try[Unit] = check(ip, DefaultMaxRequests)
+
+  /** At most `maxRequests` requests of `ip` in [[DefaultWindowSecs]]. */
+  def check(ip: String, maxRequests: Int): Try[Unit] = check(ip, maxRequests, DefaultWindowSecs)
+
+  def check(ip: String, maxRequests: Int, windowSecs: Long): Try[Unit] =
     val now = System.currentTimeMillis()
     val cutoff = now - windowSecs * 1000L
     val recent = requestLog.getOrElse(ip, List.empty).filter(_ > cutoff)

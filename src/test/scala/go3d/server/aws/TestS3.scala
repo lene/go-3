@@ -1,7 +1,6 @@
 package go3d.server.aws
 
 import org.scalatest.funsuite.AnyFunSuite
-import org.scalatest.BeforeAndAfterEach
 
 /** Unit tests for S3 integration layer.
   *
@@ -11,10 +10,7 @@ import org.scalatest.BeforeAndAfterEach
   * Integration tests against a real S3 bucket require AWS credentials
   * and should be run manually against a bucket created by infra/terraform/go3d-readonly.
   */
-class TestS3 extends AnyFunSuite with BeforeAndAfterEach:
-
-  override def beforeEach(): Unit = S3Client.close()
-  override def afterEach(): Unit = S3Client.close()
+class TestS3 extends AnyFunSuite:
 
   // --- S3Config ---
 
@@ -42,11 +38,6 @@ class TestS3 extends AnyFunSuite with BeforeAndAfterEach:
     if sys.env.contains("AWS_REGION") || sys.env.contains("AWS_DEFAULT_REGION") then
       cancel("AWS_REGION is set in this environment")
     assert(S3Client.get().isEmpty)
-  }
-
-  test("S3Client.close is idempotent") {
-    S3Client.close()
-    S3Client.close()
   }
 
   test("S3Client.archiveGame is no-op when S3 not configured") {

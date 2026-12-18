@@ -33,16 +33,15 @@ class TestBug66Performance extends AnyFunSuite:
       case Left(e) => fail(s"Failed to decode $filename: ${e.getMessage}")
 
     val startTime = System.nanoTime()
-    var game = Game.start(saveGame.game.size).success.value
+    val start = Game.start(saveGame.game.size).success.value
 
-    for (moveOrPass, index) <- saveGame.game.moves.zipWithIndex do
+    val _ = saveGame.game.moves.zipWithIndex.foldLeft(start) { case (game, (moveOrPass, index)) =>
       val elapsedMs = (System.nanoTime() - startTime) / 1_000_000
       if elapsedMs > maxTimeMs then
-        fail(
-          s"Game replay exceeded ${maxTimeMs}ms timeout at move " +
-            s"${index}/${saveGame.game.moves.length}. Elapsed: ${elapsedMs}ms. " +
-            "This suggests performance regression in connectedStones() or groupHasLiberties()."
-        )
+        val timeout = s"Game replay exceeded ${maxTimeMs}ms timeout at move $index"
+        val cause = "performance regression in connectedStones() or groupHasLiberties()"
+        val moves = saveGame.game.moves.length
+        fail(s"$timeout/$moves. Elapsed: ${elapsedMs}ms. This suggests $cause.")
 
       // the games were recorded before a group was forbidden to fill its own last liberty:
       // check every move, accept only that rejection, and replay each move as it was played
@@ -53,7 +52,8 @@ class TestBug66Performance extends AnyFunSuite:
             case e => fail(s"move $index, $move: $e")
           }
         case _: Pass => ()
-      game = game.replayed(moveOrPass)
+      game.replayed(moveOrPass)
+    }
 
     val endTime = System.nanoTime()
     val totalTimeMs = (endTime - startTime) / 1_000_000
