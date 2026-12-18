@@ -20,12 +20,14 @@ from test_cloud import (
     COMMIT,
     INSTANCE,
     LEDGER,
+    MONTH_LIMIT,
     NOW,
     REGIONS,
     FakeAws,
     etag,
     generation_zero,
     launched_host,
+    three_zones,
 )
 from test_cloud import (
     main as cloud_run,
@@ -33,7 +35,7 @@ from test_cloud import (
 from test_loop import SLEEPER, add_records, make_model
 
 from go3d_training import dashboard as dashboard_module
-from go3d_training.cloud import DEFAULT_STACK_REGION, CloudError, RunOptions
+from go3d_training.cloud import BID_REFUSAL, DEFAULT_STACK_REGION, CloudError, RunOptions
 from go3d_training.dashboard import (
     GITHUB_TIMEOUT_SECONDS,
     RELAUNCH_TRIES,
@@ -329,6 +331,102 @@ def test_cloud_run_and_the_dashboard_check_the_same_month(board, aws, capsys) ->
     assert "6.50 of 30.00 USD this month" in capsys.readouterr().out
 
 
+# the monthly limit
+
+
+def spent(aws: BucketAws) -> None:
+    """A month that counts 11.38 USD, a float's error below it as a sum."""
+    write_ledger(aws, ledger_entry(), ledger_entry("x", reserved_usd=5.18))
+
+
+def test_a_raised_monthly_limit_is_shown_and_checked_at_once(board, aws) -> None:
+    write_ledger(aws, ledger_entry(reserved_usd=25.0))
+    assert board.month()["month_limit_usd"] == 30.0
+    # 25 USD counted plus the 6.20 USD of a launch fits only under the new limit
+    with pytest.raises(CloudError, match="over the monthly limit of 30.00 USD"):
+        board.plan_launch(launch_form())
+    month = board.set_month_limit({"month_limit_usd": 50})
+    assert aws.parameters[MONTH_LIMIT] == "50"
+    assert (month["month_limit_usd"], month["remaining_usd"]) == (50.0, 25.0)
+    assert board.month() == month
+    assert board.plan_launch(launch_form())["month"]["limit_usd"] == 50.0
+
+
+@pytest.mark.parametrize("usd", [10, "10"])
+def test_the_monthly_limit_may_be_the_per_run_limit(board, aws, usd) -> None:
+    assert board.set_month_limit({"month_limit_usd": usd})["month_limit_usd"] == 10.0
+    assert aws.parameters[MONTH_LIMIT] == "10"
+
+
+def test_a_monthly_limit_below_the_per_run_limit_is_refused(board, aws) -> None:
+    with pytest.raises(DashboardError, match="must be at least the per-run limit of 10.00 USD"):
+        board.set_month_limit({"month_limit_usd": 9.99})
+    assert not aws.operations("put-parameter")
+    assert aws.parameters[MONTH_LIMIT] == "30"
+
+
+def test_a_monthly_limit_below_the_months_cost_is_refused(board, aws) -> None:
+    spent(aws)
+    expected = "the monthly limit of 11.00 USD must be at least the 11.38 USD this month counts"
+    with pytest.raises(DashboardError, match=expected):
+        board.set_month_limit({"month_limit_usd": 11})
+    assert not aws.operations("put-parameter")
+
+
+def test_the_monthly_limit_may_be_the_months_cost(board, aws) -> None:
+    spent(aws)
+    board.set_month_limit({"month_limit_usd": 11.38})
+    assert aws.parameters[MONTH_LIMIT] == "11.38"
+
+
+def test_a_float_error_above_a_cent_is_not_counted_as_one(board, aws) -> None:
+    # 10.3 + 0.3 sums to 10.600000000000001
+    write_ledger(aws, ledger_entry(reserved_usd=10.3), ledger_entry("x", reserved_usd=0.3))
+    board.set_month_limit({"month_limit_usd": 10.6})
+    assert aws.parameters[MONTH_LIMIT] == "10.6"
+
+
+def test_a_limit_under_the_next_cent_of_the_months_cost_is_refused(board, aws) -> None:
+    write_ledger(aws, ledger_entry(), ledger_entry("x", reserved_usd=5.171))
+    expected = "the monthly limit of 11.375 USD must be at least the 11.38 USD this month counts"
+    with pytest.raises(DashboardError, match=expected):
+        board.set_month_limit({"month_limit_usd": 11.375})
+    assert not aws.operations("put-parameter")
+
+
+@pytest.mark.parametrize("form", [{"month_limit_usd": v} for v in ("", "abc", "nan", "inf")] + [{}])
+def test_a_monthly_limit_that_is_not_a_number_is_refused(board, aws, form) -> None:
+    with pytest.raises(DashboardError, match="^the monthly limit must be a number$"):
+        board.set_month_limit(form)
+    assert not aws.operations("put-parameter")
+
+
+@pytest.mark.parametrize("operation", ["get-parameters", "get-object", "put-parameter"])
+def test_a_failed_aws_call_keeps_the_monthly_limit(server, board, aws, operation) -> None:
+    assert board.month()["month_limit_usd"] == 30.0
+    aws.failing.add((operation, DEFAULT_STACK_REGION))
+    status, _, body = request(server, "POST", "/api/month/limit", {"month_limit_usd": 50}, POST)
+    assert (status, json.loads(body)) == (
+        502,
+        {"error": f"aws {operation}: AccessDenied in eu-central-1"},
+    )
+    assert aws.parameters[MONTH_LIMIT] == "30"
+    aws.failing.clear()
+    assert board.month()["month_limit_usd"] == 30.0
+
+
+def test_the_monthly_limit_is_set_through_the_api(server, aws) -> None:
+    status, _, body = request(server, "POST", "/api/month/limit", {"month_limit_usd": 50})
+    assert status == 403
+    assert aws.parameters[MONTH_LIMIT] == "30"
+    status, _, body = request(server, "POST", "/api/month/limit", {"month_limit_usd": 50}, POST)
+    assert (status, json.loads(body)["month_limit_usd"]) == (200, 50.0)
+    status, _, body = request(server, "POST", "/api/month/limit", {"month_limit_usd": 9}, POST)
+    assert status == 400
+    assert "per-run limit" in json.loads(body)["error"]
+    assert aws.parameters[MONTH_LIMIT] == "50"
+
+
 def test_the_spot_prices_are_the_five_cheapest_offers(board, aws) -> None:
     prices = board.prices()
     assert [
@@ -339,10 +437,20 @@ def test_the_spot_prices_are_the_five_cheapest_offers(board, aws) -> None:
         ("eu-central-1", "eu-central-1a", "g6.xlarge", 0.65),
         ("eu-central-1", "eu-central-1b", "g4dn.xlarge", 0.7),
     ]
+    assert [o["score"] for o in prices["offers"]] == [5, 5, 5, 5]
+    assert prices["no_scores"] is None
     assert prices["error"] is None
     calls = len(aws.calls)
     board.prices()
     assert len(aws.calls) == calls
+
+
+def test_the_spot_prices_without_placement_scores_say_why(board, aws) -> None:
+    aws.failing.add(("get-spot-placement-scores", "us-east-1"))
+    prices = board.prices()
+    assert [o["score"] for o in prices["offers"]] == [None] * 4
+    assert prices["no_scores"].startswith("no placement scores: aws get-spot-placement-scores")
+    assert prices["error"] is None
 
 
 def test_a_failed_survey_keeps_the_last_good_list(board, aws) -> None:
@@ -641,7 +749,7 @@ def test_a_failed_relaunch_that_keeps_its_ledger_entry_is_tried_again(board, aws
 def test_any_failure_of_a_relaunch_counts_as_a_try(board, aws, monkeypatch) -> None:
     reclaimed(aws, board, 1)
 
-    def broken(*args: Any) -> None:
+    def broken(*args: Any, **kwargs: Any) -> None:
         raise RuntimeError("a bug")
 
     monkeypatch.setattr(dashboard_module.cloud, "plan_run", broken)
@@ -720,6 +828,63 @@ def test_without_capacity_a_relaunch_is_tried_every_20_minutes_9_times(board, aw
     assert not board.work_once(timeout=0.01)
     # every try settled the reservations of its offers at 0
     assert [entry["run_id"] for entry in ledger_entries([aws.objects[LEDGER]])] == [RUN_ID]
+
+
+def reclaimed_in(aws: BucketAws, board: Dashboard, zone: str, relaunches: int) -> None:
+    """A run reclaimed in `zone` of us-west-2, with `relaunches` set."""
+    write_ledger(aws, ledger_entry(region="us-west-2", availability_zone=zone))
+    aws.objects[LOG] = RECLAIMED
+    board.set_relaunches(RUN_ID, {"count": relaunches})
+
+
+def subnets(aws: BucketAws) -> list[str]:
+    calls = aws.operations("run-instances")
+    return [json.loads(call[call.index("--cli-input-json") + 1])["SubnetId"] for call in calls]
+
+
+def test_every_try_of_a_relaunch_leaves_out_the_zone_of_the_reclaim(board, aws, clock) -> None:
+    # the reclaimed zone has the best score, at the same price
+    three_zones(aws, scores=(9, 8, 8))
+    reclaimed_in(aws, board, "us-west-2a", 1)
+    aws.failing.add(("run-instances", "us-west-2"))
+    board.watch()
+    assert board.work_once(timeout=1)
+    assert board.run_states.get(RUN_ID)["tries"] == 1
+    aws.failing.clear()
+    clock.advance(minutes=20)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job, failed] = board.jobs_view()["jobs"]
+    assert job["state"] == "done", job["error"]
+    assert subnets(aws) == ["subnet-us-west-2b", "subnet-us-west-2c", "subnet-us-west-2b"]
+    left_out = "cloud-run: leaves out us-west-2a, the zone the run was reclaimed in"
+    assert left_out in failed["lines"]
+    assert left_out in job["lines"]
+
+
+def test_a_relaunch_goes_to_the_reclaimed_zone_if_it_is_the_only_usable_one(board, aws) -> None:
+    three_zones(aws)
+    aws.prices["us-west-2"] = [("g6.xlarge", "a", "0.0615")]
+    reclaimed_in(aws, board, "us-west-2a", 1)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert job["state"] == "done", job["error"]
+    assert subnets(aws) == ["subnet-us-west-2a"]
+    fallback = "cloud-run: only the reclaimed zone us-west-2a is usable: relaunching there"
+    assert fallback in job["lines"]
+
+
+def test_a_launch_that_is_no_relaunch_keeps_the_zone_of_a_reclaimed_run(board, aws) -> None:
+    three_zones(aws, scores=(9, 8, 8))
+    reclaimed_in(aws, board, "us-west-2a", 0)
+    plan = board.plan_launch(launch_form())
+    assert [(o["zone"], o["score"]) for o in plan["offers"]] == [
+        ("us-west-2a", 9),
+        ("us-west-2b", 8),
+        ("us-west-2c", 8),
+    ]
+    assert not any("leaves out" in line for line in plan["lines"])
 
 
 @pytest.mark.parametrize(
@@ -1140,6 +1305,7 @@ def test_a_launch_of_a_busy_size_is_queued_behind_its_run(board, aws) -> None:
             "loop_args": ["--size", "9", "--promotions", "1"],
             "commit": COMMIT,
             "commit_given": True,
+            "max_price_usd": None,
             "relaunches": 2,
             "reserved_usd": plan["reservation"]["usd"],
             "queued_at": "2026-12-09T12:00:00Z",
@@ -1478,6 +1644,159 @@ def test_a_launch_of_a_busy_size_is_refused_by_the_worker_if_it_was_not_queued(b
     assert job["state"] == "failed"
     assert "training host i-0nine" in job["error"]
     assert not aws.operations("run-instances")
+
+
+# the spot bid
+
+
+def bid_request(aws: BucketAws) -> tuple[str, dict[str, Any]]:
+    """The max price of the one launch, and its ledger entry."""
+    [sent] = sent_requests(aws)
+    [entry] = ledger_entries([aws.objects[LEDGER]])
+    return sent["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"], entry
+
+
+def test_a_plan_without_a_bid_reserves_the_price_times_the_factor(board) -> None:
+    for form in (launch_form(), launch_form(max_price_usd=""), launch_form(max_price_usd=None)):
+        plan = board.plan_launch(form)
+        assert plan["max_price_usd"] is None
+        assert plan["reservation"]["max_price_usd"] == pytest.approx(0.66)
+        assert len(plan["offers"]) == 4
+
+
+def test_a_plan_with_a_bid_has_the_offers_under_it_reserved_at_the_bid(board, aws) -> None:
+    plan = board.plan_launch(launch_form(max_price_usd="0.6"))
+    assert plan["max_price_usd"] == 0.6
+    assert [offer["price_usd"] for offer in plan["offers"]] == [0.55, 0.56]
+    assert plan["reservation"]["max_price_usd"] == 0.6
+    assert plan["reservation"]["usd"] == pytest.approx((9 + 1 / 6) * (0.6 + 0.015959), abs=1e-4)
+    assert "spot bid 0.6000 USD/h" in "\n".join(plan["lines"])
+    board.confirm_launch(plan["plan_id"])
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert job["state"] == "done", job["error"]
+    max_price, entry = bid_request(aws)
+    assert (max_price, entry["max_price_usd"]) == ("0.6000", 0.6)
+
+
+def test_a_bid_at_an_offer_keeps_it(board) -> None:
+    plan = board.plan_launch(launch_form(max_price_usd=0.55))
+    assert [offer["price_usd"] for offer in plan["offers"]] == [0.55]
+
+
+def test_a_bid_under_every_offer_is_refused_and_writes_nothing(board, aws) -> None:
+    refusal = "no spot offer at or below the bid of 0.4000 USD/h; the cheapest is 0.5500 USD/h"
+    with pytest.raises(CloudError, match=refusal):
+        board.plan_launch(launch_form(max_price_usd=0.4))
+    assert not aws.operations("run-instances")
+    assert LEDGER not in aws.objects
+
+
+def test_a_bid_over_the_run_limit_is_refused(board, aws) -> None:
+    with pytest.raises(CloudError, match="per-run limit of 10.00 USD"):
+        board.plan_launch(launch_form(max_price_usd=1.5))
+    assert LEDGER not in aws.objects
+
+
+@pytest.mark.parametrize("bid", ["abc", "0", 0, -1, "-1", "nan", "inf", [0.5], True, False])
+def test_a_bid_that_is_no_number_above_0_is_refused(board, aws, bid) -> None:
+    with pytest.raises(DashboardError, match=BID_REFUSAL):
+        board.plan_launch(launch_form(max_price_usd=bid))
+    assert aws.calls == []
+
+
+def test_a_sub_cent_bid_is_rounded_down(board) -> None:
+    plan = board.plan_launch(launch_form(max_price_usd="0.654321"))
+    assert plan["max_price_usd"] == 0.6543
+    assert plan["reservation"]["max_price_usd"] == 0.6543
+
+
+def test_a_queued_launch_with_a_bid_starts_at_the_offers_price_then(board, aws, clock) -> None:
+    nine_busy(aws)
+    entry = queued(board, max_price_usd=0.65)
+    assert (
+        entry["description"] == f"queued launch of size 9 for 9 h ({COMMIT}), spot bid 0.6500 USD/h"
+    )
+    assert json.loads(aws.objects[QUEUE])["entries"][0]["max_price_usd"] == 0.65
+    nine_ends(aws, clock)
+    aws.prices = {
+        "eu-central-1": [("g6.xlarge", "a", "0.7000")],
+        "us-east-1": [("g6.xlarge", "a", "0.5500")],
+        "us-west-2": [("g4dn.xlarge", "a", "0.7000")],
+    }
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = started_jobs(board)
+    assert job["state"] == "done", job["error"]
+    max_price, ledger = bid_request(aws)
+    assert (max_price, ledger["max_price_usd"], ledger["spot_price_usd"]) == ("0.6500", 0.65, 0.55)
+
+
+def test_a_queued_launch_with_no_offer_under_its_bid_fails_with_the_refusal(
+    board, aws, clock
+) -> None:
+    nine_busy(aws)
+    queued(board, max_price_usd=0.6)
+    nine_ends(aws, clock)
+    change_prices(aws, 0.1)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = started_jobs(board)
+    assert job["state"] == "failed"
+    assert "no spot offer at or below the bid of 0.6000 USD/h" in job["error"]
+    assert not aws.operations("run-instances")
+    assert waiting(board) == []
+
+
+@pytest.mark.parametrize("bid", ["0.6", 0, -1, 0.65432, True])
+def test_a_queued_launch_with_a_bid_no_dashboard_wrote_does_not_start(
+    board, aws, clock, bid
+) -> None:
+    nine_busy(aws)
+    queued(board, max_price_usd=0.6)
+    stored = json.loads(aws.objects[QUEUE])
+    stored["entries"][0]["max_price_usd"] = bid
+    aws.objects[QUEUE] = json.dumps(stored)
+    nine_ends(aws, clock)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = started_jobs(board)
+    assert job["state"] == "failed"
+    assert "no valid spot bid" in job["error"]
+    assert not aws.operations("run-instances")
+
+
+def test_a_queued_launch_with_a_bid_and_no_confirmed_reservation_does_not_start(
+    board, aws, clock
+) -> None:
+    nine_busy(aws)
+    queued(board, max_price_usd=0.6)
+    stored = json.loads(aws.objects[QUEUE])
+    del stored["entries"][0]["reserved_usd"]
+    aws.objects[QUEUE] = json.dumps(stored)
+    nine_ends(aws, clock)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = started_jobs(board)
+    assert job["state"] == "failed"
+    assert "the queued launch has no confirmed reservation" in job["error"]
+    assert not aws.operations("run-instances")
+
+
+def test_a_relaunch_drops_the_bid_of_the_run(board, aws, clock) -> None:
+    reclaimed(aws, board, 1)
+    write_ledger(
+        aws,
+        ledger_entry(loop_args=["--size", "7", "--promotions", "2"], hours=4, max_price_usd=0.65),
+    )
+    aws.prices = {region: [("g6.xlarge", "a", "0.7000")] for region in REGIONS}
+    clock.advance(hours=1)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert job["state"] == "done", job["error"]
+    [sent] = sent_requests(aws)
+    assert sent["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"] == "0.8400"
 
 
 # local runs

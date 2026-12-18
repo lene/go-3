@@ -1,6 +1,6 @@
 // What the page shows of the API's values.
 
-import type { Job, Month, Plan, Progress, Relaunch, Run, TestJob } from "./types";
+import type { Job, LaunchForm, Month, Plan, Progress, Relaunch, Run, TestJob } from "./types";
 
 export const NONE = "—";
 
@@ -24,6 +24,11 @@ export function monthFigures(month: Month): string {
 
 export function price(value: number): string {
   return `${value.toFixed(4)} USD/h`;
+}
+
+/** AWS's spot placement score of an offer's zone, out of 10. */
+export function score(value: number | null): string {
+  return value === null ? NONE : `${value} of 10`;
 }
 
 export function progress(value: Progress | null): string {
@@ -93,6 +98,39 @@ export function planCommit(plan: Plan): string {
   return plan.queued_behind !== null && !plan.commit_given
     ? "master at its start"
     : `commit ${plan.commit}`;
+}
+
+/** What a plan's spot bid does; null without one. */
+export function bidText(plan: Plan): string | null {
+  if (plan.max_price_usd === null) return null;
+  const bid = price(plan.max_price_usd);
+  return `Spot bid ${bid}: only the offers at or below it, each reserved at the bid. A relaunch after a spot reclaim drops it.`;
+}
+
+/** When a queued plan starts: with a bid at the offers' price then, without one only if its
+ * reservation is at most the one confirmed. */
+export function queuedStartText(plan: Plan): string {
+  return plan.max_price_usd === null
+    ? "only if its reservation is at most this one and it still fits the limits"
+    : `on the offers at or below the bid of ${price(plan.max_price_usd)}, if it still fits the limits`;
+}
+
+/** The spot bid of a launch form as a number, a decimal comma read as a point; null if empty. */
+function bidValue(bid: string): number | null {
+  return bid.trim() === "" ? null : Number(bid.trim().replace(",", "."));
+}
+
+/** The spot bid of a launch form, refused with the reason if it is given but no number above 0. */
+export function bidProblem(bid: string): string | null {
+  const value = bidValue(bid);
+  if (value === null) return null;
+  return Number.isFinite(value) && value > 0 ? null : "the spot bid must be a number above 0";
+}
+
+/** The launch form to plan: the spot bid as `max_price_usd`, left out when it is empty. */
+export function launchForm(fields: Omit<LaunchForm, "max_price_usd">, bid: string): LaunchForm {
+  const value = bidValue(bid);
+  return value === null ? { ...fields } : { ...fields, max_price_usd: value };
 }
 
 /** The server's most relaunches, until its defaults have come. */

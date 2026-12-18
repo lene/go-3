@@ -40,6 +40,14 @@ describe("api", () => {
     });
   });
 
+  it("sends the spot bid of a launch as max_price_usd", async () => {
+    const calls: Call[] = [];
+    const api = new Api(fakeFetch(200, { plan_id: "p" }, calls));
+    const form = { commit: "", size: 9, hours: 18, loop_args: "", relaunches: 0, max_price_usd: 0.65 };
+    await api.plan(form);
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual(form);
+  });
+
   it("names each endpoint", async () => {
     const calls: Call[] = [];
     const api = new Api(fakeFetch(200, {}, calls));
@@ -69,6 +77,16 @@ describe("api", () => {
     ]);
     expect(JSON.parse(String(calls[6].init?.body))).toEqual({ plan_id: "p" });
     expect(JSON.parse(String(calls[8].init?.body))).toEqual({ count: 2 });
+  });
+
+  it("posts the monthly limit and answers the month", async () => {
+    const calls: Call[] = [];
+    const api = new Api(fakeFetch(200, { month_limit_usd: 50 }, calls));
+    expect(await api.setMonthLimit(50)).toEqual({ month_limit_usd: 50 });
+    const { input, init } = calls[0];
+    expect(`${init?.method} ${input}`).toBe("POST /api/month/limit");
+    expect(init?.headers).toEqual({ "Content-Type": "application/json", [REQUEST_HEADER]: "1" });
+    expect(JSON.parse(String(init?.body))).toEqual({ month_limit_usd: 50 });
   });
 
   it("names the endpoints of the generations and the test matches", async () => {

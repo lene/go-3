@@ -8,7 +8,9 @@ Run from `training/` with the operator's AWS profile, e.g.
 - finds the cheapest current spot offer of a usable instance type over all enabled regions and
   their availability zones (x86_64, an NVIDIA GPU with 6 GiB or more, 4 vCPUs and 16 GiB or
   more, a family the Deep Learning Base GPU AMI supports, a default VPC and a spot G quota of at
-  least the type's vCPUs), prints the top offers and its choice;
+  least the type's vCPUs), prints the top offers and its choice; offers of one price go by
+  AWS's spot placement score of their zone, the best first, since a reclaim follows capacity,
+  not price, and a relaunch after a reclaim leaves out the zone the run was reclaimed in;
 - reserves `--hours` times the spot max price, which it fixes at launch, plus the hourly rates
   of the root volume and the public IPv4 address, and refuses a run over the per-run limit or
   one that takes this month's costs over the monthly limit. Both limits are SSM parameters of
@@ -39,7 +41,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -62,6 +64,13 @@ DEFAULT_REPOSITORY = "https://github.com/lene/go-3.git"
 # the host, paid for with a higher reservation
 DEFAULT_PRICE_FACTOR = 1.2
 TOP_OFFERS = 5
+# a spot bid is kept to a hundredth of a cent, like the max price that AWS is given
+BID_STEPS_PER_USD = 10_000
+BID_REFUSAL = "the spot bid must be a number above 0"
+# get-spot-placement-scores takes this many regions at most: those of the cheapest offers go
+SCORE_REGIONS = 10
+# a score is the likelihood that one host, in one zone, gets capacity
+SCORE_CAPACITY = 1
 
 # Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 24.04): NVIDIA driver, CUDA 13
 AMI_PARAMETER = (
@@ -172,6 +181,8 @@ class RunOptions:
     stack_region: str = DEFAULT_STACK_REGION
     repository: str = DEFAULT_REPOSITORY
     price_factor: float = DEFAULT_PRICE_FACTOR
+    # the spot bid in USD/h: the max price of every offer, and none dearer is tried
+    max_price: float | None = None
     profile: str | None = None
     dry_run: bool = False
 
@@ -204,18 +215,25 @@ class InstanceSpec:
 class Offer:
     region: str
     zone: str
+    # the zone's id, the same zone in every account, by which AWS gives the placement scores
+    zone_id: str
     subnet: str
     vpc: str
     spec: InstanceSpec
     price: float
     image_id: str
     root_device: str
+    # AWS's spot placement score of the zone, 1 to 10, the higher the likelier its capacity: for
+    # one host of any of the offered types, not of this offer's type alone
+    score: int | None = None
 
     def describe(self) -> str:
         spec = self.spec
         hardware = f"{spec.vcpus} vCPUs, {spec.memory_mib // 1024} GiB, {spec.gpu}"
         gpu = f"{spec.gpu_mib // 1024} GiB"
-        return f"{spec.name} in {self.zone} ({hardware} {gpu}) at {self.price:.4f} USD/h"
+        score = "no placement score" if self.score is None else f"placement score {self.score}"
+        price = f"{self.price:.4f} USD/h"
+        return f"{spec.name} in {self.zone} ({hardware} {gpu}; {score}) at {price}"
 
 
 @dataclass(frozen=True)
@@ -325,7 +343,7 @@ def _survey(aws: Aws, region: str, now: datetime) -> Survey:
     image_id, root_device = image(aws, region)
     prices = _spot_prices(aws, region, sorted(specs), now)
     offers = tuple(
-        Offer(region, zone, subnets[zone], vpc, specs[name], price, image_id, root_device)
+        Offer(region, zone, *subnets[zone], vpc, specs[name], price, image_id, root_device)
         for (name, zone), price in prices.items()
         if zone in subnets
     )
@@ -360,11 +378,14 @@ def _usable_types(
     return {spec.name: spec for spec in specs if spec not in over}, tuple(reasons)
 
 
-def _default_subnets(aws: Aws, region: str, vpc: str) -> dict[str, str]:
-    """The default subnet of each availability zone of the default VPC `vpc`."""
+def _default_subnets(aws: Aws, region: str, vpc: str) -> dict[str, tuple[str, str]]:
+    """The zone id and the default subnet of each availability zone of the default VPC `vpc`."""
     filters = (f"Name=vpc-id,Values={vpc}", "Name=default-for-az,Values=true")
     subnets = call(aws, region, "ec2", "describe-subnets", "--filters", *filters)
-    return {subnet["AvailabilityZone"]: subnet["SubnetId"] for subnet in subnets["Subnets"]}
+    return {
+        subnet["AvailabilityZone"]: (subnet["AvailabilityZoneId"], subnet["SubnetId"])
+        for subnet in subnets["Subnets"]
+    }
 
 
 def _spot_prices(
@@ -411,15 +432,100 @@ def _host(region: str, instance: dict[str, Any]) -> Host:
     )
 
 
-def ranked(surveys: Iterable[Survey]) -> list[Offer]:
-    """All offers, the cheapest first; ties go by region, zone and type, for a stable choice."""
-    offers = [offer for survey in surveys for offer in survey.offers]
-    return sorted(offers, key=lambda o: (o.price, o.region, o.zone, o.spec.name))
+def ranked(surveys: Iterable[Survey], scores: Mapping[str, int] | None = None) -> list[Offer]:
+    """All offers with the placement score of their zone id in `scores`, the cheapest first.
+    Offers of one price go by score, the best first and those without one last, then by region,
+    zone and type, for a stable choice: a better score never buys a dearer offer."""
+    known = scores or {}
+    offers = [
+        replace(offer, score=known.get(offer.zone_id))
+        for survey in surveys
+        for offer in survey.offers
+    ]
+    return sorted(offers, key=_rank)
+
+
+def _rank(offer: Offer) -> tuple[float, bool, int, str, str, str]:
+    unscored = offer.score is None
+    return (offer.price, unscored, -(offer.score or 0), offer.region, offer.zone, offer.spec.name)
+
+
+def placement_scores(aws: Aws, surveys: Iterable[Survey]) -> dict[str, int]:
+    """AWS's spot placement score of each zone id of the surveyed regions that have offers, for
+    one host of any type that they offer, asked in one call: of the `SCORE_REGIONS` regions with
+    the cheapest offers if there are more, named in sorted order, so that a change of prices
+    alone makes no new request configuration (AWS limits those per 24 hours). A failed call, or
+    an answer with no score, is a CloudError."""
+    offers = ranked(surveys)
+    regions = list(dict.fromkeys(offer.region for offer in offers))[:SCORE_REGIONS]
+    if not regions:
+        return {}
+    types = sorted({offer.spec.name for offer in offers if offer.region in regions})
+    answer = call(
+        aws,
+        regions[0],
+        "ec2",
+        "get-spot-placement-scores",
+        *("--instance-types", *types, "--target-capacity", str(SCORE_CAPACITY)),
+        *("--single-availability-zone", "--region-names", *sorted(regions)),
+    )
+    entries = answer.get("SpotPlacementScores", []) if isinstance(answer, dict) else []
+    scores = {
+        entry["AvailabilityZoneId"]: entry["Score"]
+        for entry in entries
+        if isinstance(entry, dict)
+        and isinstance(entry.get("AvailabilityZoneId"), str)
+        and isinstance(entry.get("Score"), int)
+    }
+    if not scores:
+        raise CloudError("AWS gave no score")
+    return scores
+
+
+def scores_or_reason(aws: Aws, surveys: Sequence[Survey]) -> tuple[dict[str, int], str | None]:
+    """The placement scores of the surveyed zones, or none and the line on why: then offers of
+    one price go by region, zone and type. A failure never refuses a plan."""
+    try:
+        return placement_scores(aws, surveys), None
+    except (CloudError, ValueError) as error:
+        return {}, f"no placement scores: {error}; offers of one price go by region, zone and type"
 
 
 def max_price(price: float, factor: float) -> float:
     """The spot max price for the current `price`, rounded up to a hundredth of a cent."""
     return math.ceil(round(price * factor * 10_000, 6)) / 10_000
+
+
+def spot_bid(value: float) -> float | None:
+    """`value` as a spot bid in USD/h, rounded down to a hundredth of a cent; None if it is not
+    a finite number above 0 then."""
+    steps = round(value * BID_STEPS_PER_USD, 6)
+    if not 0 < steps < math.inf:
+        return None
+    return math.floor(steps) / BID_STEPS_PER_USD or None
+
+
+def under_bid(offers: Sequence[Offer], bid: float | None) -> list[Offer]:
+    """The offers at or below the spot bid, all of them without one; a refusal if none is."""
+    if bid is None:
+        return list(offers)
+    kept = [offer for offer in offers if offer.price <= bid]
+    if not kept:
+        cheapest = f"the cheapest is {min(o.price for o in offers):.4f} USD/h"
+        raise CloudError(f"no spot offer at or below the bid of {bid:.4f} USD/h; {cheapest}")
+    return kept
+
+
+def outside_zone(offers: Sequence[Offer], zone: str, out: Writer) -> list[Offer]:
+    """The offers outside `zone`, where the run that a relaunch relaunches was reclaimed; all of
+    them, in it, if no other zone is usable."""
+    kept = [offer for offer in offers if offer.zone != zone]
+    if not kept:
+        out(f"{PROGRAM}: only the reclaimed zone {zone} is usable: relaunching there")
+        return list(offers)
+    if len(kept) < len(offers):
+        out(f"{PROGRAM}: leaves out {zone}, the zone the run was reclaimed in")
+    return kept
 
 
 def check_limits(reservation: Reservation, limits: Limits, month_usd: float) -> None:
@@ -455,6 +561,15 @@ def read_limits(aws: Aws, options: RunOptions) -> Limits:
         return Limits(*(float(values[name]) for name in names))
     except ValueError as error:
         raise CloudError(f"a limit parameter is not a number: {error}") from error
+
+
+def write_month_limit(aws: Aws, options: RunOptions, usd: float) -> None:
+    """Set the monthly limit's SSM parameter, which `read_limits` reads, to `usd`. Terraform sets
+    only its first value (training.tf); the dashboard checks a new one (`set_month_limit`)."""
+    _, name = limit_parameters(options)
+    value = str(int(usd)) if usd.is_integer() else repr(usd)
+    args = ("--name", name, "--value", value, "--type", "String", "--overwrite")
+    call(aws, options.stack_region, "ssm", "put-parameter", *args)
 
 
 def account_id(aws: Aws, options: RunOptions) -> str:
@@ -834,9 +949,11 @@ class Run:
 
 
 def reserve(offer: Offer, options: RunOptions) -> Reservation:
-    """The reservation of `offer` up to its termination by the schedule, after the deadline."""
+    """The reservation of `offer` up to its termination by the schedule, after the deadline: at
+    the spot bid, or without one at the offer's price times the price factor."""
     hours = options.hours + TERMINATE_GRACE / timedelta(hours=1)
-    return Reservation(hours, max_price(offer.price, options.price_factor))
+    bid = options.max_price
+    return Reservation(hours, max_price(offer.price, options.price_factor) if bid is None else bid)
 
 
 def survey(aws: Aws, regions: Sequence[str], now: datetime) -> list[Survey]:
@@ -864,10 +981,13 @@ def plan_run(
     now: datetime,
     out: Writer = _stdout,
     queue_ok: bool = False,
+    avoid_zone: str | None = None,
 ) -> Plan:
-    """The usable offers, if no training host of the run's size runs and the limits allow the
-    cheapest one. With `queue_ok`, a running host of the size is no refusal but the plan's
-    `busy`, for a launch that waits for it to end (the dashboard's queue)."""
+    """The usable offers, at or below the spot bid if there is one, if no training host of the
+    run's size runs and the limits allow the cheapest one. With `queue_ok`, a running host of
+    the size is no refusal but the plan's `busy`, for a launch that waits for it to end (the
+    dashboard's queue). A relaunch after a spot reclaim names the zone of the reclaim as
+    `avoid_zone`, which is left out unless it is the only usable one."""
     account = account_id(aws, options)
     bucket = model_bucket(account, options)
     limits = read_limits(aws, options)
@@ -877,10 +997,17 @@ def plan_run(
     if hosts and not queue_ok:
         raise CloudError("; ".join(host.describe() for host in hosts))
     surveys = survey(aws, regions, now)
-    offers = ranked(surveys)
-    if not offers:
+    if not any(survey.offers for survey in surveys):
         excluded = sorted({reason for survey in surveys for reason in survey.exclusions})
         raise CloudError("no usable spot offer; excluded:\n  " + "\n  ".join(excluded))
+    scores, no_scores = scores_or_reason(aws, surveys)
+    if no_scores is not None:
+        out(f"{PROGRAM}: {no_scores}")
+    offers = under_bid(ranked(surveys, scores), options.max_price)
+    if options.max_price is not None:
+        out(f"{PROGRAM}: spot bid {options.max_price:.4f} USD/h: no dearer offer is tried")
+    if avoid_zone is not None:
+        offers = outside_zone(offers, avoid_zone, out)
     for line in offers_text(offers, surveys):
         out(line)
     key = ledger_key(now)
@@ -1227,6 +1354,16 @@ def _positive_float(text: str) -> float:
     return value
 
 
+def _spot_bid(text: str) -> float:
+    try:
+        bid = spot_bid(float(text))
+    except ValueError:
+        bid = None
+    if bid is None:
+        raise argparse.ArgumentTypeError(f"{text}: {BID_REFUSAL}")
+    return bid
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROGRAM,
@@ -1246,6 +1383,11 @@ def _parser() -> argparse.ArgumentParser:
         type=_positive_float,
         default=DEFAULT_PRICE_FACTOR,
         help="the spot max price over the current price",
+    )
+    parser.add_argument(
+        "--max-price",
+        type=_spot_bid,
+        help="the spot bid in USD/h, instead of --price-factor: no dearer offer is tried",
     )
     parser.add_argument("--profile", help="the AWS CLI profile (default: the default chain)")
     parser.add_argument(

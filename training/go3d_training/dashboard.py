@@ -21,7 +21,9 @@ the local run logs (`runs/`) and the local store, and acts through `cloud.py`:
   capacity a relaunch is tried again every 20 minutes, 9 times at most. A relaunch is claimed
   in the bucket first, so that one dashboard relaunches a run; a claim that its holder did not
   refresh for 40 minutes is taken over. The watcher also settles each cloud run that ended in
-  the ledger, with its cost: its elapsed time at its max price plus the overhead.
+  the ledger, with its cost: its elapsed time at its max price plus the overhead;
+- the monthly limit is written to its SSM parameter, which `cloud-run` reads too, if it is at least
+  the per-run limit and what the month counts already; Terraform sets only its first value.
 
 What the dashboard keeps of a cloud run (its relaunches, tries and stop request) is in the
 bucket, `training/control/<run id>/state.json`, so every dashboard on every checkout sees the
@@ -100,6 +102,7 @@ DEFAULT_STATIC = TRAINING_DIR / "dashboard" / "dist"
 SETTINGS_FILE = "dashboard.json"
 LOCK_FILE = ".dashboard.lock"
 LIMITS_SECONDS = 300
+LIMITS_KEY = "limits"
 LOG_TAIL_LINES = 200
 # a host that has not logged the stop this long after its marker ignores it
 STOP_NOTICE = timedelta(minutes=3)
@@ -298,7 +301,7 @@ class Dashboard:
         key = cloud.ledger_key(now)
         ledger = self.bucket().read(key) or ""
         stack = self.config.stack
-        limits = self.limits.get("limits", lambda: cloud.read_limits(self.aws, stack))
+        limits = self.limits.get(LIMITS_KEY, lambda: cloud.read_limits(self.aws, stack))
         # the figure of the one limit check, cloud.check_limits
         cost = cloud.month_cost(ledger)
         return {
@@ -311,6 +314,30 @@ class Dashboard:
             "run_limit_usd": limits.run_usd,
         }
 
+    def set_month_limit(self, form: dict[str, Any]) -> dict[str, Any]:
+        """Write the monthly limit of a form, if it is at least the per-run limit and what the
+        month counts already (`cloud.month_cost` of the ledger, read fresh); the month with it.
+        A refused value writes nothing."""
+        usd = _number(form.get("month_limit_usd"), "monthly limit")
+        if not math.isfinite(usd):
+            raise DashboardError("the monthly limit must be a number")
+        stack = self.config.stack
+        limits = cloud.read_limits(self.aws, stack)
+        asked = f"the monthly limit of {_as_entered(usd)} USD"
+        if usd < limits.run_usd:
+            run_limit = f"the per-run limit of {limits.run_usd:.2f} USD"
+            raise DashboardError(f"{asked} must be at least {run_limit}")
+        bucket = self.bucket()
+        key = cloud.ledger_key(self.clock())
+        ledger, _ = cloud.read_ledger(self.aws, bucket.name, bucket.region, key)
+        counted = _cents_up(cloud.month_cost(ledger).usd)
+        if usd < counted:
+            spent = f"the {counted:.2f} USD this month counts already"
+            raise DashboardError(f"{asked} must be at least {spent}")
+        cloud.write_month_limit(self.aws, stack, usd)
+        self.limits.forget(lambda cached: cached == LIMITS_KEY)
+        return self.month()
+
     def prices(self, refresh: bool = False) -> dict[str, Any]:
         """The cheapest offers of the last survey; a survey that fails keeps them."""
         with self.prices_lock:
@@ -320,20 +347,27 @@ class Dashboard:
 
     def _survey(self, last: dict[str, Any] | None) -> dict[str, Any]:
         now = self.clock()
-        kept = last or {"offers": [], "excluded_by_errors": [], "surveyed_at": None}
+        kept = last or {
+            "offers": [],
+            "excluded_by_errors": [],
+            "no_scores": None,
+            "surveyed_at": None,
+        }
         try:
             regions = cloud.enabled_regions(self.aws, self.config.stack)
             surveys = cloud.survey(self.aws, regions, now)
         except cloud.CloudError as error:
             return {**kept, "error": str(error), "failed_at": iso(now)}
-        offers = cloud.ranked(surveys)
         failed = cloud.excluded_by_errors(surveys)
-        if not offers and failed:
+        if not any(survey.offers for survey in surveys) and failed:
             errors = "; ".join(e for s in surveys for e in s.errors)
             return {**kept, "error": f"no offer, AWS errors: {errors}", "failed_at": iso(now)}
+        scores, no_scores = cloud.scores_or_reason(self.aws, surveys)
+        offers = cloud.ranked(surveys, scores)
         return {
             "offers": [offer_json(offer) for offer in offers[: cloud.TOP_OFFERS]],
             "excluded_by_errors": failed,
+            "no_scores": no_scores,
             "surveyed_at": iso(now),
             "error": None,
         }
@@ -360,6 +394,7 @@ class Dashboard:
         if not 0 < hours < math.inf:
             raise DashboardError("the hours must be more than 0")
         relaunches = _count(form.get("relaunches", 0), "relaunches", MAX_RELAUNCHES)
+        bid = _bid(form.get("max_price_usd"))
         size, args = _loop_args(form)
         try:
             cloud.host_loop_options(args)
@@ -367,7 +402,9 @@ class Dashboard:
             raise DashboardError(f"loop arguments: {error}") from error
         stack = self.config.stack
         commit = self.github(stack.repository, given or DEFAULT_BRANCH)
-        options = replace(stack, commit=commit, hours=hours, loop_args=tuple(args), size=size)
+        options = replace(
+            stack, commit=commit, hours=hours, loop_args=tuple(args), size=size, max_price=bid
+        )
         return options, relaunches, bool(given)
 
     def stop(self, run_id: str) -> dict[str, Any]:
@@ -431,6 +468,32 @@ def _number(value: Any, name: str) -> float:
         raise DashboardError(f"the {name} must be a number") from error
 
 
+def _bid(value: Any) -> float | None:
+    """The spot bid of a form, rounded down to a hundredth of a cent; None if it gives none."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        raise DashboardError(cloud.BID_REFUSAL)
+    try:
+        bid = cloud.spot_bid(_number(value, "spot bid"))
+    except DashboardError:
+        bid = None
+    if bid is None:
+        raise DashboardError(cloud.BID_REFUSAL)
+    return bid
+
+
+def _as_entered(usd: float) -> str:
+    """`usd` with two decimals, or all of its own where two would round it (9.999 is not 10.00)."""
+    return f"{usd:.2f}" if round(usd, 2) == usd else repr(usd)
+
+
+def _cents_up(usd: float) -> float:
+    """`usd` rounded up to a whole cent; a float's error above one, as a sum of the ledger's
+    costs may have, is not rounded up."""
+    return math.ceil(round(usd * 100, 6)) / 100
+
+
 def _count(value: Any, name: str, most: int) -> int:
     number = _number(value, name)
     if not number.is_integer() or not 0 <= number <= most:
@@ -477,6 +540,7 @@ GET_ROUTES: list[tuple[re.Pattern[str], Route]] = [
 ]
 POST_ROUTES: list[tuple[re.Pattern[str], Route]] = [
     (re.compile(r"/api/prices"), lambda d, m, f: d.prices(refresh=True)),
+    (re.compile(r"/api/month/limit"), lambda d, m, f: d.set_month_limit(f)),
     (re.compile(r"/api/launch/plan"), lambda d, m, f: d.plan_launch(f)),
     (re.compile(r"/api/launch/confirm"), lambda d, m, f: d.confirm_launch(str(f.get("plan_id")))),
     (re.compile(r"/api/queue/([^/]+)/cancel"), lambda d, m, f: d.cancel_queued(m.group(1))),

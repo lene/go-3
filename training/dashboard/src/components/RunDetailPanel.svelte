@@ -74,7 +74,9 @@
           <tr>
             <th>host</th>
             <td>
-              {run.instance_type} in {run.region}{run.instance_id ? `, ${run.instance_id}` : ""}
+              {run.instance_type} in {run.zone ?? run.region}{run.instance_id
+                ? `, ${run.instance_id}`
+                : ""}
               {run.host_state ? `(${run.host_state})` : ""}
             </td>
           </tr>

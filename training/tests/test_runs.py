@@ -166,6 +166,12 @@ def test_a_run_without_a_log_is_booting():
     assert run.size == 9
 
 
+def test_a_cloud_run_has_the_region_and_zone_of_its_ledger_entry():
+    run = run_of(None)
+    assert (run.region, run.zone) == ("eu-west-3", "eu-west-3a")
+    assert cloud_run(entry(availability_zone=None), None, None, LAUNCHED).zone is None
+
+
 def test_a_running_run_has_its_elapsed_time_and_cost_so_far():
     run = run_of(log(SELF_PLAY, "20 of 200 games played"))
     assert run.outcome == RUNNING

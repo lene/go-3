@@ -4,7 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
-## [0.7.88] - 2026-12-18
+## [0.7.91] - 2026-12-18
 
 ### Fixed
 
@@ -17,7 +17,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
   instead of swinging with each refit (4.5, 5.5, 0.5, 2.5 on size 9). `training.json` keeps the
   refitted komi as `refitted_komi`.
 
-## [0.7.87] - 2026-12-18
+## [0.7.90] - 2026-12-18
+
+### Changed
+
+- Spot offers of one price go by AWS's spot placement score of their zone, the best first, in
+  `cloud-run` and the dashboard: a reclaim follows capacity, not price, and the tie-break by zone
+  name had put every host in one zone. The price still comes first. Each offer's line and the
+  dashboard's offer tables show the score; without scores (a failed call) the order is that of
+  before, and the plan says so. A relaunch after a spot reclaim leaves out the zone the run was
+  reclaimed in, unless it is the only usable one (#277).
+
+## [0.7.89] - 2026-12-18
+
+### Added
+
+- An optional spot bid in USD/h, `cloud-run --max-price` and a field of the dashboard's launch
+  form: offers dearer than the bid are left out, and the bid is the reservation's and the
+  launch's spot max price instead of the price times `--price-factor`, within the same limits. A
+  launch queued with a bid starts at the offers' price then, at or below the bid; a relaunch
+  after a spot reclaim drops the bid. Without a bid nothing changes (#272).
+
+## [0.7.88] - 2026-12-18
 
 ### Changed
 
@@ -25,6 +46,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
   planes a batch at a time: the other three (black to move, moves played, previous pass) follow
   from the move's index and the move before. The planes are bit for bit those of before; on
   size-9 records the loaded records take 0.21 instead of 0.55 GiB.
+
+## [0.7.87] - 2026-12-18
+
+### Added
+
+- The dashboard's Month panel edits the monthly limit: the dashboard writes the SSM parameter
+  `/go3d<suffix>/training/month-limit-usd`, which `cloud-run` reads too. It refuses, with the
+  reason, a value below the per-run limit or below what the month counts already (#271).
+
+### Changed
+
+- Terraform sets only the first value of the monthly limit (`ignore_changes`), so an apply keeps
+  the limit set on the dashboard; `training_month_limit_usd` is that first value (#271).
 
 ## [0.7.86] - 2026-12-17
 
@@ -82,6 +116,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.91]: https://github.com/lene/go-3/compare/0.7.90...0.7.91
+[0.7.90]: https://github.com/lene/go-3/compare/0.7.89...0.7.90
+[0.7.89]: https://github.com/lene/go-3/compare/0.7.88...0.7.89
 [0.7.88]: https://github.com/lene/go-3/compare/0.7.87...0.7.88
 [0.7.87]: https://github.com/lene/go-3/compare/0.7.86...0.7.87
 [0.7.86]: https://github.com/lene/go-3/compare/0.7.85...0.7.86

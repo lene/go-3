@@ -85,6 +85,11 @@ export class Api {
     return this.get("/api/month");
   }
 
+  /** Writes the monthly limit, which the server checks; the month with the new limit. */
+  setMonthLimit(usd: number): Promise<Month> {
+    return this.post("/api/month/limit", { month_limit_usd: usd });
+  }
+
   defaults(): Promise<Defaults> {
     return this.get("/api/defaults");
   }
