@@ -88,9 +88,9 @@ class TestSecurityUtils extends AnyFunSuite:
       s"Expiration should be ~1 hour from now"
     )
 
-  test("expirationTimestamp defaults to 24 hours"):
+  test("expirationTimestamp of 24 hours is a day from now"):
     val before = Instant.now().getEpochSecond
-    val expiresAt = SecurityUtils.expirationTimestamp()
+    val expiresAt = SecurityUtils.expirationTimestamp(24)
     val after = Instant.now().getEpochSecond
 
     val expectedMin = before + (24 * 3600)

@@ -184,16 +184,16 @@ class TestGame:
             | @ |
             |   |"""
     )
-    var game = fromGoban(fromStrings(captureSituation))
-    game = game.makeMove(Move(2, 1, 3, Black)).success.value
+    val before = fromGoban(fromStrings(captureSituation))
+    val game = before.makeMove(Move(2, 1, 3, Black)).success.value
     Assertions.assertEquals(Empty, game.at(Position(2, 1, 1)), "\n" + game.toString)
     Assertions.assertEquals(Empty, game.at(Position(2, 1, 2)), "\n" + game.toString)
 
   @Test def testCaptureTwoDisjointStonesWithOneMove(): Unit =
-    var game = playListOfMoves(5, TwoDisjointStonesCaptureSetup)
+    val game = playListOfMoves(5, TwoDisjointStonesCaptureSetup)
     Assertions.assertTrue(game.captures.isEmpty)
-    game = game.makeMove(Move(3, 1, 1, White)).success.value
-    Assertions.assertEquals(2, game.captures(White))
+    val captured = game.makeMove(Move(3, 1, 1, White)).success.value
+    Assertions.assertEquals(2, captured.captures(White))
 
   @Test def testCaptureMinimalEye(): Unit =
     val game = buildAndCaptureEye()
@@ -233,9 +233,7 @@ class TestGame:
     )
     // Black passes after every white stone
     val moves = whiteStones.flatMap(stone => List[Move | Pass](stone, Pass(Black)))
-    var nextGame = game
-    for move <- moves do
-      nextGame = nextGame.makeMove(move).success.value
+    val nextGame = moves.foldLeft(game)((next, move) => next.makeMove(move).success.value)
     Assertions.assertEquals(BLACK_AREA_SIZE, nextGame.connectedStones(Move(2, 1, 1, Black)).size)
     Assertions.assertEquals(BLACK_AREA_SIZE, nextGame.connectedStones(Move(1, 2, 1, Black)).size)
     Assertions.assertEquals(BLACK_AREA_SIZE, nextGame.connectedStones(Move(2, 1, 2, Black)).size)

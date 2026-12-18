@@ -4,6 +4,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.94] - 2026-12-18
+
+### Changed
+
+- The root project compiles without WartRemover warnings (77 before): loops are folds or
+  `@tailrec` functions, default arguments are overloads, constants or required parameters, and
+  the state that has to stay mutable (libGDX callbacks, command line options, the thinking time
+  limit, `Games.init`) keeps its `var` with a `@SuppressWarnings` that says why. The AWS clients
+  are built once per JVM.
+- `BotClient --parallel` plays with the parallel strategies; the flag was parsed but not used.
+
 ## [0.7.93] - 2026-12-18
 
 ### Added
@@ -41,6 +52,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
   dashboard's profile and the stack's region, and refuses to start if its state cannot be pulled.
   One run per size is enforced by the dashboard only, not by `cloud-run`, a loop started from a
   shell or a dashboard on another machine.
+
 ## [0.7.92] - 2026-12-18
 
 ### Changed
@@ -162,6 +174,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.94]: https://github.com/lene/go-3/compare/0.7.93...0.7.94
 [0.7.93]: https://github.com/lene/go-3/compare/0.7.92...0.7.93
 [0.7.92]: https://github.com/lene/go-3/compare/0.7.91...0.7.92
 [0.7.91]: https://github.com/lene/go-3/compare/0.7.90...0.7.91

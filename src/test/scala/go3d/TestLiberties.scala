@@ -6,8 +6,7 @@ import org.scalatest.TryValues.*
 class TestLiberties:
 
   @Test def testLibertiesFailIfWrongColor(): Unit =
-    var goban = Goban.start(TestSize).success.value
-    goban = goban.setStone(Move(2, 2, 2, Black))
+    val goban = Goban.start(TestSize).success.value.setStone(Move(2, 2, 2, Black))
     Assertions.assertThrows(
       classOf[RuntimeException],
       () => goban.groupHasLiberties(Move(2, 2, 2, Empty))
@@ -153,8 +152,8 @@ def setStonesCheckingLiberties(
     next
   }
 
-def checkHasLiberties(goban: Goban, stones: List[Move], message: String = ""): Unit =
-  for stone <- stones do Assertions.assertTrue(goban.groupHasLiberties(stone), message)
+def checkHasLiberties(goban: Goban, stones: List[Move]): Unit =
+  for stone <- stones do Assertions.assertTrue(goban.groupHasLiberties(stone))
 
-def checkNoLiberties(goban: Goban, stones: List[Move], message: String = ""): Unit =
-  for stone <- stones do Assertions.assertFalse(goban.groupHasLiberties(stone), message)
+def checkNoLiberties(goban: Goban, stones: List[Move]): Unit =
+  for stone <- stones do Assertions.assertFalse(goban.groupHasLiberties(stone))

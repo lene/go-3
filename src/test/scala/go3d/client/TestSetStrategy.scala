@@ -4,6 +4,8 @@ import org.junit.jupiter.api.{Assertions, Disabled, Test}
 import go3d.*
 import org.scalatest.TryValues.*
 
+import scala.annotation.tailrec
+
 class TestSetStrategy:
 
   @Test def testNamesAreTheStrategiesThatNarrowDownKnows(): Unit =
@@ -425,24 +427,25 @@ class TestSetStrategy:
   @Disabled("Only run this manually (it's a hack)")
   @Test def testParallelization(): Unit =
 
-    def time[R](block: => R): Long =
+    def timed[R](block: => R): (R, Long) =
       val t0 = System.nanoTime()
-      val _ = block
-      System.nanoTime() - t0
+      val result = block
+      (result, System.nanoTime() - t0)
 
     val gameSize = 9
     val strategy = SetStrategy(gameSize, Array("prioritiseCapture"))
-    for _ <- 1 to 10 do
-      var game = Game.start(gameSize).success.value
-      var result: Seq[Position] = Seq()
-      var times = Seq[Long]()
-      while !game.isOver do
+
+    @tailrec
+    def play(game: Game, times: Seq[Long]): Seq[Long] =
+      if game.isOver then times
+      else
         val color = game.moveColor
         val moves = game.possibleMoves(color)
-        times = times.appended(time {
-          result = strategy.narrowDown(moves, game).success.value
-        })
-        game = game.makeMove(Move(result.head, color)).success.value
+        val (result, time) = timed(strategy.narrowDown(moves, game).success.value)
+        play(game.makeMove(Move(result.head, color)).success.value, times.appended(time))
+
+    for _ <- 1 to 10 do
+      val times = play(Game.start(gameSize).success.value, Seq())
       println(s"Total: ${times.sum / 1000000}ms Average: ${times.sum / times.size / 1000}us")
 
 def defaultStrategy(size: Int): SetStrategy = SetStrategy(size, Array("random"))

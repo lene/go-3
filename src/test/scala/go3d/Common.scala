@@ -107,12 +107,10 @@ val eyeSituation = Map(
       |     |"""
 )
 
-def playListOfMoves(boardSize: Int, moves: Iterable[Move | Pass], verbose: Boolean = false): Game =
-  var game = Game.start(boardSize).success.value
-  for move <- moves do
-    game = game.makeMove(move).success.value
-    if verbose then println(move.toString + "\n" + game.toString)
-  game
+def playListOfMoves(boardSize: Int, moves: Iterable[Move | Pass]): Game =
+  moves.foldLeft(Game.start(boardSize).success.value) { (game, move) =>
+    game.makeMove(move).success.value
+  }
 
 def playListOfMovesWithKomi(boardSize: Int, komi: Double, moves: Iterable[Move | Pass]): Game =
   moves.foldLeft(Game.start(boardSize, komi).success.value) { (game, move) =>
@@ -120,12 +118,11 @@ def playListOfMovesWithKomi(boardSize: Int, komi: Double, moves: Iterable[Move |
   }
 
 def setListOfStones(boardSize: Int, moves: List[Move | Pass]): Goban =
-  var goban = Goban.start(boardSize).success.value
-  for move <- moves do
+  moves.foldLeft(Goban.start(boardSize).success.value) { (goban, move) =>
     move match
-      case _: Pass =>
-      case m: Move => goban = goban.setStone(m)
-  goban
+      case _: Pass => goban
+      case m: Move => goban.setStone(m)
+  }
 
 def checkStonesOnBoard(game: GoGame, moves: List[Move | Pass]): Unit =
   for move <- moves do

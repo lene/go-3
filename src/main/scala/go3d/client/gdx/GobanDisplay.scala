@@ -14,7 +14,8 @@ import go3d.White
 import go3d.client.BaseClient
 import go3d.server.StatusResponse
 
-@SuppressWarnings(Array("org.wartremover.warts.DefaultArguments"))
+// Var: the libGDX lifecycle (create, render, the update timer) changes the displayed state
+@SuppressWarnings(Array("org.wartremover.warts.DefaultArguments", "org.wartremover.warts.Var"))
 class GobanDisplay(
     client: BaseClient,
     boardSize: Int,

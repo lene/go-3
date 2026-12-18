@@ -38,7 +38,10 @@ class ClientCLIConf(arguments: Seq[String]) extends ScallopConf(arguments):
     case RequiredOptionNotFound(optionName) => throw NoSuchElementException(optionName)
     case other => throw other
 
-abstract case class InteractiveClient(pollInterval: Int = 500) extends Client with LazyLogging:
+abstract case class InteractiveClient() extends Client with LazyLogging:
+
+  // how often to poll while waiting for the opponent, in milliseconds
+  val pollInterval: Int = 500
 
   def parseArgs(args: Array[String]): Try[BaseClient] =
     Try(new ClientCLIConf(args.toList)).flatMap { conf =>

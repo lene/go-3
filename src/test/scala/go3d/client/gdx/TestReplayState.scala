@@ -12,10 +12,10 @@ import org.scalatest.TryValues.*
 class TestReplayState:
 
   private def makeStatusResponse(moveCount: Int): StatusResponse =
-    var game = go3d.Game.start(3).success.value
-    for i <- 1 to moveCount do
+    val game = (1 to moveCount).foldLeft(go3d.Game.start(3).success.value) { (played, i) =>
       val pos = go3d.Position(((i - 1) % 3) + 1, ((i - 1) / 3 % 3) + 1, ((i - 1) / 9) + 1)
-      game = game.makeMove(go3d.Move(pos, if i % 2 == 1 then Black else White)).getOrElse(game)
+      played.makeMove(go3d.Move(pos, if i % 2 == 1 then Black else White)).getOrElse(played)
+    }
     StatusResponse(
       game = game,
       moves = List(),

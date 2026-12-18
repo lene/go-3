@@ -45,37 +45,42 @@ object MeasureMoveTimes:
     println(s"Threshold: ${thresholdMs}ms")
     println("=" * 80)
 
-    var game = Game.start(saveGame.game.size).success.value
-    var slowMoves = 0
-    var totalTime = 0L
+    val start = (Game.start(saveGame.game.size).success.value, Vector.empty[Long])
+    val moves = saveGame.game.moves.zipWithIndex
+    val (replayed, durations) = moves.foldLeft(start) {
+      case ((game, times), (moveOrPass, index)) =>
+        val startTime = System.nanoTime()
 
-    for (moveOrPass, index) <- saveGame.game.moves.zipWithIndex do
-      val startTime = System.nanoTime()
+        try
+          val next = game.makeMove(moveOrPass).success.value
 
-      try
-        moveOrPass match
-          case move: Move =>
-            game = game.makeMove(move).success.value
-          case pass: Pass =>
-            game = game.makeMove(pass).success.value
+          val endTime = System.nanoTime()
+          val durationMs = (endTime - startTime) / 1_000_000
 
-        val endTime = System.nanoTime()
-        val durationMs = (endTime - startTime) / 1_000_000
-        totalTime += durationMs
+          if durationMs >= thresholdMs then
+            val captureInfo = if next.lastCapture.nonEmpty then
+              s" (captured ${next.lastCapture.length} stones)"
+            else ""
+            val line = String.format(
+              "Move %3d: %s - %5d ms%s",
+              Int.box(index),
+              moveOrPass.toString,
+              Long.box(durationMs),
+              captureInfo
+            )
+            println(line)
+          (next, times :+ durationMs)
+        catch
+          case e: Exception =>
+            println(s"\nERROR at move $index: ${e.getClass.getSimpleName}: ${e.getMessage}")
+            println(s"Move: $moveOrPass")
+            sys.exit(1)
+    }
+    val totalTime = durations.sum
+    val slowMoves = durations.count(_ >= thresholdMs)
+    val average = Double.box(totalTime.toDouble / totalMoves)
 
-        if durationMs >= thresholdMs then
-          slowMoves += 1
-          val captureInfo = if game.lastCapture.nonEmpty then
-            s" (captured ${game.lastCapture.length} stones)"
-          else ""
-          println(f"Move $index%3d: $moveOrPass - ${durationMs}%5d ms$captureInfo")
-      catch
-        case e: Exception =>
-          println(s"\nERROR at move $index: ${e.getClass.getSimpleName}: ${e.getMessage}")
-          println(s"Move: $moveOrPass")
-          sys.exit(1)
-
-    println(s"\n" + "=" * 80)
-    println(f"Total time: ${totalTime}ms (avg ${totalTime.toDouble / totalMoves}%.2fms per move)")
+    println(s"\n${"=" * 80}")
+    println(String.format("Total time: %dms (avg %.2fms per move)", Long.box(totalTime), average))
     println(s"Slow moves (>= ${thresholdMs}ms): $slowMoves")
-    println(s"Final score: ${game.score}")
+    println(s"Final score: ${replayed.score}")

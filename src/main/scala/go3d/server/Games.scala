@@ -20,7 +20,11 @@ object Games:
   // Each game uses ConcurrentState for lock-free atomic updates
   private val activeGames = concurrent.TrieMap[String, ConcurrentState[Game]]()
   private val lastActivity = concurrent.TrieMap[String, Long]()
-  var fileIO: Option[FileIO] = None
+  // games of 0 moves expire after the inactive game timeout divided by this
+  private val ZeroMoveTimeoutDivisor: Long = 12
+  // set by init, which the server calls at start and the tests again for each save directory
+  @SuppressWarnings(Array("org.wartremover.warts.Var"))
+  private[go3d] var fileIO: Option[FileIO] = None
 
   def init(baseDir: String): Try[Unit] =
     FileIO(baseDir).map(io => fileIO = Some(io))
@@ -117,20 +121,25 @@ object Games:
     Players.unregister(gameId)
     Tokens.unregisterGame(gameId)
 
+  /** Expires the games without activity for longer than `inactiveMs`, and those with 0 moves
+    * after a twelfth of it.
+    */
+  def expireStaleGames(inactiveMs: Long): Unit =
+    expireStaleGames(inactiveMs, inactiveMs / ZeroMoveTimeoutDivisor)
+
   /** Expire games that have had no activity for longer than the given thresholds.
     *
     * Games with 0 moves are deleted after shortInactiveMs (they were never played).
     * Games with moves are archived after inactiveMs.
     */
-  def expireStaleGames(inactiveMs: Long, shortInactiveMs: Long = -1): Unit =
-    val zeroMoveMs = if shortInactiveMs >= 0 then shortInactiveMs else inactiveMs / 12
+  def expireStaleGames(inactiveMs: Long, shortInactiveMs: Long): Unit =
     val now = System.currentTimeMillis()
     // a snapshot of the entries: a game deleted meanwhile is checked with its last state
     activeGames.foreach { (gameId, state) =>
       val activity = lastActivity.getOrElse(gameId, now)
       val elapsed = now - activity
       val game = state.get()
-      if game.moves.isEmpty && elapsed >= zeroMoveMs then
+      if game.moves.isEmpty && elapsed >= shortInactiveMs then
         Logger(Games.getClass).info(s"Expiring zero-move game $gameId after ${elapsed}ms")
         deleteGame(gameId)
       else if game.moves.nonEmpty && elapsed >= inactiveMs then

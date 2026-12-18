@@ -59,13 +59,21 @@ object BotClient extends Client with LazyLogging:
   // set from --poll-interval-ms, like the other options kept in this object
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private[client] var pollIntervalMs: Int = 10
-  var executionTimes: List[Long] = List()
+  // the time of each move so far, for the average in the log; the tests reset it
+  @SuppressWarnings(Array("org.wartremover.warts.Var"))
+  private[client] var executionTimes: List[Long] = List()
   // set from --seed, like the other options kept in this object: a seeded bot plays the same
   // game against the same moves, as the test matches of the training dashboard need
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private[client] var random: Random = Random(SecureRandom())
+  // set from --strategy, like the other options kept in this object
+  @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private[client] var strategies: Array[String] = Array()
+  // set from --max-thinking-time-ms, like the other options kept in this object
+  @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private var maxThinkingTimeMs: Int = 0
+  // set from --parallel, like the other options kept in this object
+  @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private var parallel: Boolean = false
   // set from --model-store and --simulations, like the other options kept in this object
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
@@ -117,11 +125,13 @@ object BotClient extends Client with LazyLogging:
         MoveEngine.create(strategy, engineSettings, game).map(engineChoice)
       case Some(strategy) =>
         Failure(MoveEngineError(s"$strategy cannot be combined with other strategies"))
-      case None =>
-        val strategy =
-          if strategies.nonEmpty then Some(SetStrategy(game.size, strategies, maxThinkingTimeMs))
-          else None
-        Success(heuristicChoice(strategy))
+      case None => Success(heuristicChoice(heuristicStrategy(game.size)))
+
+  /// The heuristics of the --strategy options, parallel with --parallel; None without any.
+  private[client] def heuristicStrategy(gameSize: Int): Option[SetStrategy] =
+    Option.when(strategies.nonEmpty)(
+      SetStrategy.create(gameSize, strategies, maxThinkingTimeMs, parallel)
+    )
 
   /// A random one of the server's possible moves that `strategy` keeps, or a pass if none is left.
   private[client] def heuristicChoice(strategy: Option[SetStrategy]): MoveChoice =
@@ -203,7 +213,7 @@ object BotClient extends Client with LazyLogging:
     else
       val last = executionTimes.last
       val avg = executionTimes.sum / executionTimes.length
-      f"(${last}ms last/${avg}ms avg)  "
+      s"(${last}ms last/${avg}ms avg)  "
 
   def parseArgs(args: Array[String]): Try[BaseClient] =
     Try(new BotClientCLIConf(args.toList)).flatMap { conf =>

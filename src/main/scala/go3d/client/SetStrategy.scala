@@ -22,16 +22,23 @@ object SetStrategy:
     "prioritiseCapture"
   )
 
+  /** A `maxThinkingTimeMs` that does not limit the thinking time. */
+  val NoThinkingTimeLimit: Int = 0
+
+  /** The strategies `strategies` without a limit on the thinking time. */
+  def apply(gameSize: Int, strategies: Array[String]): SetStrategy =
+    new SetStrategy(gameSize, strategies, NoThinkingTimeLimit)
+
   def create(
       gameSize: Int,
       strategies: Array[String],
-      maxThinkingTimeMs: Int = 0,
-      parallel: Boolean = false
+      maxThinkingTimeMs: Int,
+      parallel: Boolean
   ): SetStrategy =
     if parallel then ParallelSetStrategy(gameSize, strategies, maxThinkingTimeMs)
     else SetStrategy(gameSize, strategies, maxThinkingTimeMs)
 
-case class SetStrategy(gameSize: Int, strategies: Array[String], maxThinkingTimeMs: Int = 0):
+case class SetStrategy(gameSize: Int, strategies: Array[String], maxThinkingTimeMs: Int):
 
   private val thinkingTimeLimiter = ThinkingTimeLimiter(maxThinkingTimeMs)
 
@@ -124,8 +131,11 @@ case class SetStrategy(gameSize: Int, strategies: Array[String], maxThinkingTime
   def bestBy[A](values: Seq[A], metric: A => Int): Seq[A] =
     values.groupBy(metric).minBy(_._1)._2
 
-class ParallelSetStrategy(gameSize: Int, strategies: Array[String], maxThinkingTimeMs: Int = 0)
+class ParallelSetStrategy(gameSize: Int, strategies: Array[String], maxThinkingTimeMs: Int)
     extends SetStrategy(gameSize, strategies, maxThinkingTimeMs):
+  def this(gameSize: Int, strategies: Array[String]) =
+    this(gameSize, strategies, SetStrategy.NoThinkingTimeLimit)
+
   override def bestBy[A](values: Seq[A], metric: A => Int): Seq[A] =
     values.par.groupBy(metric).minBy(_._1)._2.seq
 
