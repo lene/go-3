@@ -653,9 +653,11 @@ answers 503 now and then), pulls `s3://<bucket>/<size>/` into
 `models/<size>/`, pulls the state of an earlier run of the size (below), builds the engine's
 launcher once (`sbt engine/stage`, the only sbt run of the host), syncs the training environment
 and runs `promotion-loop ... --bucket <bucket> --engine <launcher> --host-syncs-state`. S3 calls go to the bucket's
-region, whatever the host's. While the loop runs, the host logs the GPU's load once a minute,
-`gpu: <utilization> %, <used> of <total> MiB` (`nvidia-smi --query-gpu`, limited to 10 s; no
-GPU, no line).
+region, whatever the host's. Each line of the loop, and of its steps, has after its time the
+GPU's average load since the line before, `gpu <utilization>% <used>/<total> MiB`: the loop samples
+`nvidia-smi --query-gpu` every 10 s (limited to 10 s) in a thread of its own (`gpu.py`), local
+runs too. No GPU, or no sample since the last line, gives no field; the host's own
+`go3d-training:` lines have none.
 
 The host log (each step with its duration, the loop's output, the cause of the end) goes to
 `s3://<bucket>/training/logs/<run id>.log` every 5 minutes, 3 minutes before the deadline and

@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import re
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 from test_state import FakeS3
 
+from go3d_training.gpu import FIELD
 from go3d_training.loop import (
     DEFAULT_PARALLEL,
     INTERRUPTED_EXIT_CODE,
@@ -51,7 +53,8 @@ from go3d_training.store import (
 SIZE = 5
 GAMES = 4
 # the time in front of each line of the loop's output
-TIMED = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (.*)")
+# a line's time, and the GPU's load after it on a machine with a GPU (a loop run as a process)
+TIMED = re.compile(rf"\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\dZ (?:{FIELD.pattern} )?(.*)")
 
 
 def untimed(text: str) -> list[str]:
@@ -478,6 +481,19 @@ def test_every_line_has_the_time_in_front():
     expected = "2026-12-18T17:00:00Z promotion-loop: x\n2026-12-18T17:00:00Z y"
     assert stamped("promotion-loop: x\ny", at) == expected
     assert stamped("", at) == ""
+
+
+def test_every_line_has_the_gpu_load_since_the_last_line_after_its_time():
+    at = datetime(2026, 12, 18, 17, 0, 0, tzinfo=UTC)
+    loads = iter(["gpu 43% 153/15360 MiB", None])
+    stream = io.StringIO()
+    output = LoopOutput(clock=lambda: at, gpu=lambda: next(loads))
+    output.write("promotion-loop: x\n", stream)
+    output.write("40 of 200 games played\n", stream)
+    assert stream.getvalue() == (
+        "2026-12-18T17:00:00Z gpu 43% 153/15360 MiB promotion-loop: x\n"
+        "2026-12-18T17:00:00Z 40 of 200 games played\n"
+    )
 
 
 def test_rejections_in_a_row_stop_the_loop_with_the_last_match(options):

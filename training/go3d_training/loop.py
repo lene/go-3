@@ -24,7 +24,8 @@ row in this run, or at the first step that fails.
 
 Its lines and the output of its steps go to stdout and to the run log `--log`, by default
 `../runs/<run id>.log` (`runs/` at the repository root), which the training dashboard reads, each
-line with the time in front (`LOG_TIME`, UTC). The log's first line names the loop's process; TERM
+line with the time in front (`LOG_TIME`, UTC) and after it the GPU's average load since the line
+before (`gpu.GpuLoad`), if there is a GPU. The log's first line names the loop's process; TERM
 stops the step and the loop with a last line, and the next run goes on where it stopped.
 """
 
@@ -55,6 +56,7 @@ from go3d_training.common import (
     LOG_TIME,
     TRAINING_SIZES,
 )
+from go3d_training.gpu import GpuLoad
 from go3d_training.processes import STOP_SECONDS
 from go3d_training.records import record_paths
 from go3d_training.store import (
@@ -160,19 +162,27 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def stamped(text: str, at: datetime) -> str:
-    """`text` with the time `at` in front of each of its lines."""
-    prefix = f"{at:{LOG_TIME}} "
+def stamped(text: str, at: datetime, gpu: str | None = None) -> str:
+    """`text` with the time `at` in front of each of its lines, and after it the GPU's load
+    `gpu` if there is one."""
+    prefix = f"{at:{LOG_TIME}} {gpu} " if gpu else f"{at:{LOG_TIME}} "
     return "".join(f"{prefix}{line}" for line in text.splitlines(keepends=True))
 
 
 class LoopOutput:
-    """The loop's lines and its steps' output, each line with the time in front: to stdout
-    (errors to stderr) and to the run log, unless the stream is that file already."""
+    """The loop's lines and its steps' output, each line with the time in front and the GPU's
+    average load since the line before (`gpu`, `gpu.GpuLoad.take`): to stdout (errors to
+    stderr) and to the run log, unless the stream is that file already."""
 
-    def __init__(self, log: TextIO | None = None, clock: Callable[[], datetime] = utc_now) -> None:
+    def __init__(
+        self,
+        log: TextIO | None = None,
+        clock: Callable[[], datetime] = utc_now,
+        gpu: Callable[[], str | None] = lambda: None,
+    ) -> None:
         self.log = log
         self.clock = clock
+        self.gpu = gpu
 
     def line(self, text: str) -> None:
         self.write(f"{text}\n", sys.stdout)
@@ -181,7 +191,7 @@ class LoopOutput:
         self.write(f"{text}\n", sys.stderr)
 
     def write(self, text: str, stream: TextIO) -> None:
-        timed = stamped(text, self.clock())
+        timed = stamped(text, self.clock(), self.gpu())
         stream.write(timed)
         stream.flush()
         if self.log is not None and not _same_file(stream, self.log):
@@ -614,8 +624,10 @@ def main(
     if problem is not None:
         parser.error(problem)
     started = datetime.now(UTC)
+    # ponytail: a daemon thread, which ends with the loop's process
+    load = GpuLoad().start()
     with _run_log(options, started) as log:
-        output = LoopOutput(log)
+        output = LoopOutput(log, gpu=load.take)
         steps = runner or (lambda command: run_command(command, output))
         pid_line = f"{PROGRAM}: pid {os.getpid()} started at {started:{LOG_TIME}}"
         try:
