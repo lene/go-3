@@ -537,13 +537,17 @@ Before it launches, `cloud-run`
   (`L-3819A6DF`) of at least the type's vCPUs, and an availability zone with a default subnet.
   The region must also have the AMI. It prints the five cheapest, and how many regions an AWS
   error excluded, and takes the cheapest current spot price over all (region, zone, type);
-- fixes the spot max price at `--price-factor` (default 1.2) times that price, rounded up, and
-  reserves `--hours` plus the 10 minutes after the deadline until the termination schedule
-  (below), times the max price plus the hourly rates of the 100 GiB gp3 root volume
-  (0.08 USD per GiB-month over 730 h) and the public IPv4 address (0.005 USD per hour), about
-  0.016 USD per hour together. It does not count the transfer between regions, a few tens of MB
-  per run, nor the rates of regions that differ from these by a few percent. It refuses a run
-  whose reservation is over the per-run limit, or that takes this month's cost over the monthly
+- fixes the spot max price at `--price-factor` (default 1.2) times that price, rounded up to a
+  hundredth of a cent. With a spot bid, `--max-price <USD/h>` (a number above 0, rounded down to
+  a hundredth of a cent), it leaves out every offer dearer than the bid, refuses the run if none
+  is left ("no spot offer at or below the bid of … USD/h; the cheapest is … USD/h"), and the bid
+  is the max price of every offer instead, in `run-instances` and in the ledger entry's
+  `max_price_usd`. It then reserves `--hours` plus the 10 minutes after the deadline until the
+  termination schedule (below), times the max price plus the hourly rates of the 100 GiB gp3
+  root volume (0.08 USD per GiB-month over 730 h) and the public IPv4 address (0.005 USD per
+  hour), about 0.016 USD per hour together. It does not count the transfer between regions, a
+  few tens of MB per run, nor the rates of regions that differ from these by a few percent. It
+  refuses a run whose reservation is over the per-run limit, or that takes this month's cost over the monthly
   limit. The limits are the SSM parameters `/go3d/training/run-limit-usd` and
   `/go3d/training/month-limit-usd` (Terraform variables `training_run_limit_usd`, 10, and
   `training_month_limit_usd`, 30). The monthly limit is edited on the training dashboard
@@ -685,7 +689,9 @@ and EC2 read calls a minute.
 
 What the page does, through `cloud.py`:
 
-- Launch: the commit, size, hours, loop arguments and relaunches. Without a commit, plan takes
+- Launch: the commit, size, hours, loop arguments, relaunches and an optional spot bid in USD/h,
+  `cloud-run`'s `--max-price` (the form sends it as `max_price_usd`, left out when empty; a bid
+  that is no number above 0 is refused). Without a commit, plan takes
   the head of master on GitHub; a commit given must be on GitHub, which plan asks before
   anything is spent, since the host clones it from there. Plan runs `cloud-run`'s checks
   (generation 0, offers, limits, ledger) and shows the offers, the reservation and the month
@@ -707,7 +713,10 @@ What the page does, through `cloud.py`:
   the next entry of the size waits 10 minutes for its host to show. Then it plans the launch
   again, on master's head as GitHub has it then if no commit was given (GitHub not answering
   leaves the entry queued until the next pass), and starts it only on the offers whose
-  reservation is at most the one confirmed, within the limits as the ledger has them then.
+  reservation is at most the one confirmed, within the limits as the ledger has them then. A
+  launch queued with a spot bid keeps it and starts on the offers at or below it at their price
+  then (each reserved at the bid), within the limits; with none under the bid the job fails with
+  the refusal.
   Otherwise the launch is a failed job with the reason, and the entry does not return. Queued
   launches start only while a dashboard runs; `cloud-run` refuses a busy size as before.
 - Monthly limit: the Month panel sets the SSM parameter `/go3d<suffix>/training/month-limit-usd`
@@ -723,7 +732,9 @@ What the page does, through `cloud.py`:
   refused while a local run runs.
 - Relaunches: the number of times a reclaimed run is launched again. A run whose log has the spot
   interruption line, and only such a run, is relaunched once its host is gone, with the commit,
-  hours and loop arguments of its ledger entry, through the same plan and launch; the new run
+  hours and loop arguments of its ledger entry, through the same plan and launch, without the
+  spot bid the run may have had (its max price is the price times `--price-factor`, so it starts
+  whenever an offer is usable); the new run
   inherits the count with one more used. A run stopped from the page, or one followed by a later
   run of the same size and commit (launched again by hand), is not relaunched. Without capacity
   (or any other refusal or failure) it is tried again every 20 minutes, 9 times at most, then the

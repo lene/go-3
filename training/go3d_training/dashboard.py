@@ -387,6 +387,7 @@ class Dashboard:
         if not 0 < hours < math.inf:
             raise DashboardError("the hours must be more than 0")
         relaunches = _count(form.get("relaunches", 0), "relaunches", MAX_RELAUNCHES)
+        bid = _bid(form.get("max_price_usd"))
         size, args = _loop_args(form)
         try:
             cloud.host_loop_options(args)
@@ -394,7 +395,9 @@ class Dashboard:
             raise DashboardError(f"loop arguments: {error}") from error
         stack = self.config.stack
         commit = self.github(stack.repository, given or DEFAULT_BRANCH)
-        options = replace(stack, commit=commit, hours=hours, loop_args=tuple(args), size=size)
+        options = replace(
+            stack, commit=commit, hours=hours, loop_args=tuple(args), size=size, max_price=bid
+        )
         return options, relaunches, bool(given)
 
     def stop(self, run_id: str) -> dict[str, Any]:
@@ -456,6 +459,21 @@ def _number(value: Any, name: str) -> float:
         return float(value)
     except (TypeError, ValueError) as error:
         raise DashboardError(f"the {name} must be a number") from error
+
+
+def _bid(value: Any) -> float | None:
+    """The spot bid of a form, rounded down to a hundredth of a cent; None if it gives none."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        raise DashboardError(cloud.BID_REFUSAL)
+    try:
+        bid = cloud.spot_bid(_number(value, "spot bid"))
+    except DashboardError:
+        bid = None
+    if bid is None:
+        raise DashboardError(cloud.BID_REFUSAL)
+    return bid
 
 
 def _as_entered(usd: float) -> str:

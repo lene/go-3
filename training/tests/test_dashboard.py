@@ -34,7 +34,7 @@ from test_cloud import (
 from test_loop import SLEEPER, add_records, make_model
 
 from go3d_training import dashboard as dashboard_module
-from go3d_training.cloud import DEFAULT_STACK_REGION, CloudError, RunOptions
+from go3d_training.cloud import BID_REFUSAL, DEFAULT_STACK_REGION, CloudError, RunOptions
 from go3d_training.dashboard import (
     GITHUB_TIMEOUT_SECONDS,
     RELAUNCH_TRIES,
@@ -1237,6 +1237,7 @@ def test_a_launch_of_a_busy_size_is_queued_behind_its_run(board, aws) -> None:
             "loop_args": ["--size", "9", "--promotions", "1"],
             "commit": COMMIT,
             "commit_given": True,
+            "max_price_usd": None,
             "relaunches": 2,
             "reserved_usd": plan["reservation"]["usd"],
             "queued_at": "2026-12-09T12:00:00Z",
@@ -1575,6 +1576,159 @@ def test_a_launch_of_a_busy_size_is_refused_by_the_worker_if_it_was_not_queued(b
     assert job["state"] == "failed"
     assert "training host i-0nine" in job["error"]
     assert not aws.operations("run-instances")
+
+
+# the spot bid
+
+
+def bid_request(aws: BucketAws) -> tuple[str, dict[str, Any]]:
+    """The max price of the one launch, and its ledger entry."""
+    [sent] = sent_requests(aws)
+    [entry] = ledger_entries([aws.objects[LEDGER]])
+    return sent["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"], entry
+
+
+def test_a_plan_without_a_bid_reserves_the_price_times_the_factor(board) -> None:
+    for form in (launch_form(), launch_form(max_price_usd=""), launch_form(max_price_usd=None)):
+        plan = board.plan_launch(form)
+        assert plan["max_price_usd"] is None
+        assert plan["reservation"]["max_price_usd"] == pytest.approx(0.66)
+        assert len(plan["offers"]) == 4
+
+
+def test_a_plan_with_a_bid_has_the_offers_under_it_reserved_at_the_bid(board, aws) -> None:
+    plan = board.plan_launch(launch_form(max_price_usd="0.6"))
+    assert plan["max_price_usd"] == 0.6
+    assert [offer["price_usd"] for offer in plan["offers"]] == [0.55, 0.56]
+    assert plan["reservation"]["max_price_usd"] == 0.6
+    assert plan["reservation"]["usd"] == pytest.approx((9 + 1 / 6) * (0.6 + 0.015959), abs=1e-4)
+    assert "spot bid 0.6000 USD/h" in "\n".join(plan["lines"])
+    board.confirm_launch(plan["plan_id"])
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert job["state"] == "done", job["error"]
+    max_price, entry = bid_request(aws)
+    assert (max_price, entry["max_price_usd"]) == ("0.6000", 0.6)
+
+
+def test_a_bid_at_an_offer_keeps_it(board) -> None:
+    plan = board.plan_launch(launch_form(max_price_usd=0.55))
+    assert [offer["price_usd"] for offer in plan["offers"]] == [0.55]
+
+
+def test_a_bid_under_every_offer_is_refused_and_writes_nothing(board, aws) -> None:
+    refusal = "no spot offer at or below the bid of 0.4000 USD/h; the cheapest is 0.5500 USD/h"
+    with pytest.raises(CloudError, match=refusal):
+        board.plan_launch(launch_form(max_price_usd=0.4))
+    assert not aws.operations("run-instances")
+    assert LEDGER not in aws.objects
+
+
+def test_a_bid_over_the_run_limit_is_refused(board, aws) -> None:
+    with pytest.raises(CloudError, match="per-run limit of 10.00 USD"):
+        board.plan_launch(launch_form(max_price_usd=1.5))
+    assert LEDGER not in aws.objects
+
+
+@pytest.mark.parametrize("bid", ["abc", "0", 0, -1, "-1", "nan", "inf", [0.5], True, False])
+def test_a_bid_that_is_no_number_above_0_is_refused(board, aws, bid) -> None:
+    with pytest.raises(DashboardError, match=BID_REFUSAL):
+        board.plan_launch(launch_form(max_price_usd=bid))
+    assert aws.calls == []
+
+
+def test_a_sub_cent_bid_is_rounded_down(board) -> None:
+    plan = board.plan_launch(launch_form(max_price_usd="0.654321"))
+    assert plan["max_price_usd"] == 0.6543
+    assert plan["reservation"]["max_price_usd"] == 0.6543
+
+
+def test_a_queued_launch_with_a_bid_starts_at_the_offers_price_then(board, aws, clock) -> None:
+    nine_busy(aws)
+    entry = queued(board, max_price_usd=0.65)
+    assert (
+        entry["description"] == f"queued launch of size 9 for 9 h ({COMMIT}), spot bid 0.6500 USD/h"
+    )
+    assert json.loads(aws.objects[QUEUE])["entries"][0]["max_price_usd"] == 0.65
+    nine_ends(aws, clock)
+    aws.prices = {
+        "eu-central-1": [("g6.xlarge", "a", "0.7000")],
+        "us-east-1": [("g6.xlarge", "a", "0.5500")],
+        "us-west-2": [("g4dn.xlarge", "a", "0.7000")],
+    }
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = started_jobs(board)
+    assert job["state"] == "done", job["error"]
+    max_price, ledger = bid_request(aws)
+    assert (max_price, ledger["max_price_usd"], ledger["spot_price_usd"]) == ("0.6500", 0.65, 0.55)
+
+
+def test_a_queued_launch_with_no_offer_under_its_bid_fails_with_the_refusal(
+    board, aws, clock
+) -> None:
+    nine_busy(aws)
+    queued(board, max_price_usd=0.6)
+    nine_ends(aws, clock)
+    change_prices(aws, 0.1)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = started_jobs(board)
+    assert job["state"] == "failed"
+    assert "no spot offer at or below the bid of 0.6000 USD/h" in job["error"]
+    assert not aws.operations("run-instances")
+    assert waiting(board) == []
+
+
+@pytest.mark.parametrize("bid", ["0.6", 0, -1, 0.65432, True])
+def test_a_queued_launch_with_a_bid_no_dashboard_wrote_does_not_start(
+    board, aws, clock, bid
+) -> None:
+    nine_busy(aws)
+    queued(board, max_price_usd=0.6)
+    stored = json.loads(aws.objects[QUEUE])
+    stored["entries"][0]["max_price_usd"] = bid
+    aws.objects[QUEUE] = json.dumps(stored)
+    nine_ends(aws, clock)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = started_jobs(board)
+    assert job["state"] == "failed"
+    assert "no valid spot bid" in job["error"]
+    assert not aws.operations("run-instances")
+
+
+def test_a_queued_launch_with_a_bid_and_no_confirmed_reservation_does_not_start(
+    board, aws, clock
+) -> None:
+    nine_busy(aws)
+    queued(board, max_price_usd=0.6)
+    stored = json.loads(aws.objects[QUEUE])
+    del stored["entries"][0]["reserved_usd"]
+    aws.objects[QUEUE] = json.dumps(stored)
+    nine_ends(aws, clock)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = started_jobs(board)
+    assert job["state"] == "failed"
+    assert "the queued launch has no confirmed reservation" in job["error"]
+    assert not aws.operations("run-instances")
+
+
+def test_a_relaunch_drops_the_bid_of_the_run(board, aws, clock) -> None:
+    reclaimed(aws, board, 1)
+    write_ledger(
+        aws,
+        ledger_entry(loop_args=["--size", "7", "--promotions", "2"], hours=4, max_price_usd=0.65),
+    )
+    aws.prices = {region: [("g6.xlarge", "a", "0.7000")] for region in REGIONS}
+    clock.advance(hours=1)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert job["state"] == "done", job["error"]
+    [sent] = sent_requests(aws)
+    assert sent["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"] == "0.8400"
 
 
 # local runs

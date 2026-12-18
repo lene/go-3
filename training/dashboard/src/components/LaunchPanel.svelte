@@ -2,10 +2,14 @@
   import { Api, errorText } from "../lib/api";
   import {
     MAX_RELAUNCHES,
+    bidProblem,
+    bidText,
     confirmText,
+    launchForm,
     launchProblem,
     planCommit,
     price,
+    queuedStartText,
     usd,
   } from "../lib/format";
   import type { Defaults, Plan } from "../lib/types";
@@ -22,12 +26,14 @@
   let hours = $state(18);
   let loopArgs = $state("--promotions 1");
   let relaunchCount = $state(3);
+  let bid = $state("");
   let plan = $state<Plan | null>(null);
   let busy = $state(false);
   let error = $state<string | null>(null);
 
   async function makePlan() {
-    const problem = launchProblem(size, hours, relaunchCount, defaults?.max_relaunches);
+    const problem =
+      launchProblem(size, hours, relaunchCount, defaults?.max_relaunches) ?? bidProblem(bid);
     if (problem) {
       error = problem;
       return;
@@ -36,7 +42,8 @@
     error = null;
     plan = null;
     try {
-      plan = await api.plan({ commit, size, hours, loop_args: loopArgs, relaunches: relaunchCount });
+      const fields = { commit, size, hours, loop_args: loopArgs, relaunches: relaunchCount };
+      plan = await api.plan(launchForm(fields, bid));
     } catch (failure) {
       error = errorText(failure);
     } finally {
@@ -79,12 +86,18 @@
       relaunches
       <input class="number" type="number" min="0" max={defaults?.max_relaunches ?? MAX_RELAUNCHES} bind:value={relaunchCount} />
     </label>
+    <label>
+      spot bid, USD/h
+      <input class="number" inputmode="decimal" placeholder="none" bind:value={bid} />
+    </label>
   </p>
   <p><label>loop arguments <input class="args" bind:value={loopArgs} /></label></p>
   <p class="muted">
     Without a commit, the run gets master as GitHub has it when you plan, or when it starts if
     it is queued; a commit must be pushed. Relaunches: how many times a spot reclaim relaunches
-    the run. One host runs per size: a launch of a busy size is queued. The watcher, which
+    the run. Spot bid: the most a host may cost per hour, its spot max price; without one, the
+    max price is the offer's price times the price factor. One host runs per size: a launch of
+    a busy size is queued. The watcher, which
     relaunches and starts the queued launches, runs in a dashboard's process only.
   </p>
   <button onclick={makePlan} disabled={busy}>plan</button>
@@ -111,6 +124,7 @@
       {usd(plan.month.counted_usd)} settled or reserved, {usd(plan.month.after_usd)} of
       {usd(plan.month.limit_usd)} with this run (per-run limit {usd(plan.run_limit_usd)}).
     </p>
+    {#if bidText(plan)}<p>{bidText(plan)}</p>{/if}
     {#if plan.queued_behind}
       <p>
         Size {plan.size} is busy: the launch queues behind {plan.queued_behind}.
@@ -118,8 +132,8 @@
       <p class="muted">
         Confirming queues it in the bucket, where every dashboard shows it and can cancel it. A
         dashboard's watcher starts it once the size's host has ended and its relaunches are done:
-        planned again then, on master as GitHub has it then if you gave no commit, and only if
-        its reservation is at most this one and it still fits the limits. It approves this launch
+        planned again then, on master as GitHub has it then if you gave no commit, and
+        {queuedStartText(plan)}. It approves this launch
         of {planCommit(plan)}, {plan.loop_args.join(" ")}, for {plan.hours} h and up to
         {plan.relaunches} relaunches after a spot reclaim.
       </p>

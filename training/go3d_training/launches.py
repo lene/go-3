@@ -17,8 +17,10 @@ relaunch, or that has launches queued already, is queued when it is confirmed: i
 watcher starts the oldest launch of a size once no host of the size runs and no relaunch of the
 size is due or under way: it takes the entry out of the queue first, then plans the launch
 again, on master's head as GitHub has it then if it was planned without a commit, and starts it
-only if its reservation is at most the one confirmed. Launches and relaunches run one at a time,
-in the order they were queued, by `work_once`.
+only if its reservation is at most the one confirmed; a launch with a spot bid starts at the
+offers' price then, at or below its bid and within the limits. A relaunch drops the bid of the
+run it relaunches. Launches and relaunches run one at a time, in the order they were queued, by
+`work_once`.
 """
 
 import math
@@ -30,7 +32,7 @@ import traceback
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, TypeGuard
 
 from go3d_training import cloud, runs
 from go3d_training.sources import (
@@ -170,7 +172,9 @@ def _hours_text(hours: Any) -> str:
 def _queued_description(entry: dict[str, Any]) -> str:
     size, hours = entry.get("size"), _hours_text(entry.get("hours"))
     commit = entry.get("commit") if entry.get("commit_given") else "master at its start"
-    return f"queued launch of size {size} for {hours} h ({commit})"
+    bid = entry.get("max_price_usd")
+    bid_text = f", spot bid {bid:.4f} USD/h" if _is_number(bid) else ""
+    return f"queued launch of size {size} for {hours} h ({commit}){bid_text}"
 
 
 def queued_json(entry: dict[str, Any]) -> dict[str, Any]:
@@ -204,6 +208,7 @@ def _queue_entry(pending: PendingLaunch, now: datetime) -> dict[str, Any]:
         "loop_args": list(options.loop_args),
         "commit": options.commit,
         "commit_given": pending.commit_given,
+        "max_price_usd": options.max_price,
         "relaunches": pending.relaunches,
         "reserved_usd": pending.reserved_usd,
         "queued_at": iso(now),
@@ -274,6 +279,7 @@ class Launches:
             "size": options.size,
             "hours": options.hours,
             "loop_args": list(options.loop_args),
+            "max_price_usd": options.max_price,
             "relaunches": relaunches,
             "offers": [offer_json(offer) for offer in plan.offers],
             "reservation": {
@@ -473,21 +479,20 @@ class Launches:
         return cloud.same_size(cloud.running_hosts(self.aws, regions), size)
 
     def _launch_queued(self, job: Job, entry: dict[str, Any], commit: str) -> None:
-        """Plan a launch taken from the queue again and start it, if its reservation is at most
-        the one confirmed and it fits the limits now."""
+        """Plan a launch taken from the queue again and start it, if it fits the limits now and,
+        without a spot bid, its reservation is at most the one confirmed; with a bid, the plan
+        has only offers at or below it, and they start at their price now."""
         options = _queued_options(self.stack, entry, commit)
-        confirmed = entry.get("reserved_usd")
-        if not isinstance(confirmed, int | float) or isinstance(confirmed, bool):
+        reserved = entry.get("reserved_usd")
+        confirmed = float(reserved) if _is_number(reserved) else None
+        if confirmed is None:
             raise DashboardError("the queued launch has no confirmed reservation")
         job.lines.append(f"queued at {entry.get('queued_at')}, commit {commit}")
         now = self.clock()
         plan = cloud.plan_run(options, self.aws, now, job.lines.append)
-        offers = within_reservation(plan.offers, options, confirmed)
-        if not offers:
-            usd = cloud.reserve(plan.offers[0], options).usd
-            above = f"the reservation at the start, {usd:.2f} USD, is above the one confirmed"
-            raise DashboardError(f"{above}, {confirmed:.2f} USD: plan again")
-        cloud.start_host(options, self.aws, now, replace(plan, offers=offers), job.lines.append)
+        if options.max_price is None:
+            plan = replace(plan, offers=_confirmed_offers(plan.offers, options, confirmed))
+        cloud.start_host(options, self.aws, now, plan, job.lines.append)
         job.run_id = cloud.host_run_id(now, options.size, options.commit)
         self.states.update(job.run_id, relaunches=entry.get("relaunches", 0), used=0)
 
@@ -593,11 +598,29 @@ def _relaunch_pending(run: runs.Run, settings: dict[str, Any]) -> bool:
     return not any(settings.get(key) for key in ("relaunched_as", "gave_up", "stop_requested_at"))
 
 
+def _is_number(value: Any) -> TypeGuard[int | float]:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _confirmed_offers(
+    offers: Sequence[cloud.Offer], options: cloud.RunOptions, confirmed: float
+) -> tuple[cloud.Offer, ...]:
+    """The offers of a queued launch without a spot bid whose reservation is at most the one
+    confirmed; a refusal if there is none."""
+    kept = within_reservation(offers, options, confirmed)
+    if not kept:
+        usd = cloud.reserve(offers[0], options).usd
+        above = f"the reservation at the start, {usd:.2f} USD, is above the one confirmed"
+        raise DashboardError(f"{above}, {confirmed:.2f} USD: plan again")
+    return kept
+
+
 def _queued_options(
     stack: cloud.RunOptions, entry: dict[str, Any], commit: str
 ) -> cloud.RunOptions:
     """The options of a queued launch, refused if its entry is not one a dashboard wrote."""
     size, hours, loop_args = entry.get("size"), entry.get("hours"), entry.get("loop_args")
+    bid = entry.get("max_price_usd")
     if (
         not isinstance(size, int)
         or not isinstance(hours, int | float)
@@ -605,8 +628,17 @@ def _queued_options(
         or not all(isinstance(arg, str) for arg in loop_args)
     ):
         raise DashboardError("the queued launch has no size, hours or loop arguments")
+    if bid is not None and (not _is_number(bid) or cloud.spot_bid(float(bid)) != bid):
+        raise DashboardError(f"the queued launch has no valid spot bid: {bid!r}")
     cloud.host_loop_options(loop_args)
-    return replace(stack, commit=commit, hours=float(hours), loop_args=tuple(loop_args), size=size)
+    return replace(
+        stack,
+        commit=commit,
+        hours=float(hours),
+        loop_args=tuple(loop_args),
+        size=size,
+        max_price=None if bid is None else float(bid),
+    )
 
 
 def _failed_try(

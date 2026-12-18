@@ -140,6 +140,7 @@ export function plan(changes: Partial<Plan> = {}): Plan {
     hours: 18,
     loop_args: ["--size", "9", "--promotions", "1"],
     relaunches: 3,
+    max_price_usd: null,
     offers: [],
     reservation: {
       usd: 3.61,

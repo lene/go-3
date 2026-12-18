@@ -17,6 +17,7 @@ import pytest
 from go3d_training import runs
 from go3d_training.cloud import (
     ACTIVE_STATES,
+    BID_REFUSAL,
     OVERHEAD_USD_PER_HOUR,
     RUN_TAG,
     TERMINATE_TARGET,
@@ -44,6 +45,8 @@ from go3d_training.cloud import (
     read_limits,
     relaunch_claim_key,
     request_stop,
+    reserve,
+    spot_bid,
     stop_marker_key,
     survey_region,
     user_data,
@@ -995,6 +998,116 @@ def test_a_dry_run_writes_and_launches_nothing(aws, capsys) -> None:
     assert not aws.operations("run-instances")
     assert not aws.operations("create-security-group")
     assert aws.objects == objects
+
+
+# the spot bid
+
+
+def bid_prices(aws: FakeAws) -> None:
+    """Offers at 0.50, 0.60 and 0.80 USD/h."""
+    aws.prices = {
+        "eu-central-1": [("g6.xlarge", "a", "0.8000")],
+        "us-east-1": [("g6.xlarge", "a", "0.5000")],
+        "us-west-2": [("g4dn.xlarge", "a", "0.6000")],
+    }
+
+
+def bid_args(bid: str, hours: str = "9") -> list[str]:
+    return ["--max-price", bid, *launch_args(hours)]
+
+
+def test_without_a_bid_the_max_price_is_the_price_times_the_factor(aws) -> None:
+    bid_prices(aws)
+    options = parse_options(launch_args())
+    assert options.max_price is None
+    plan = plan_run(options, aws, NOW, lambda line: None)
+    assert [o.price for o in plan.offers] == [0.5, 0.6, 0.8]
+    assert reserve(plan.offers[0], options).max_price == pytest.approx(0.6)
+
+
+def test_a_bid_leaves_out_the_dearer_offers_and_is_the_reservation_of_each(aws) -> None:
+    bid_prices(aws)
+    options = parse_options(bid_args("0.65"))
+    lines: list[str] = []
+    plan = plan_run(options, aws, NOW, lines.append)
+    assert [o.price for o in plan.offers] == [0.5, 0.6]
+    assert {reserve(o, options).max_price for o in plan.offers} == {0.65}
+    output = "\n".join(lines)
+    assert "spot bid 0.6500 USD/h" in output
+    assert "at 0.6500 USD/h spot max" in output
+
+
+def test_a_launch_with_a_bid_bids_it_and_records_it(aws) -> None:
+    bid_prices(aws)
+    run(aws, *bid_args("0.65"))
+    assert request(aws)["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"] == "0.6500"
+    [entry] = ledger_entries(aws)
+    assert entry["max_price_usd"] == 0.65
+    assert entry["spot_price_usd"] == 0.5
+    assert entry["reserved_usd"] == pytest.approx((9 + GRACE_HOURS) * (0.65 + OVERHEAD), abs=1e-4)
+    an_hour_in = runs.cloud_run(entry, None, "running", NOW + timedelta(hours=1))
+    assert an_hour_in.cost_usd == pytest.approx(0.65 + OVERHEAD, abs=1e-6)
+
+
+def test_a_bid_below_every_offer_is_refused_and_writes_nothing(aws, capsys) -> None:
+    bid_prices(aws)
+    assert run_failing(aws, *bid_args("0.4")) == 1
+    error = capsys.readouterr().err
+    expected = "no spot offer at or below the bid of 0.4000 USD/h; the cheapest is 0.5000 USD/h"
+    assert expected in error
+    assert not aws.operations("run-instances")
+    assert LEDGER not in aws.objects
+
+
+def test_an_offer_at_the_bid_is_kept(aws) -> None:
+    bid_prices(aws)
+    plan = plan_run(parse_options(bid_args("0.5")), aws, NOW, lambda line: None)
+    assert [o.price for o in plan.offers] == [0.5]
+
+
+def test_a_bid_over_the_run_limit_is_refused_and_writes_nothing(aws, capsys) -> None:
+    bid_prices(aws)
+    assert run_failing(aws, *bid_args("1.5")) == 1
+    error = capsys.readouterr().err
+    assert "at 1.5000 USD/h spot max" in error
+    assert "per-run limit of 10.00 USD" in error
+    assert not aws.operations("run-instances")
+    assert LEDGER not in aws.objects
+
+
+@pytest.mark.parametrize("bid", ["abc", "0", "-1", "nan", "inf", "0.00001", ""])
+def test_a_bid_that_is_no_number_above_0_is_refused(aws, bid: str, capsys) -> None:
+    assert run_failing(aws, *bid_args(bid)) == 2
+    assert BID_REFUSAL in capsys.readouterr().err
+    assert aws.calls == []
+
+
+def test_a_sub_cent_bid_is_rounded_down_to_a_hundredth_of_a_cent(aws) -> None:
+    bid_prices(aws)
+    assert parse_options(bid_args("0.654321")).max_price == 0.6543
+    run(aws, *bid_args("0.654321"))
+    assert request(aws)["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"] == "0.6543"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (0.65, 0.65),
+        (0.6543, 0.6543),
+        (0.654399, 0.6543),
+        (2, 2.0),
+        (0, None),
+        (-1, None),
+        (0.00009, None),
+        (float("nan"), None),
+        (float("inf"), None),
+        (1e308, None),
+    ],
+)
+def test_a_spot_bid_is_a_finite_number_above_0_rounded_down(
+    value: float, expected: float | None
+) -> None:
+    assert spot_bid(value) == expected
 
 
 def test_the_staging_stack_has_its_own_names(aws) -> None:

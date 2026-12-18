@@ -40,6 +40,14 @@ describe("api", () => {
     });
   });
 
+  it("sends the spot bid of a launch as max_price_usd", async () => {
+    const calls: Call[] = [];
+    const api = new Api(fakeFetch(200, { plan_id: "p" }, calls));
+    const form = { commit: "", size: 9, hours: 18, loop_args: "", relaunches: 0, max_price_usd: 0.65 };
+    await api.plan(form);
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual(form);
+  });
+
   it("names each endpoint", async () => {
     const calls: Call[] = [];
     const api = new Api(fakeFetch(200, {}, calls));

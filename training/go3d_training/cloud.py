@@ -62,6 +62,9 @@ DEFAULT_REPOSITORY = "https://github.com/lene/go-3.git"
 # the host, paid for with a higher reservation
 DEFAULT_PRICE_FACTOR = 1.2
 TOP_OFFERS = 5
+# a spot bid is kept to a hundredth of a cent, like the max price that AWS is given
+BID_STEPS_PER_USD = 10_000
+BID_REFUSAL = "the spot bid must be a number above 0"
 
 # Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 24.04): NVIDIA driver, CUDA 13
 AMI_PARAMETER = (
@@ -172,6 +175,8 @@ class RunOptions:
     stack_region: str = DEFAULT_STACK_REGION
     repository: str = DEFAULT_REPOSITORY
     price_factor: float = DEFAULT_PRICE_FACTOR
+    # the spot bid in USD/h: the max price of every offer, and none dearer is tried
+    max_price: float | None = None
     profile: str | None = None
     dry_run: bool = False
 
@@ -420,6 +425,26 @@ def ranked(surveys: Iterable[Survey]) -> list[Offer]:
 def max_price(price: float, factor: float) -> float:
     """The spot max price for the current `price`, rounded up to a hundredth of a cent."""
     return math.ceil(round(price * factor * 10_000, 6)) / 10_000
+
+
+def spot_bid(value: float) -> float | None:
+    """`value` as a spot bid in USD/h, rounded down to a hundredth of a cent; None if it is not
+    a finite number above 0 then."""
+    steps = round(value * BID_STEPS_PER_USD, 6)
+    if not 0 < steps < math.inf:
+        return None
+    return math.floor(steps) / BID_STEPS_PER_USD or None
+
+
+def under_bid(offers: Sequence[Offer], bid: float | None) -> list[Offer]:
+    """The offers at or below the spot bid, all of them without one; a refusal if none is."""
+    if bid is None:
+        return list(offers)
+    kept = [offer for offer in offers if offer.price <= bid]
+    if not kept:
+        cheapest = f"the cheapest is {min(o.price for o in offers):.4f} USD/h"
+        raise CloudError(f"no spot offer at or below the bid of {bid:.4f} USD/h; {cheapest}")
+    return kept
 
 
 def check_limits(reservation: Reservation, limits: Limits, month_usd: float) -> None:
@@ -843,9 +868,11 @@ class Run:
 
 
 def reserve(offer: Offer, options: RunOptions) -> Reservation:
-    """The reservation of `offer` up to its termination by the schedule, after the deadline."""
+    """The reservation of `offer` up to its termination by the schedule, after the deadline: at
+    the spot bid, or without one at the offer's price times the price factor."""
     hours = options.hours + TERMINATE_GRACE / timedelta(hours=1)
-    return Reservation(hours, max_price(offer.price, options.price_factor))
+    bid = options.max_price
+    return Reservation(hours, max_price(offer.price, options.price_factor) if bid is None else bid)
 
 
 def survey(aws: Aws, regions: Sequence[str], now: datetime) -> list[Survey]:
@@ -874,9 +901,10 @@ def plan_run(
     out: Writer = _stdout,
     queue_ok: bool = False,
 ) -> Plan:
-    """The usable offers, if no training host of the run's size runs and the limits allow the
-    cheapest one. With `queue_ok`, a running host of the size is no refusal but the plan's
-    `busy`, for a launch that waits for it to end (the dashboard's queue)."""
+    """The usable offers, at or below the spot bid if there is one, if no training host of the
+    run's size runs and the limits allow the cheapest one. With `queue_ok`, a running host of
+    the size is no refusal but the plan's `busy`, for a launch that waits for it to end (the
+    dashboard's queue)."""
     account = account_id(aws, options)
     bucket = model_bucket(account, options)
     limits = read_limits(aws, options)
@@ -890,6 +918,9 @@ def plan_run(
     if not offers:
         excluded = sorted({reason for survey in surveys for reason in survey.exclusions})
         raise CloudError("no usable spot offer; excluded:\n  " + "\n  ".join(excluded))
+    offers = under_bid(offers, options.max_price)
+    if options.max_price is not None:
+        out(f"{PROGRAM}: spot bid {options.max_price:.4f} USD/h: no dearer offer is tried")
     for line in offers_text(offers, surveys):
         out(line)
     key = ledger_key(now)
@@ -1236,6 +1267,16 @@ def _positive_float(text: str) -> float:
     return value
 
 
+def _spot_bid(text: str) -> float:
+    try:
+        bid = spot_bid(float(text))
+    except ValueError:
+        bid = None
+    if bid is None:
+        raise argparse.ArgumentTypeError(f"{text}: {BID_REFUSAL}")
+    return bid
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROGRAM,
@@ -1255,6 +1296,11 @@ def _parser() -> argparse.ArgumentParser:
         type=_positive_float,
         default=DEFAULT_PRICE_FACTOR,
         help="the spot max price over the current price",
+    )
+    parser.add_argument(
+        "--max-price",
+        type=_spot_bid,
+        help="the spot bid in USD/h, instead of --price-factor: no dearer offer is tried",
     )
     parser.add_argument("--profile", help="the AWS CLI profile (default: the default chain)")
     parser.add_argument(
