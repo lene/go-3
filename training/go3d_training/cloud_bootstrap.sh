@@ -58,6 +58,9 @@ PUSH_SECONDS=60
 # the watcher
 STATUS_SECONDS=60
 GPU_SECONDS=10
+# a clone that fails (GitHub answers 503 now and then) is tried again, CLONE_TRIES times in all
+CLONE_TRIES=3
+CLONE_RETRY_SECONDS=${GO3D_CLONE_RETRY_SECONDS:-30}
 UV_VERSION=0.13.7
 JDK_PACKAGE=openjdk-21-jdk-headless
 # ONNX Runtime GPU 1.32 (build.sbt) loads CUDA 13, which the AMI has, and cuDNN 9
@@ -331,8 +334,16 @@ install_uv() {
 }
 
 clone() {
-  git clone --quiet "$REPOSITORY" "$CHECKOUT" &&
-    git -C "$CHECKOUT" checkout --quiet --detach "$COMMIT"
+  local try code
+  for ((try = 1; ; try++)); do
+    git clone --quiet "$REPOSITORY" "$CHECKOUT" && break
+    code=$?
+    rm -rf "$CHECKOUT"
+    if [ "$try" -ge "$CLONE_TRIES" ]; then return "$code"; fi
+    log "the clone failed (exit code $code), cloning again in $CLONE_RETRY_SECONDS s"
+    sleep "$CLONE_RETRY_SECONDS"
+  done
+  git -C "$CHECKOUT" checkout --quiet --detach "$COMMIT"
 }
 
 # the sbt launcher of the version that the build names

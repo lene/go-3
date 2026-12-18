@@ -648,7 +648,8 @@ of its region's default VPC (no ingress, created by `cloud-run` if missing) and 
 `aws ssm start-session --target <instance>` gives a shell. Its user data
 (`go3d_training/cloud_bootstrap.sh`) first arms the deadline, `--hours` after the launch, with
 `shutdown`, and powers off at once if that fails. Then it installs the JDK, cuDNN 9 if the AMI
-lacks it, uv and sbt, clones the repository at the commit, pulls `s3://<bucket>/<size>/` into
+lacks it, uv and sbt, clones the repository at the commit (three tries 30 s apart, as GitHub
+answers 503 now and then), pulls `s3://<bucket>/<size>/` into
 `models/<size>/`, pulls the state of an earlier run of the size (below), builds the engine's
 launcher once (`sbt engine/stage`, the only sbt run of the host), syncs the training environment
 and runs `promotion-loop ... --bucket <bucket> --engine <launcher> --host-syncs-state`. S3 calls go to the bucket's

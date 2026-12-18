@@ -1432,8 +1432,11 @@ STATE = f"s3://{BUCKET}/training/state/5"
 STUBS = {
     # every stub logs its call; git, uv, aws and curl act as far as the script needs; the loop of
     # the clone has --log unless FAKE_OLD_LOOP, and with FAKE_NEW_LOOP also --engine and the
-    # status writer
-    "git": 'if [ "$1" = clone ]; then mkdir -p "$4/project" "$4/training/go3d_training";'
+    # status writer; the first FAKE_CLONE_FAILS clones fail, leaving a partial checkout
+    "git": 'clones=$(grep -c "^git clone" "$CALLS");'
+    ' if [ "$1" = clone ] && [ "$clones" -le "${FAKE_CLONE_FAILS:-0}" ]; then'
+    ' mkdir -p "$4/partial"; echo "error: RPC failed; HTTP 503" >&2; exit 128; fi;'
+    ' if [ "$1" = clone ]; then mkdir -p "$4/project" "$4/training/go3d_training";'
     ' echo sbt.version=1.13.1 > "$4/project/build.properties";'
     ' [ -n "${FAKE_OLD_LOOP:-}" ] || echo \'"--log",\' > "$4/training/go3d_training/loop.py";'
     ' code="$4/training/go3d_training"; if [ -n "${FAKE_NEW_LOOP:-}" ]; then'
@@ -2060,6 +2063,24 @@ def test_bootstrap_ends_when_cudnn_cannot_be_installed(host: Path) -> None:
     calls, log = bootstrap(host, in_an_hour(), FAKE_NO_CUDNN="1", FAKE_DPKG_EXIT="1")
     assert log.rstrip().endswith("failed: installing cuDNN 9, exit code 1")
     assert not any("libcudnn9-cuda-13" in call for call in calls)
+    assert calls[-1] == "poweroff"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_clones_again_after_a_failed_clone(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), FAKE_CLONE_FAILS="2", GO3D_CLONE_RETRY_SECONDS="0")
+    assert sum(call.startswith("git clone") for call in calls) == 3
+    assert log.count("the clone failed (exit code 128), cloning again in 0 s") == 2
+    assert not (host / "work" / "go-3" / "partial").exists()
+    assert log.rstrip().endswith("done: promotion-loop finished")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_ends_when_every_clone_fails(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), FAKE_CLONE_FAILS="9", GO3D_CLONE_RETRY_SECONDS="0")
+    assert sum(call.startswith("git clone") for call in calls) == 3
+    assert "failed: cloning https://github.com/lene/go-3.git at" in log
+    assert not any(call.startswith("uv run") for call in calls)
     assert calls[-1] == "poweroff"
 
 
