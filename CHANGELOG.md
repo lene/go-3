@@ -4,6 +4,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.87] - 2026-12-18
+
+### Added
+
+- The dashboard's Month panel edits the monthly limit: the dashboard writes the SSM parameter
+  `/go3d<suffix>/training/month-limit-usd`, which `cloud-run` reads too, if the value is a number
+  of at least the per-run limit and of what the month counts already, and shows the reason
+  otherwise (#271).
+
+### Changed
+
+- Terraform sets only the first value of the monthly limit (`ignore_changes`), so an apply keeps
+  the limit set on the dashboard; `training_month_limit_usd` is that first value (#271).
+
 ## [0.7.86] - 2026-12-17
 
 ### Changed

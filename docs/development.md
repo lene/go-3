@@ -546,10 +546,11 @@ Before it launches, `cloud-run`
   whose reservation is over the per-run limit, or that takes this month's cost over the monthly
   limit. The limits are the SSM parameters `/go3d/training/run-limit-usd` and
   `/go3d/training/month-limit-usd` (Terraform variables `training_run_limit_usd`, 10, and
-  `training_month_limit_usd`, 30); the month's cost comes from the ledger
-  `training/ledger/<yyyy-mm>.jsonl` in the model bucket, with no billing lag. Lines are only
-  ever appended to it: a run's entry, with its `reserved_usd`, before the launch, and a
-  settlement `{"run_id", "settled_usd", "settled_at"}` once the run's cost is known. A
+  `training_month_limit_usd`, 30). The monthly limit is edited on the training dashboard
+  (below): Terraform sets only its first value and ignores later changes. The month's cost comes
+  from the ledger `training/ledger/<yyyy-mm>.jsonl` in the model bucket, with no billing lag.
+  Lines are only ever appended to it: a run's entry, with its `reserved_usd`, before the launch,
+  and a settlement `{"run_id", "settled_usd", "settled_at"}` once the run's cost is known. A
   settlement settles the latest entry of its run above it, and the latest settlement counts.
   The month's cost (`cloud.month_cost`, the one figure that both `cloud-run` and the training
   dashboard check and show) counts a settled entry at its settled cost and any other at its full
@@ -709,6 +710,11 @@ What the page does, through `cloud.py`:
   reservation is at most the one confirmed, within the limits as the ledger has them then.
   Otherwise the launch is a failed job with the reason, and the entry does not return. Queued
   launches start only while a dashboard runs; `cloud-run` refuses a busy size as before.
+- Monthly limit: the Month panel sets the SSM parameter `/go3d<suffix>/training/month-limit-usd`
+  (`ssm put-parameter --overwrite`) in the stack's region, which `cloud-run`, plans and queued
+  launches read. The dashboard refuses a value that is not a number, or that is below the per-run
+  limit or what the month counts already (settled plus reserved, rounded up to a cent), and
+  writes nothing then; after a write the panel and the next plan show the new limit at once.
 - Stop: a cloud run's stop marker (above); 3 minutes after it, a host that has not logged the stop
   is named with the command to terminate it by hand (which loses the state since its last push).
   A local run gets TERM to its process group. Both go on from there in the next run.

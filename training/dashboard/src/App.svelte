@@ -72,7 +72,11 @@
     refreshJobs();
     refreshGenerations();
     refreshTests();
-    load("month", () => api.month(), (value) => (month = value));
+    refreshMonth();
+  }
+
+  function refreshMonth() {
+    return load("month", () => api.month(), (value) => (month = value));
   }
 
   async function stopTest(jobId: string) {
@@ -162,6 +166,6 @@
 
   <div class="row">
     <PricesPanel {api} />
-    <MonthPanel {month} error={errors.month ?? null} />
+    <MonthPanel {api} {month} error={errors.month ?? null} onsaved={refreshMonth} />
   </div>
 </main>

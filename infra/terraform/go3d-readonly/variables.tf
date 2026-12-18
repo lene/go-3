@@ -224,7 +224,7 @@ variable "training_run_limit_usd" {
 }
 
 variable "training_month_limit_usd" {
-  description = "Most that the cloud-run training runs launched in one calendar month (UTC) may reserve together, in USD."
+  description = "First value of the monthly limit, the most that the cloud-run training runs of one calendar month (UTC) may cost together, in USD; the training dashboard edits it from then on, and Terraform ignores later changes."
   type        = number
   default     = 30
 
