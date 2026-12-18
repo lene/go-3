@@ -189,7 +189,21 @@ instance role and profile `go3d-training` (the model bucket and SSM Session Mana
 terminate it after its deadline, and the per-run and monthly cost limits as SSM parameters
 (Terraform sets the monthly limit's first value only and ignores later changes: the training
 dashboard edits it). The hosts and their schedules are one-off, in whatever region is cheapest,
-made by the operator's `cloud-run`, not by Terraform.
+made by the operator's `cloud-run`, not by Terraform. A loop on the operator's machine with
+`--bucket` (every one the training dashboard starts) pulls and pushes `training/state/<size>/`
+with the same rules as a host, and one run per size holds across local and cloud runs.
+
+The public training status page has a bucket of its own (`infra/terraform/go3d-readonly/status.tf`),
+`go3d-status-<random suffix>`, without the account id in its name or URL: its objects under
+`status/` are public-read through its bucket policy (`s3:GetObject` only; ACLs stay blocked,
+`BucketOwnerEnforced`, TLS only, SSE-S3) and served over S3's HTTPS endpoint, with no website
+hosting and no CloudFront (output `status_page_url`). Terraform uploads the static page
+`status/index.html`; the training hosts' role may only `s3:PutObject` under `status/` (their
+size's `status/<size>.json`), and the training dashboard writes `status/month.json` and the
+status of local runs with the operator's profile. Its name is the SSM parameter
+`/go3d/training/status-bucket`, which `cloud-run` passes to each host. The model bucket keeps its
+full public access block. An account-level S3 Block Public Access setting would refuse the
+bucket policy at the apply.
 
 ### S3 Lifecycle Policy
 

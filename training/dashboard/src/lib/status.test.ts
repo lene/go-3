@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+// the public status page, which Terraform uploads to the status bucket (status.tf)
+import page from "../../../../infra/terraform/go3d-readonly/status/index.html?raw";
+
+interface Element {
+  innerHTML: string;
+}
+
+interface StatusPage {
+  SIZES: number[];
+  sizeCard(size: number, status: unknown): string;
+  monthCard(month: unknown): string;
+  render(
+    fetcher: (name: string) => Promise<Response>,
+    sizes: Element,
+    month: Element,
+  ): Promise<void>;
+}
+
+/** The page's script, run without a document, as the functions it renders with. */
+function statusPage(): StatusPage {
+  const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
+  expect(scripts).toHaveLength(1);
+  const root: { go3dStatus?: StatusPage } = {};
+  new Function("globalThis", scripts[0])(root);
+  if (root.go3dStatus === undefined) throw new Error("the page's script defines no go3dStatus");
+  return root.go3dStatus;
+}
+
+const RUNNING = {
+  size: 5,
+  updated: "2026-12-18T17:00:00Z",
+  state: "running",
+  stage: "self-play of generation 3, batch 2",
+  progress: { done: 40, total: 200, unit: "games" },
+  started: "2026-12-18T15:00:00Z",
+  elapsed_seconds: 7500,
+  deadline: "2026-12-19T00:00:00Z",
+  latest_generation: 3,
+  promotion: { wins: 61, games: 100 },
+};
+
+const MONTH = { month: "2026-12", counted_usd: 12.5, limit_usd: 30, as_of: "2026-12-18T17:01:00Z" };
+
+describe("the status page", () => {
+  it("loads no external script, style or font", () => {
+    expect(page).not.toMatch(/<script[^>]*\ssrc=/);
+    expect(page).not.toMatch(/<link[^>]*stylesheet/);
+    expect(page).not.toMatch(/https?:\/\//);
+  });
+
+  it("renders a size's run and its latest generation", () => {
+    const card = statusPage().sizeCard(5, RUNNING);
+    for (const text of [
+      "Size 5",
+      "running",
+      "self-play of generation 3, batch 2",
+      "40 of 200 games",
+      "2026-12-18 15:00 UTC",
+      "2 h 05 min",
+      "2026-12-19 00:00 UTC",
+      "3 (won 61 of 100 games)",
+    ]) {
+      expect(card).toContain(text);
+    }
+  });
+
+  it("renders a size before its first promotion", () => {
+    const card = statusPage().sizeCard(7, { ...RUNNING, latest_generation: 0, promotion: null });
+    expect(card).toContain("0 (no promotion yet)");
+  });
+
+  it("escapes what the files hold", () => {
+    const card = statusPage().sizeCard(5, { ...RUNNING, stage: "<img src=x>" });
+    expect(card).not.toContain("<img");
+    expect(card).toContain("&#60;img");
+  });
+
+  it("renders the month against its limit", () => {
+    const card = statusPage().monthCard(MONTH);
+    for (const text of ["2026-12", "12.50 USD", "30.00 USD", "2026-12-18 17:01 UTC"]) {
+      expect(card).toContain(text);
+    }
+  });
+
+  it("shows no data for a missing file, per size and for the month", async () => {
+    const status = statusPage();
+    const files: Record<string, unknown> = { "5.json": RUNNING, "month.json": MONTH };
+    const asked: string[] = [];
+    const fetcher = async (name: string) => {
+      asked.push(name);
+      return name in files
+        ? new Response(JSON.stringify(files[name]))
+        : new Response("<Error>NoSuchKey</Error>", { status: 403 });
+    };
+    const sizes = { innerHTML: "" };
+    const month = { innerHTML: "" };
+    await status.render(fetcher, sizes, month);
+    expect(asked.sort()).toEqual(["5.json", "7.json", "9.json", "month.json"]);
+    const cards = sizes.innerHTML.split("</article>").filter((card) => card);
+    expect(cards).toHaveLength(3);
+    expect(cards[0]).toContain("self-play of generation 3, batch 2");
+    expect(cards[1]).toContain("no data");
+    expect(cards[2]).toContain("no data");
+    expect(month.innerHTML).toContain("12.50 USD");
+
+    await status.render(async () => Promise.reject(new Error("offline")), sizes, month);
+    expect(month.innerHTML).toContain("no data");
+  });
+});

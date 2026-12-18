@@ -38,6 +38,16 @@ output "model_bucket_name" {
   value       = aws_s3_bucket.models.bucket
 }
 
+output "status_bucket_name" {
+  description = "S3 bucket of the public training status page, public-read under status/."
+  value       = aws_s3_bucket.status.bucket
+}
+
+output "status_page_url" {
+  description = "HTTPS URL of the public training status page."
+  value       = "https://${aws_s3_bucket.status.bucket_regional_domain_name}/${aws_s3_object.status_page.key}"
+}
+
 output "training_instance_profile_name" {
   description = "Instance profile of the cloud-run training hosts."
   value       = aws_iam_instance_profile.training.name

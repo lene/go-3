@@ -15,6 +15,9 @@ the local run logs (`runs/`) and the local store, and acts through `cloud.py`:
   most the one confirmed and it still fits the limits;
 - a cloud run stops through its stop marker, which its host sees within a minute; a local run
   stops with TERM to its process group; both go on from there in the next run;
+- a local run gets the model bucket, so it pulls and pushes its size's state there and publishes
+  its promotions like a host; one run per size, local or cloud: a local start of a size whose
+  cloud run runs is refused, and so is a cloud plan of a size that runs locally;
 - a reclaimed cloud run, one whose log has the spot interruption line, is relaunched with the
   commit, hours and loop arguments of its ledger entry up to the number of relaunches the page
   set for it, by a watcher in this process: it works only while the dashboard runs. Without
@@ -23,7 +26,9 @@ the local run logs (`runs/`) and the local store, and acts through `cloud.py`:
   refresh for 40 minutes is taken over. The watcher also settles each cloud run that ended in
   the ledger, with its cost: its elapsed time at its max price plus the overhead;
 - the monthly limit is written to its SSM parameter, which `cloud-run` reads too, if it is at least
-  the per-run limit and what the month counts already; Terraform sets only its first value.
+  the per-run limit and what the month counts already; Terraform sets only its first value;
+- the watcher writes the public status (`status.py`) of each size whose latest run is local, and
+  the month's, to the status bucket.
 
 What the dashboard keeps of a cloud run (its relaunches, tries and stop request) is in the
 bucket, `training/control/<run id>/state.json`, so every dashboard on every checkout sees the
@@ -61,7 +66,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from go3d_training import cloud, loop, runs
+from go3d_training import cloud, loop, runs, status
 from go3d_training.evaluation import (
     MAX_GAMES,
     MAX_SIMULATIONS,
@@ -103,6 +108,7 @@ SETTINGS_FILE = "dashboard.json"
 LOCK_FILE = ".dashboard.lock"
 LIMITS_SECONDS = 300
 LIMITS_KEY = "limits"
+STATUS_BUCKET_KEY = "status-bucket"
 LOG_TAIL_LINES = 200
 # a host that has not logged the stop this long after its marker ignores it
 STOP_NOTICE = timedelta(minutes=3)
@@ -189,6 +195,10 @@ class Dashboard:
             lambda ref: self.github(config.stack.repository, ref),
         )
         self.limits: TtlCache[cloud.Limits] = TtlCache(clock, LIMITS_SECONDS)
+        self.status_bucket: TtlCache[str | None] = TtlCache(clock, LIMITS_SECONDS)
+        self.status = status.StatusWriter(
+            aws, self._status_bucket, config.stack.stack_region, clock
+        )
         self.price_state: dict[str, Any] | None = None
         self.prices_lock = threading.Lock()
         self.local_lock = threading.Lock()
@@ -232,7 +242,38 @@ class Dashboard:
         return self.launches.work_once(timeout)
 
     def watch(self) -> None:
-        self.launches.watch()
+        """The launches' watcher, then the public status of the local runs and the month."""
+        try:
+            self.launches.watch()
+        finally:
+            self.publish_status()
+
+    def publish_status(self) -> None:
+        """Write the status of each size whose latest run is local, and the month's, to the
+        status bucket; a write that fails is reported, and the watcher goes on."""
+        try:
+            now = self.clock()
+            found = [run for run, _ in self.sources.cloud_runs()] + self.sources.local_runs()
+            for size, run in status.latest_local_runs(found).items():
+                match_log = self._local_match_log(run)
+                public = status.size_status(size, status.run_status(run), match_log, now)
+                self.status.write(status.status_key(size), public)
+            ledger = self.bucket().read(cloud.ledger_key(now)) or ""
+            limits = self._limits()
+            month = status.month_status(cloud.month_cost(ledger), limits, now)
+            self.status.write(status.MONTH_KEY, month)
+        except (cloud.CloudError, OSError) as error:
+            print(f"{PROGRAM}: the public status cannot be written: {error}", file=sys.stderr)
+
+    def _limits(self) -> cloud.Limits:
+        stack = self.config.stack
+        return self.limits.get(LIMITS_KEY, lambda: cloud.read_limits(self.aws, stack))
+
+    def _status_bucket(self) -> str | None:
+        stack = self.config.stack
+        return self.status_bucket.get(
+            STATUS_BUCKET_KEY, lambda: cloud.status_bucket(self.aws, stack)
+        )
 
     def runs_view(self) -> dict[str, Any]:
         now = self.clock()
@@ -300,8 +341,7 @@ class Dashboard:
         now = self.clock()
         key = cloud.ledger_key(now)
         ledger = self.bucket().read(key) or ""
-        stack = self.config.stack
-        limits = self.limits.get(LIMITS_KEY, lambda: cloud.read_limits(self.aws, stack))
+        limits = self._limits()
         # the figure of the one limit check, cloud.check_limits
         cost = cloud.month_cost(ledger)
         return {
@@ -436,9 +476,15 @@ class Dashboard:
         return self.run_states.update(run_id, relaunches=count)
 
     def start_local(self, form: dict[str, Any]) -> dict[str, Any]:
+        """Start a local loop with the model bucket, so that it goes on from the size's state
+        there, pushes its own and publishes its promotions like a host; refused while a local
+        run or a cloud run of the size runs."""
         size, args = _loop_args(form)
-        if _parsed_loop_args(args).log is not None:
+        parsed = _parsed_loop_args(args)
+        if parsed.log is not None:
             raise DashboardError("the dashboard gives the run log: leave --log out")
+        if parsed.bucket is not None:
+            raise DashboardError("the dashboard gives the model bucket: leave --bucket out")
         # the lock and the started pid cover a loop that has not written its pid line yet
         with self.local_lock:
             started = self.local_pid
@@ -447,11 +493,32 @@ class Dashboard:
                 running.append(f"pid {started}")
             if running:
                 raise DashboardError(f"a local run is running already: {', '.join(running)}")
+            cloud_runs = [run for run, _ in self.sources.cloud_runs() if run.running]
+            busy = [_cloud_run_text(run) for run in cloud_runs if run.size == size]
+            if busy:
+                raise DashboardError(f"size {size} runs in the cloud: {'; '.join(busy)}")
+            bucket = self.bucket()
             now = self.clock()
             log = loop.default_log(self.config.runs, now, size).resolve()
-            command = [sys.executable, "-m", "go3d_training.loop", *args, "--log", str(log)]
-            self.local_pid = self.processes.start(command, TRAINING_DIR, log)
+            command = [
+                *(sys.executable, "-m", "go3d_training.loop", *args),
+                *("--bucket", bucket.name, "--log", str(log)),
+            ]
+            environment = _aws_environment(self.config.stack)
+            self.local_pid = self.processes.start(command, TRAINING_DIR, log, environment)
         return {"run_id": log.stem, "pid": self.local_pid}
+
+
+def _cloud_run_text(run: runs.Run) -> str:
+    host = f", host {run.instance_id}" if run.instance_id else ""
+    return f"run {run.run_id} ({run.outcome}{host})"
+
+
+def _aws_environment(stack: cloud.RunOptions) -> dict[str, str]:
+    """What a local loop's AWS calls need besides this process's environment: the dashboard's
+    profile, and the stack's region, that of the model bucket."""
+    region = {"AWS_REGION": stack.stack_region, "AWS_DEFAULT_REGION": stack.stack_region}
+    return {**region, **({"AWS_PROFILE": stack.profile} if stack.profile else {})}
 
 
 def dashboard_id(runs_dir: Path) -> str:

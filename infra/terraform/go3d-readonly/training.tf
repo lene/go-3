@@ -66,6 +66,13 @@ data "aws_iam_policy_document" "training_models" {
     actions   = ["s3:DeleteObject"]
     resources = ["${aws_s3_bucket.models.arn}/${local.training_state_prefix}"]
   }
+
+  # the size's public status, on every upload of the log (status.tf)
+  statement {
+    sid       = "WriteStatus"
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.status.arn}/${local.status_prefix}/*"]
+  }
 }
 
 resource "aws_iam_role_policy" "training_models" {

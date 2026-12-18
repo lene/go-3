@@ -2,6 +2,7 @@ import http.client
 import io
 import json
 import os
+import re
 import shlex
 import signal
 import socket
@@ -10,12 +11,14 @@ import sys
 import threading
 import time
 import urllib.error
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from test_cloud import (
+    ACCOUNT,
     BUCKET,
     COMMIT,
     INSTANCE,
@@ -89,11 +92,13 @@ class FakeProcesses(LocalProcesses):
     def __init__(self) -> None:
         super().__init__()
         self.commands: list[list[str]] = []
+        self.environments: list[dict[str, str] | None] = []
         self.running: set[int] = set()
         self.terminated: list[int] = []
 
-    def start(self, args, cwd, log) -> int:
+    def start(self, args, cwd, log, environment=None) -> int:
         self.commands.append(list(args))
+        self.environments.append(environment)
         pid = 1000 + len(self.commands)
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text(f"promotion-loop: pid {pid} started at 2026-12-09T12:00:00Z: x\n")
@@ -1810,7 +1815,11 @@ def test_a_local_run_starts_with_its_run_log_and_stops_with_term(board, config, 
     assert command == [
         sys.executable,
         *("-m", "go3d_training.loop", "--size", "5", "--promotions", "1", "--device", "cpu"),
-        *("--log", str(log.resolve())),
+        *("--bucket", BUCKET, "--log", str(log.resolve())),
+    ]
+    # its AWS calls go to the stack's region, that of the model bucket
+    assert board.processes.environments == [
+        {"AWS_REGION": DEFAULT_STACK_REGION, "AWS_DEFAULT_REGION": DEFAULT_STACK_REGION}
     ]
     [run] = board.runs_view()["runs"]
     assert (run["kind"], run["outcome"], run["pid"]) == ("local", "running", 1001)
@@ -1859,12 +1868,12 @@ def test_a_real_local_loop_shows_its_stage_and_stops(tmp_path, aws) -> None:
     config = Config(stack(), tmp_path / "runs", models, tmp_path, tmp_path / "dist")
     board = Dashboard(config, aws)
     stores = f"--models {models} --records {records} --repository {tmp_path}"
-    started = board.start_local(
-        {"size": 5, "loop_args": f"--promotions 1 {stores} --sbt {shlex.quote(SLEEPER)}"}
-    )
+    # an AWS CLI that does nothing: the state's pull finds none, and its push writes none
+    fake = f"--sbt {shlex.quote(SLEEPER)} --aws true"
+    started = board.start_local({"size": 5, "loop_args": f"--promotions 1 {stores} {fake}"})
     log = config.runs / f"{started['run_id']}.log"
     deadline = time.monotonic() + 60
-    while "\nstep " not in (log.read_text() if log.is_file() else ""):
+    while "Z step " not in (log.read_text() if log.is_file() else ""):
         assert time.monotonic() < deadline, "the step did not start"
         time.sleep(0.1)
     [run] = board.runs_view()["runs"]
@@ -1877,6 +1886,7 @@ def test_a_real_local_loop_shows_its_stage_and_stops(tmp_path, aws) -> None:
     [run] = board.runs_view()["runs"]
     assert run["outcome"] == "stopped"
     assert run["end_line"].startswith("promotion-loop: stopped by TERM")
+    assert "promotion-loop: state: 0 self-play records, 0 interrupted matches" in log.read_text()
 
 
 @pytest.mark.skipif(not Path("/proc").is_dir(), reason="reads /proc")
@@ -1906,6 +1916,141 @@ def test_the_local_matches_come_from_the_store(board, config) -> None:
     detail = board.run_detail("20261209T120000Z-5-local")
     assert [match["generation"] for match in detail["matches"]] == [1]
     assert detail["log"][0].startswith("promotion-loop: pid 1001")
+
+
+def test_a_local_start_with_the_bucket_in_its_arguments_is_refused(board) -> None:
+    with pytest.raises(DashboardError, match="leave --bucket out"):
+        board.start_local({"size": 5, "loop_args": "--promotions 1 --bucket other-bucket"})
+    assert board.processes.commands == []
+
+
+def test_a_local_run_gets_the_profile_of_the_dashboard(config, aws, clock) -> None:
+    profiled = replace(config, stack=replace(config.stack, profile="go3d-admin"))
+    board = Dashboard(profiled, aws, clock, FakeProcesses(), github=fake_github)
+    board.start_local({"size": 5, "loop_args": "--promotions 1"})
+    [environment] = board.processes.environments
+    assert environment is not None
+    assert environment["AWS_PROFILE"] == "go3d-admin"
+
+
+# one run per size, local or cloud
+
+
+def test_a_local_start_of_a_size_whose_cloud_host_runs_is_refused(board, aws) -> None:
+    write_ledger(aws, ledger_entry())
+    aws.hosts["us-east-1"] = [launched_host(INSTANCE, RUN_ID)]
+    named = re.escape(f"size 7 runs in the cloud: run {RUN_ID} (booting, host {INSTANCE})")
+    with pytest.raises(DashboardError, match=named):
+        board.start_local({"size": 7, "loop_args": "--promotions 1"})
+    assert board.processes.commands == []
+    # another size starts
+    board.start_local({"size": 5, "loop_args": "--promotions 1"})
+    assert len(board.processes.commands) == 1
+
+
+def test_a_cloud_plan_of_a_size_that_runs_locally_is_refused(board, aws) -> None:
+    started = board.start_local({"size": 7, "loop_args": "--promotions 1"})
+    objects, calls = dict(aws.objects), len(aws.calls)
+    with pytest.raises(DashboardError, match=f"size 7 runs locally: {started['run_id']}"):
+        board.plan_launch(launch_form())
+    # refused, not queued: nothing asked of AWS, nothing written
+    assert aws.calls[calls:] == []
+    assert aws.objects == objects
+    # once the local run has ended, the size plans again
+    board.processes.terminate(started["pid"])
+    assert board.plan_launch(launch_form())["queued_behind"] is None
+
+
+def test_a_queued_launch_waits_for_the_local_run_of_its_size(board, aws, clock) -> None:
+    nine_busy(aws)
+    queued(board)
+    started = board.start_local({"size": 9, "loop_args": "--promotions 1"})
+    nine_ends(aws, clock)
+    board.watch()
+    assert not board.work_once(timeout=0.01)
+    assert len(waiting(board)) == 1
+    board.processes.terminate(started["pid"])
+    board.watch()
+    assert waiting(board) == []
+    assert board.work_once(timeout=1)
+
+
+# the public status
+
+STATUS_BUCKET = "go3d-status-1a2b3c4d"
+
+
+def status_objects(aws: BucketAws) -> dict[str, Any]:
+    root = f"s3://{STATUS_BUCKET}/status/"
+    return {
+        uri[len(root) :]: json.loads(text)
+        for uri, text in aws.objects.items()
+        if uri.startswith(root)
+    }
+
+
+def test_the_watcher_writes_the_status_of_a_local_run_and_the_month(board, aws, config, clock):
+    aws.parameters["/go3d/training/status-bucket"] = STATUS_BUCKET
+    write_ledger(aws, ledger_entry())
+    started = board.start_local({"size": 5, "loop_args": "--promotions 1"})
+    log = config.runs / f"{started['run_id']}.log"
+    stage = "promotion-loop: self-play of generation 1, batch 2: x --games 200 --seed 2 --resume"
+    log.write_text(f"{log.read_text()}2026-12-09T12:01:00Z {stage}\n")
+    log.write_text(f"{log.read_text()}2026-12-09T12:20:00Z 40 of 200 games played\n")
+    matches = match_log_path(config.models, 5)
+    matches.parent.mkdir(parents=True)
+    promoted = {"generation": 1, "promoted": True, "candidate_wins": 58, "games": 100}
+    matches.write_text(json.dumps(promoted) + "\n")
+    clock.advance(minutes=30)
+    board.watch()
+    written = status_objects(aws)
+    # size 7's latest run is the cloud run, whose host writes its status
+    assert sorted(written) == ["5.json", "month.json"]
+    assert written["5.json"] == {
+        "size": 5,
+        "updated": "2026-12-09T12:30:00Z",
+        "state": "running",
+        "stage": "self-play of generation 1, batch 2",
+        "progress": {"done": 40, "total": 200, "unit": "games"},
+        "started": "2026-12-09T12:00:00Z",
+        "elapsed_seconds": 1800,
+        "deadline": None,
+        "latest_generation": 1,
+        "promotion": {"wins": 58, "games": 100},
+    }
+    assert written["month.json"] == {
+        "month": "2026-12",
+        "counted_usd": 6.2,
+        "limit_usd": 30.0,
+        "as_of": "2026-12-09T12:30:00Z",
+    }
+    text = json.dumps(written)
+    for secret in (started["run_id"], RUN_ID, BUCKET, ACCOUNT, COMMIT[:7], "us-east-1"):
+        assert secret not in text
+
+
+def test_without_a_status_bucket_the_watcher_writes_no_status(board, aws) -> None:
+    board.start_local({"size": 5, "loop_args": "--promotions 1"})
+    board.watch()
+    assert not [uri for uri in aws.objects if "/status/" in uri]
+
+
+def test_a_status_that_cannot_be_written_leaves_the_watcher_going(board, aws, clock, capsys):
+    aws.parameters["/go3d/training/status-bucket"] = STATUS_BUCKET
+    write_ledger(aws, ledger_entry(hours=0.5))
+    writes = aws.__call__
+
+    def failing(args, stdin=None):
+        if f"s3://{STATUS_BUCKET}/" in " ".join(args):
+            raise CloudError("aws s3 cp: AccessDenied")
+        return writes(args, stdin)
+
+    board.status.aws = failing
+    clock.advance(hours=2)
+    board.watch()
+    assert "the public status cannot be written: aws s3 cp: AccessDenied" in capsys.readouterr().err
+    # the watcher settled the run that ended all the same
+    assert ledger_entries([aws.objects[LEDGER]])[0].get("settled_usd") is not None
 
 
 def test_the_run_state_survives_a_restart_elsewhere(board, tmp_path, aws, clock) -> None:

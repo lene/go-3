@@ -1,0 +1,263 @@
+<!doctype html>
+<!--
+  The public training status page (status.tf): it renders status/<size>.json, which a cloud
+  training host or the training dashboard writes, and status/month.json, which the dashboard
+  writes (training/go3d_training/status.py). Static, with no external script, style or font; it
+  reads only those files, next to it, and loads them again every minute.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
+    />
+    <title>go-3 training status</title>
+    <style>
+      :root {
+        --background: #f7f7f5;
+        --card: #ffffff;
+        --text: #1d1d1b;
+        --muted: #6b6b66;
+        --line: #deded8;
+        --running: #1f7a4d;
+        --ended: #6b6b66;
+        --failed: #b3261e;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --background: #161615;
+          --card: #22221f;
+          --text: #ededea;
+          --muted: #a3a39c;
+          --line: #3a3a35;
+          --running: #5cc48d;
+          --ended: #a3a39c;
+          --failed: #f2857d;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 24px 16px;
+        background: var(--background);
+        color: var(--text);
+        font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      main {
+        max-width: 960px;
+        margin: 0 auto;
+      }
+      h1 {
+        margin: 0 0 4px;
+        font-size: 1.5rem;
+      }
+      .note {
+        margin: 0 0 24px;
+        color: var(--muted);
+      }
+      .cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 16px;
+        margin-bottom: 16px;
+      }
+      .card {
+        padding: 16px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--card);
+      }
+      .card h2 {
+        margin: 0 0 8px;
+        font-size: 1.1rem;
+      }
+      .state {
+        font-weight: 600;
+        color: var(--ended);
+      }
+      .state.running,
+      .state.setting-up {
+        color: var(--running);
+      }
+      .state.failed {
+        color: var(--failed);
+      }
+      dl {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 2px 12px;
+        margin: 8px 0 0;
+      }
+      dt {
+        color: var(--muted);
+      }
+      dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .empty {
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>go-3 training status</h1>
+      <p class="note">
+        AlphaZero training of 3D Go, one card per board size: the run of the size and its latest
+        generation. Loaded again every minute.
+      </p>
+      <section id="sizes" class="cards" aria-live="polite"></section>
+      <section id="month" class="cards" aria-live="polite"></section>
+    </main>
+    <script>
+      (function (root) {
+        "use strict";
+
+        // the training sizes, as TRAINING_SIZES in training/go3d_training/train.py
+        const SIZES = [5, 7, 9];
+        const RELOAD_MILLISECONDS = 60000;
+        const NO_DATA = '<p class="empty">no data</p>';
+
+        function escape(value) {
+          return String(value).replace(/[&<>"']/g, function (character) {
+            return "&#" + character.charCodeAt(0) + ";";
+          });
+        }
+
+        function time(iso) {
+          return typeof iso === "string" ? iso.replace("T", " ").slice(0, 16) + " UTC" : null;
+        }
+
+        function duration(seconds) {
+          if (typeof seconds !== "number" || !isFinite(seconds)) return null;
+          const minutes = Math.floor(seconds / 60);
+          const hours = Math.floor(minutes / 60);
+          const rest = String(minutes % 60).padStart(2, "0");
+          return hours > 0 ? hours + " h " + rest + " min" : minutes + " min";
+        }
+
+        function progress(value) {
+          if (!value || typeof value.done !== "number" || typeof value.total !== "number") {
+            return null;
+          }
+          return value.done + " of " + value.total + " " + value.unit;
+        }
+
+        function generation(status) {
+          const latest = status.latest_generation;
+          if (typeof latest !== "number") return null;
+          const promotion = status.promotion;
+          if (!promotion) return latest + " (no promotion yet)";
+          return latest + " (won " + promotion.wins + " of " + promotion.games + " games)";
+        }
+
+        function rows(pairs) {
+          const shown = pairs.filter(function (pair) {
+            return pair[1] !== null && pair[1] !== undefined;
+          });
+          return (
+            "<dl>" +
+            shown
+              .map(function (pair) {
+                return "<dt>" + escape(pair[0]) + "</dt><dd>" + escape(pair[1]) + "</dd>";
+              })
+              .join("") +
+            "</dl>"
+          );
+        }
+
+        function sizeCard(size, status) {
+          const title = "<h2>Size " + escape(size) + "</h2>";
+          if (!status || typeof status !== "object") {
+            return '<article class="card">' + title + NO_DATA + "</article>";
+          }
+          const state = String(status.state || "unknown");
+          const kind = state.replace(/[^a-z]+/g, "-");
+          return (
+            '<article class="card">' +
+            title +
+            '<span class="state ' +
+            escape(kind) +
+            '">' +
+            escape(state) +
+            "</span>" +
+            rows([
+              ["stage", status.stage],
+              ["progress", progress(status.progress)],
+              ["started", time(status.started)],
+              ["elapsed", duration(status.elapsed_seconds)],
+              ["deadline", time(status.deadline)],
+              ["generation", generation(status)],
+              ["updated", time(status.updated)],
+            ]) +
+            "</article>"
+          );
+        }
+
+        function usd(value) {
+          return typeof value === "number" ? value.toFixed(2) + " USD" : null;
+        }
+
+        function monthCard(month) {
+          const title = "<h2>This month</h2>";
+          if (!month || typeof month !== "object") {
+            return '<article class="card">' + title + NO_DATA + "</article>";
+          }
+          return (
+            '<article class="card">' +
+            title +
+            rows([
+              ["month", month.month],
+              ["spent", usd(month.counted_usd)],
+              ["limit", usd(month.limit_usd)],
+              ["as of", time(month.as_of)],
+            ]) +
+            "</article>"
+          );
+        }
+
+        // the parsed JSON of a file next to the page, null if it is missing or not JSON
+        function load(fetcher, name) {
+          return fetcher(name, { cache: "no-cache" })
+            .then(function (response) {
+              return response.ok ? response.json() : null;
+            })
+            .catch(function () {
+              return null;
+            });
+        }
+
+        function render(fetcher, sizesElement, monthElement) {
+          const sizes = Promise.all(
+            SIZES.map(function (size) {
+              return load(fetcher, size + ".json");
+            }),
+          );
+          return Promise.all([sizes, load(fetcher, "month.json")]).then(function (loaded) {
+            sizesElement.innerHTML = SIZES.map(function (size, index) {
+              return sizeCard(size, loaded[0][index]);
+            }).join("");
+            monthElement.innerHTML = monthCard(loaded[1]);
+          });
+        }
+
+        root.go3dStatus = { SIZES: SIZES, sizeCard: sizeCard, monthCard: monthCard, render: render };
+
+        if (root.document && root.fetch) {
+          const sizesElement = root.document.getElementById("sizes");
+          const monthElement = root.document.getElementById("month");
+          const refresh = function () {
+            return render(root.fetch.bind(root), sizesElement, monthElement);
+          };
+          refresh();
+          root.setInterval(refresh, RELOAD_MILLISECONDS);
+        }
+      })(globalThis);
+    </script>
+  </body>
+</html>

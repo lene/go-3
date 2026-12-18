@@ -12,16 +12,19 @@ and `attempt` one more than the highest attempt of `g` that a match rejected (1 
 - else: training of the candidate for `g` on the larger record set (`train-generation`).
 
 The JVM steps run as `sbt "engine/runMain ..."` in the repository root, one JVM per step, since
-ONNX Runtime loads the CUDA provider once per JVM; training runs in a Python process of its own.
-With `--bucket`, each promotion is followed by `go3d.engine.PublishModels`, which publishes the
-promoted generations and the match log to that S3 bucket; without it, nothing leaves the store.
-The loop stops after `--promotions` promotions, and exits with an error after
-`--max-rejections` rejections in a row in this run, or at the first step that fails.
+ONNX Runtime loads the CUDA provider once per JVM; with `--engine`, the engine's launcher that
+`sbt engine/stage` built runs them with `java` instead, without sbt. Training runs in a Python
+process of its own. With `--bucket`, each promotion is followed by `go3d.engine.PublishModels`,
+which publishes the promoted generations and the match log to that S3 bucket, and the loop pulls
+the size's state from the bucket before its first step and pushes it after every step and at its
+end, as a cloud host does (`state.py`); without it, nothing leaves the store. The loop stops
+after `--promotions` promotions, and exits with an error after `--max-rejections` rejections in a
+row in this run, or at the first step that fails.
 
 Its lines and the output of its steps go to stdout and to the run log `--log`, by default
-`../runs/<run id>.log` (`runs/` at the repository root), which the training dashboard reads. The
-log's first line names the loop's process; TERM stops the step and the loop with a last line, and
-the next run goes on where it stopped.
+`../runs/<run id>.log` (`runs/` at the repository root), which the training dashboard reads, each
+line with the time in front (`LOG_TIME`, UTC). The log's first line names the loop's process; TERM
+stops the step and the loop with a last line, and the next run goes on where it stopped.
 """
 
 import argparse
@@ -42,6 +45,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any, NoReturn, TextIO
 
+from go3d_training import state
 from go3d_training.processes import STOP_SECONDS
 from go3d_training.records import record_paths
 from go3d_training.store import (
@@ -57,6 +61,7 @@ PROGRAM = "promotion-loop"
 FAILURE_EXIT_CODE = 1
 DEFAULT_REPOSITORY = Path("..")
 DEFAULT_SBT = "sbt"
+DEFAULT_AWS = "aws"
 DEFAULT_MAX_REJECTIONS = 3
 DEFAULT_SELFPLAY_GAMES = 200
 DEFAULT_MATCH_GAMES = 100
@@ -65,7 +70,11 @@ DEFAULT_SIMULATIONS = 200
 # games at the same time in the JVM, sharing batches of the network: as the JVM's own default
 # (SelfPlayOptions.DefaultParallel), the most games per hour measured within ten cores
 DEFAULT_PARALLEL = 32
-ENGINE_MAIN = "engine/runMain go3d.engine"
+ENGINE_PACKAGE = "go3d.engine"
+ENGINE_MAIN = f"engine/runMain {ENGINE_PACKAGE}"
+# the launcher's option for the main class; its arguments follow `--`, which it passes on unread
+LAUNCHER_MAIN = "-main"
+LAUNCHER_ARGUMENTS = "--"
 # the name of an S3 bucket without the s3://, as PublishOptions in the JVM checks it
 BUCKET_NAME = re.compile("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 TRAINING_MODULE = "go3d_training.train"
@@ -106,7 +115,11 @@ class LoopOptions:
     parallel: int = DEFAULT_PARALLEL
     device: str = CUDA
     sbt: str = DEFAULT_SBT
+    # the engine's launcher (`sbt engine/stage`), which runs the JVM steps without sbt
+    engine: str | None = None
     bucket: str | None = None
+    # the AWS CLI that pulls and pushes the state of a loop with a bucket
+    aws: str = DEFAULT_AWS
     log: Path | None = None
 
 
@@ -134,12 +147,23 @@ def _same_file(stream: TextIO, log: TextIO) -> bool:
         return False
 
 
-class LoopOutput:
-    """The loop's lines and its steps' output: to stdout (errors to stderr) and to the run log,
-    unless the stream is that file already."""
+def utc_now() -> datetime:
+    return datetime.now(UTC)
 
-    def __init__(self, log: TextIO | None = None) -> None:
+
+def stamped(text: str, at: datetime) -> str:
+    """`text` with the time `at` in front of each of its lines."""
+    prefix = f"{at:{LOG_TIME}} "
+    return "".join(f"{prefix}{line}" for line in text.splitlines(keepends=True))
+
+
+class LoopOutput:
+    """The loop's lines and its steps' output, each line with the time in front: to stdout
+    (errors to stderr) and to the run log, unless the stream is that file already."""
+
+    def __init__(self, log: TextIO | None = None, clock: Callable[[], datetime] = utc_now) -> None:
         self.log = log
+        self.clock = clock
 
     def line(self, text: str) -> None:
         self.write(f"{text}\n", sys.stdout)
@@ -148,16 +172,12 @@ class LoopOutput:
         self.write(f"{text}\n", sys.stderr)
 
     def write(self, text: str, stream: TextIO) -> None:
-        stream.write(text)
+        timed = stamped(text, self.clock())
+        stream.write(timed)
         stream.flush()
         if self.log is not None and not _same_file(stream, self.log):
-            self.log.write(text)
+            self.log.write(timed)
             self.log.flush()
-
-    @property
-    def captures(self) -> bool:
-        """Whether the steps' output has to pass through the loop to reach the log."""
-        return self.log is not None and not _same_file(sys.stdout, self.log)
 
 
 @dataclass(frozen=True)
@@ -220,8 +240,9 @@ Runner = Callable[[Command], int]
 
 def run_command(command: Command, output: LoopOutput | None = None) -> int:
     """Run `command` and return its exit code. Its output goes to the loop's stdout and stderr,
-    or with `output`, to stdout and the run log. An exception, a TERM among them, stops it."""
-    capture = output is not None and output.captures
+    or with `output`, through the loop, which times each line, to stdout and the run log. An
+    exception, a TERM among them, stops it."""
+    capture = output is not None
     pipe = subprocess.PIPE if capture else None
     try:
         process = subprocess.Popen(
@@ -315,9 +336,19 @@ def engine_command(sbt: str, main: str, args: Sequence[str]) -> list[str]:
     return [*shlex.split(sbt), " ".join([f"{ENGINE_MAIN}.{main}", *args])]
 
 
+def launcher_command(launcher: str, main: str, args: Sequence[str]) -> list[str]:
+    """The command that runs `go3d.engine.<main>` with `args` through the engine's launcher,
+    which runs `java` on the staged classpath with the engine's JVM options (build.sbt)."""
+    main_class = f"{ENGINE_PACKAGE}.{main}"
+    return [launcher, LAUNCHER_MAIN, main_class, LAUNCHER_ARGUMENTS, *args]
+
+
 def _engine(step: Step, options: LoopOptions, main: str, args: list[str]) -> Command:
     # self-play and the match go on where an interrupted run of the same step stopped
     resume = ["--resume"] if isinstance(step, SelfPlayStep | MatchStep) else []
+    if options.engine is not None:
+        launched = launcher_command(options.engine, main, [*args, *resume])
+        return Command(step, launched, options.repository)
     return Command(step, engine_command(options.sbt, main, [*args, *resume]), options.repository)
 
 
@@ -332,14 +363,20 @@ def last_match(options: LoopOptions, step: MatchStep) -> dict[str, Any]:
 
 
 def run_loop(
-    options: LoopOptions, runner: Runner = run_command, output: LoopOutput | None = None
+    options: LoopOptions,
+    runner: Runner = run_command,
+    output: LoopOutput | None = None,
+    after_step: Callable[[], None] | None = None,
 ) -> int:
-    """Run steps until `options.promotions` promotions; return the latest promoted generation."""
+    """Run steps until `options.promotions` promotions; return the latest promoted generation.
+    `after_step` runs after each step that succeeded."""
     out = LoopOutput() if output is None else output
+    done = after_step or (lambda: None)
     promotions = rejections = 0
     while promotions < options.promotions:
         step = next_step(options)
         _run(command(step, options), runner, out)
+        done()
         if next_step(options) == step:
             raise LoopError(f"{step.describe()} ended without changing the store")
         if isinstance(step, MatchStep):
@@ -349,6 +386,7 @@ def run_loop(
                 if options.bucket is not None:
                     publish = PublishStep(step.generation, options.bucket)
                     _run(command(publish, options), runner, out)
+                    done()
             else:
                 rejections += 1
                 if rejections >= options.max_rejections:
@@ -445,9 +483,18 @@ def option_parser(
     )
     parser.add_argument("--sbt", default=DEFAULT_SBT, help="the sbt command, e.g. 'sbt --client'")
     parser.add_argument(
+        "--engine",
+        help="the engine's launcher, engine/target/universal/stage/bin/go-3d-engine after "
+        "`sbt engine/stage`, which runs the JVM steps without sbt (default: sbt)",
+    )
+    parser.add_argument(
         "--bucket",
         type=bucket_name,
-        help="the S3 model bucket that each promotion is published to (default: none)",
+        help="the S3 model bucket that each promotion is published to, and that the size's "
+        "state is pulled from and pushed to (default: none)",
+    )
+    parser.add_argument(
+        "--aws", default=DEFAULT_AWS, help="the AWS CLI command that pulls and pushes the state"
     )
     parser.add_argument(
         "--log",
@@ -499,7 +546,43 @@ def _run_log(options: LoopOptions, started: datetime) -> Iterator[TextIO]:
         yield log
 
 
-def main(argv: Sequence[str] | None = None, runner: Runner | None = None) -> None:
+def run_with_state(
+    options: LoopOptions,
+    runner: Runner,
+    output: LoopOutput,
+    aws: state.Aws | None = None,
+) -> int:
+    """`run_loop`, and with a bucket, the size's state pulled from it before the first step and
+    pushed to it after every step and at the end, however the loop ends; a pull that fails
+    ends the loop before its first step."""
+    if options.bucket is None:
+        return run_loop(options, runner, output)
+    sync = state.StateSync(
+        aws or state.aws_command(options.aws),
+        options.bucket,
+        options.size,
+        options.models,
+        options.records,
+    )
+
+    def say(text: str) -> None:
+        output.line(f"{PROGRAM}: {text}")
+
+    try:
+        sync.pull(say)
+    except state.StateError as error:
+        raise LoopError(f"the state cannot be pulled: {error}") from error
+    try:
+        return run_loop(options, runner, output, lambda: sync.push(say))
+    finally:
+        sync.push(say)
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    runner: Runner | None = None,
+    aws: state.Aws | None = None,
+) -> None:
     parser = option_parser()
     arguments = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(arguments)
@@ -517,7 +600,7 @@ def main(argv: Sequence[str] | None = None, runner: Runner | None = None) -> Non
             with _stopped_by_term():
                 # the arguments are the operator's own command line, which the loop runs by design
                 output.line(f"{pid_line}: {shlex.join(arguments)}")  # NOSONAR
-                latest = run_loop(options, steps, output)
+                latest = run_with_state(options, steps, output, aws)
         except LoopError as error:
             output.error(f"{PROGRAM}: error: {error}")
             sys.exit(FAILURE_EXIT_CODE)

@@ -7,7 +7,7 @@ import contextlib
 import os
 import signal
 import subprocess  # nosec B404: the dashboard's own commands, never a page's text
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import IO
 
@@ -15,12 +15,18 @@ from typing import IO
 STOP_SECONDS = 20
 
 
-def spawn(args: Sequence[str], cwd: Path, output: IO[bytes]) -> subprocess.Popen[bytes]:
+def spawn(
+    args: Sequence[str],
+    cwd: Path,
+    output: IO[bytes],
+    environment: Mapping[str, str] | None = None,
+) -> subprocess.Popen[bytes]:
     """Start `args` in `cwd` in a session of its own, with no input and both outputs to
-    `output`."""
+    `output`, and `environment` on top of this process's own."""
     return subprocess.Popen(  # nosec B603: no shell, and the caller builds `args`
         list(args),
         cwd=cwd,
+        env={**os.environ, **environment} if environment else None,
         stdin=subprocess.DEVNULL,
         stdout=output,
         stderr=subprocess.STDOUT,
@@ -28,11 +34,13 @@ def spawn(args: Sequence[str], cwd: Path, output: IO[bytes]) -> subprocess.Popen
     )
 
 
-def spawn_to_log(args: Sequence[str], cwd: Path, log: Path) -> subprocess.Popen[bytes]:
+def spawn_to_log(
+    args: Sequence[str], cwd: Path, log: Path, environment: Mapping[str, str] | None = None
+) -> subprocess.Popen[bytes]:
     """`spawn` with the output appended to `log`."""
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("ab") as output:
-        return spawn(args, cwd, output)
+        return spawn(args, cwd, output, environment)
 
 
 def signal_group(process: subprocess.Popen[bytes], sig: signal.Signals) -> None:
