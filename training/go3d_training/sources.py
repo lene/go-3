@@ -376,8 +376,11 @@ class LocalProcesses:
         self.started: dict[int, subprocess.Popen[bytes]] = {}
         self.lock = threading.Lock()
 
-    def start(self, args: Sequence[str], cwd: Path, log: Path) -> int:
-        process = processes.spawn_to_log(args, cwd, log)
+    def start(
+        self, args: Sequence[str], cwd: Path, log: Path, environment: dict[str, str] | None = None
+    ) -> int:
+        """Start a loop with `environment` on top of this process's own."""
+        process = processes.spawn_to_log(args, cwd, log, environment)
         with self.lock:
             self.started[process.pid] = process
         return process.pid

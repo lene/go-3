@@ -23,8 +23,8 @@ from go3d_training.cloud import (
     is_settlement,
     valid_settlement,
 )
+from go3d_training.common import DEFAULT_EPOCHS
 from go3d_training.loop import LOCAL_LABEL, LOG_TIME, PROGRAM, RUN_ID, RUN_ID_TIME, run_size
-from go3d_training.train import DEFAULT_EPOCHS
 
 CLOUD = "cloud"
 LOCAL = "local"
@@ -45,7 +45,10 @@ ENDED = (DONE, STOPPED, RECLAIMED, FAILED, DEADLINE)
 GAMES = "games"
 EPOCHS = "epochs"
 
-HOST_LINE = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) go3d-training: (.*)")
+LINE_TIME = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
+HOST_LINE = re.compile(rf"({LINE_TIME}) go3d-training: (.*)")
+# the time in front of a line of the loop or of its steps; the logs before it have none
+TIMED_LINE = re.compile(rf"({LINE_TIME}) (.*)")
 # the cause of the end of a host, the last line of its log (cloud_bootstrap.sh)
 HOST_ENDS = (
     ("done: ", DONE),
@@ -144,7 +147,8 @@ def _split(args: str) -> tuple[str, ...]:
 
 
 def summarize(text: str) -> LogSummary:
-    """The summary of a host log or a local run log."""
+    """The summary of a host log or a local run log, its lines with or without the time in
+    front."""
     summary: dict[str, Any] = {}
     step: tuple[str, StepProgress] | None = None
     for raw in text.splitlines():
@@ -153,7 +157,8 @@ def summarize(text: str) -> LogSummary:
         if host:
             _host_line(summary, _time(host.group(1)), host.group(2))
             continue
-        step = _loop_line(summary, line, step)
+        timed = TIMED_LINE.fullmatch(line)
+        step = _loop_line(summary, timed.group(2) if timed else line, step)
     if step is not None:
         description, progress = step
         summary["stage"] = description
@@ -340,13 +345,19 @@ def _interrupted(summary: LogSummary, deadline: datetime, now: datetime) -> str:
     return DEADLINE if summary.deadline_warning or ends >= deadline else FAILED
 
 
+def host_outcome(summary: LogSummary, deadline: datetime, now: datetime) -> str | None:
+    """How a host ended by the last line of its log, None before that line."""
+    if summary.host_end == INTERRUPTED:
+        return _interrupted(summary, deadline, now)
+    return summary.host_end
+
+
 def _cloud_end(
     log: HostLog | None, host_state: str | None, deadline: datetime, now: datetime
 ) -> End:
-    host_end = None if log is None else log.summary.host_end
-    if log is not None and host_end is not None:
+    outcome = None if log is None else host_outcome(log.summary, deadline, now)
+    if log is not None and outcome is not None:
         summary = log.summary
-        outcome = _interrupted(summary, deadline, now) if host_end == INTERRUPTED else host_end
         return End(outcome, summary.last_time, summary.end_line)
     if host_state is None or host_state == UNKNOWN_HOST or host_state in ACTIVE_STATES:
         return End(BOOTING if log is None else RUNNING)

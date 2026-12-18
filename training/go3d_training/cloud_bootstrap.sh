@@ -1,17 +1,24 @@
 #!/bin/bash
 # User data of a cloud-run training host (go3d_training/cloud.py), run once as root by
-# cloud-init. cloud-run puts the settings in front of it (BUCKET, BUCKET_REGION, RUN_ID, COMMIT,
-# REPOSITORY, DEADLINE in seconds since the epoch, SIZE) and sets the promotion-loop arguments,
-# --bucket included, as the positional parameters.
+# cloud-init, without its comment lines. cloud-run puts the settings in front of it (BUCKET,
+# BUCKET_REGION, RUN_ID, COMMIT, REPOSITORY, DEADLINE in seconds since the epoch, SIZE,
+# STATUS_BUCKET, empty without a status page) and sets the promotion-loop arguments, --bucket
+# included, as the positional parameters.
 #
 # It arms the deadline first, then installs the JDK, sbt and uv, clones the repository at the
 # commit, pulls the size's promoted generations from the model bucket and the loop's state that an
-# earlier run left, runs the loop and powers off, which terminates the host. The log goes to
-# s3://$BUCKET/training/logs/$RUN_ID.log, and the loop's unpublished state (self-play records,
-# candidates, rejected candidates, match log) to s3://$BUCKET/training/state/$SIZE/, every few
-# minutes, shortly before the deadline and at the end, with the cause of the end in the log. A
-# spot interruption notice ends the run at once, so that its state reaches the bucket, and so does
-# the stop marker s3://$BUCKET/training/control/$RUN_ID/stop, which the training dashboard writes.
+# earlier run left, builds the engine once, runs the loop and powers off, which terminates the
+# host. The log goes to s3://$BUCKET/training/logs/$RUN_ID.log, the size's public status to
+# s3://$STATUS_BUCKET/status/$SIZE.json with it, and the loop's unpublished state (self-play
+# records, candidates, rejected candidates, match log) to s3://$BUCKET/training/state/$SIZE/,
+# every few minutes, shortly before the deadline and at the end, with the cause of the end in the
+# log. While the loop runs, the GPU's load goes to the log once a minute. A spot interruption
+# notice ends the run at once, so that its state reaches the bucket, and so does the stop marker
+# s3://$BUCKET/training/control/$RUN_ID/stop, which the training dashboard writes.
+#
+# A commit whose loop has no --engine runs sbt in every step, one without --log gets no run log,
+# and one without go3d_training/status.py writes no status: a relaunch of an older commit runs as
+# it did.
 #
 # The deadline first, from DEADLINE alone (unset, it is now): the power-off terminates the host,
 # whatever happens after this line. A host whose deadline cannot be armed does not run.
@@ -26,6 +33,8 @@ set -uo pipefail
 
 : "${BUCKET:?}" "${BUCKET_REGION:?}" "${RUN_ID:?}" "${COMMIT:?}" "${REPOSITORY:?}"
 : "${DEADLINE:?}" "${SIZE:?}"
+STATUS_BUCKET=${STATUS_BUCKET:-}
+STARTED=$(date +%s)
 
 # GO3D_*: the tests run the script in a directory of their own, with stubs of the commands
 WORK=${GO3D_WORK:-/opt/go3d}
@@ -45,6 +54,10 @@ IMDS_TIMEOUT=2
 STOP_SECONDS=${GO3D_STOP_SECONDS:-30}
 # the time limit of one sync of a push, so that a hung one leaves time for the next
 PUSH_SECONDS=60
+# the time limits of a status write's two calls and of a GPU sample, so that neither holds up
+# the watcher
+STATUS_SECONDS=60
+GPU_SECONDS=10
 UV_VERSION=0.13.7
 JDK_PACKAGE=openjdk-21-jdk-headless
 # ONNX Runtime GPU 1.32 (build.sbt) loads CUDA 13, which the AMI has, and cuDNN 9
@@ -70,6 +83,15 @@ STATE_COPY=$WORK/state
 PUBLISHED=$WORK/published
 # a candidate's record of the games of its match that finished (go3d.engine.MatchProgress)
 PROGRESS_FILE=match-progress.jsonl
+# the engine's launcher, which `sbt engine/stage` builds once (build.sbt), for the loop's --engine
+ENGINE=$CHECKOUT/engine/target/universal/stage/bin/go-3d-engine
+LOOP=$CHECKOUT/training/go3d_training/loop.py
+STATUS_WRITER=$CHECKOUT/training/go3d_training/status.py
+# there once the training environment is synced, in which the status writer runs
+SYNCED=$WORK/synced
+# there once the loop runs, from when on the GPU's load is logged
+LOOP_RUNNING=$WORK/loop-running
+STATUS_FILE=$WORK/status.json
 
 export HOME=${HOME:-/root}
 # S3 calls go to the bucket's region, whatever the host's region
@@ -88,6 +110,35 @@ log() {
 upload_log() {
   aws s3 cp --only-show-errors --region "$BUCKET_REGION" "$LOG" "$LOG_URI" ||
     log "the upload of the log to $LOG_URI failed"
+}
+
+# the size's public status from the log and the match log, by a checkout that has the writer,
+# with the periodic uploads of the log and at the end, not on the way to an interruption; each
+# call has STATUS_SECONDS, and a failed write is logged, and the run goes on
+write_status() {
+  if [ -z "$STATUS_BUCKET" ] || [ ! -e "$SYNCED" ] || [ ! -f "$STATUS_WRITER" ]; then return 0; fi
+  if ! (cd "$CHECKOUT/training" && timeout -k 5 "$STATUS_SECONDS" uv run --no-sync python -m \
+    go3d_training.status host --size "$SIZE" --log "$LOG" --match-log "$MODELS/$MATCH_LOG" \
+    --started "$STARTED" --deadline "$DEADLINE") >"$STATUS_FILE" ||
+    ! timeout -k 5 "$STATUS_SECONDS" aws s3 cp --only-show-errors --region "$BUCKET_REGION" \
+      --content-type application/json --cache-control no-cache "$STATUS_FILE" \
+      "s3://$STATUS_BUCKET/status/$SIZE.json"; then
+    log "the status of size $SIZE could not be written"
+  fi
+}
+
+# one line per GPU with its load and memory, none without a GPU
+log_gpu() {
+  local load used total
+  timeout -k 2 "$GPU_SECONDS" nvidia-smi --format=csv,noheader,nounits \
+    --query-gpu=utilization.gpu,memory.used,memory.total 2>/dev/null | while IFS=', ' read -r load used total; do
+    if [ -n "$total" ]; then log "gpu: $load %, $used of $total MiB"; fi
+  done
+}
+
+# has_option <option>: whether the checkout's loop takes the option
+has_option() {
+  grep -qs -- "\"$1\"" "$LOOP"
 }
 
 # mirror <source> <destination> [<filter>...]: the files that differ, from the source to the
@@ -161,6 +212,7 @@ finish() {
   push_state
   log "$1"
   upload_log
+  write_status
   poweroff
   exit "${2:-0}"
 }
@@ -203,6 +255,7 @@ watch_deadline() {
   local ticks=0 warned='' silent='' token notice at
   while sleep "$WATCH_SECONDS"; do
     ticks=$((ticks + 1))
+    if [ $((ticks % STOP_TICKS)) -eq 0 ] && [ -e "$LOOP_RUNNING" ]; then log_gpu; fi
     if [ $((ticks % STOP_TICKS)) -eq 0 ] && at=$(stop_marker); then
       log "stop requested: ${at:-at an unknown time} (s3://$BUCKET/$STOP_KEY)"
       touch "$STOP_REQUESTED"
@@ -228,9 +281,11 @@ watch_deadline() {
       log "deadline: the run is still going, the host powers off at $(date -u -d "@$DEADLINE")"
       push_state
       upload_log
+      write_status
     elif [ $((ticks % UPLOAD_TICKS)) -eq 0 ]; then
       push_state
       upload_log
+      write_status
     fi
   done
 }
@@ -331,17 +386,31 @@ pull_state() {
   touch "$STATE_PULLED"
 }
 
-# a step runs in a subshell of its own, so its cd stays there, and an interruption reaches uv
-sync_training() {
-  cd "$CHECKOUT/training" && uv sync --locked --no-build
+# the engine's launcher, built once, which the loop runs instead of sbt in every step
+build_engine() {
+  cd "$CHECKOUT" && sbt -batch -Dsbt.log.noformat=true engine/stage && [ -x "$ENGINE" ]
 }
 
-# the loop writes its run log to the host's log, which captures its output already; a loop of a
-# commit before --log gets none
+# a step runs in a subshell of its own, so its cd stays there, and an interruption reaches uv
+sync_training() {
+  cd "$CHECKOUT/training" && uv sync --locked --no-build && touch "$SYNCED"
+}
+
+# the loop writes its run log to the host's log, which captures its output already, runs the
+# engine's launcher, and leaves the state's pull and push to the host; a loop of a commit before
+# --log gets no log, one before --engine runs sbt, one before --host-syncs-state has no state
+# sync of its own
 promotion_loop() {
+  local code
   cd "$CHECKOUT/training" || return
-  if grep -q -- '"--log"' go3d_training/loop.py; then set -- "$@" --log "$LOG"; fi
+  if has_option --log; then set -- "$@" --log "$LOG"; fi
+  if has_option --engine; then set -- "$@" --engine "$ENGINE"; fi
+  if has_option --host-syncs-state; then set -- "$@" --host-syncs-state; fi
+  touch "$LOOP_RUNNING"
   uv run --no-sync promotion-loop "$@"
+  code=$?
+  rm -f "$LOOP_RUNNING"
+  return "$code"
 }
 
 log "run $RUN_ID of commit $COMMIT, promotion-loop $*"
@@ -359,6 +428,7 @@ step "cloning $REPOSITORY at $COMMIT" clone
 step "installing sbt" install_sbt
 step "pulling s3://$BUCKET/$SIZE/" pull_models
 step "pulling the state $STATE_URI/" pull_state
+if has_option --engine; then step "building the engine" build_engine; fi
 step "syncing the training environment" sync_training
 step "promotion-loop" promotion_loop "$@"
 finish "done: promotion-loop finished"

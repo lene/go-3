@@ -14,7 +14,7 @@ ThisBuild / scapegoatDisabledInspections := Seq("OptionGet")
 
 /** The settings of every project: version, compiler options, WartRemover and the test libraries. */
 lazy val commonSettings = Seq(
-    version := "0.7.92",
+    version := "0.7.93",
     scalaVersion := scala3Version,
 
     scalacOptions ++= Seq("-deprecation", "-explain", "-feature", "-Wunused:all"),
@@ -36,6 +36,8 @@ lazy val commonSettings = Seq(
     // ScalaTest
     libraryDependencies += "org.scalatest" %% "scalatest" % "3.2.20" % "test",
     Test / logBuffered := false,
+    // the packages (the server's, the engine's stage) need the jars, not their API documentation
+    Compile / packageDoc / publishArtifact := false,
 )
 
 lazy val root = project
@@ -119,10 +121,18 @@ lazy val root = project
   */
 lazy val engine = project
   .in(file("engine"))
+  // `engine/stage` builds the launcher engine/target/universal/stage/bin/go-3d-engine, with which
+  // the promotion loop's --engine runs each step's main without sbt:
+  // `go-3d-engine -main go3d.engine.SelfPlay -- <arguments>`
+  .enablePlugins(JavaAppPackaging)
   .dependsOn(root)
   .settings(commonSettings)
   .settings(
     name := "go-3d-engine",
+    maintainer := "lene.preuss@gmail.com",
+    Compile / mainClass := Some("go3d.engine.SelfPlay"),
+    // the launcher's JVMs load ONNX Runtime's native library, as the forked test JVM below does
+    bashScriptExtraDefines += """addJava "--enable-native-access=ALL-UNNAMED"""",
     // the GPU build (CUDA 13, cuDNN 9): self-play runs on CUDA when its provider loads, play and
     // the tests on the CPU provider that the GPU build also has
     libraryDependencies += "com.microsoft.onnxruntime" % "onnxruntime_gpu" % "1.32.0",

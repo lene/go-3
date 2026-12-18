@@ -11,6 +11,8 @@ once; the claim's holder refreshes it on every try, and a claim not refreshed fo
 is taken over by the next dashboard that finds the run due. A run that ended is settled in the
 ledger with its cost, once.
 
+One run per size, local or cloud: a launch of a size that runs on this machine is refused at
+its plan, and a queued launch or a relaunch of such a size waits until the local run has ended.
 One host runs per size. A launch planned for a size whose host runs, whose run waits for its
 relaunch, or that has launches queued already, is queued when it is confirmed: in the bucket
 (`LaunchQueue`), oldest first per size, where every dashboard sees and can cancel it. The
@@ -255,6 +257,7 @@ class Launches:
         """The offers, the reservation and the month of a launch, which `confirm` then launches,
         and what it is queued behind if its size is busy; a refusal of `cloud.py` is the
         error."""
+        self._refuse_local(options.size)
         now = self.clock()
         lines: list[str] = []
         plan = cloud.plan_run(options, self.aws, now, lines.append, queue_ok=True)
@@ -301,6 +304,17 @@ class Launches:
             "lines": lines,
         }
 
+    def _refuse_local(self, size: int) -> None:
+        """Refuse a launch of `size` while a local run of the size runs, naming it."""
+        local = self._local_runs(size)
+        if local:
+            runs_text = ", ".join(local)
+            raise DashboardError(f"size {size} runs locally: {runs_text}; stop it first")
+
+    def _local_runs(self, size: int | None) -> list[str]:
+        """The local runs of `size` that run on this machine: one run per size, local or cloud."""
+        return [run.run_id for run in self.sources.local_runs() if run.running and run.size == size]
+
     def _queued_behind(self, size: int, hosts: Sequence[cloud.Host], now: datetime) -> str | None:
         """What a launch of `size` waits for, None if nothing: the running hosts of the size, a
         relaunch of the size that is due or under way, the launches of the size queued already,
@@ -333,6 +347,8 @@ class Launches:
         now = self.clock()
         if pending is None or now > pending.expires:
             raise DashboardError("the plan is gone or expired: plan again")
+        # a local run of the size may have started since the plan
+        self._refuse_local(pending.options.size)
         if pending.queued_behind is not None:
             return queued_json(self.launch_queue.add(_queue_entry(pending, now)))
         options = pending.options
@@ -348,6 +364,7 @@ class Launches:
 
     def _launch(self, job: Job, pending: PendingLaunch) -> None:
         options = pending.options
+        self._refuse_local(options.size)
         now = self.clock()
         plan = cloud.plan_run(options, self.aws, now, job.lines.append)
         offers = approved(plan.offers, pending.offers)
@@ -396,6 +413,9 @@ class Launches:
         for run, entry, settings in waiting:
             if run.run_id in self.relaunching or not self._relaunch_due(run, settings, now):
                 continue
+            if self._local_runs(run.size):
+                # the relaunch waits until the local run of its size has ended
+                continue
             region = str(entry.get("region"))
             if self.sources.host(region, run.run_id) is not None:
                 continue
@@ -443,6 +463,8 @@ class Launches:
             if self._busy():
                 return
             if size in relaunching or any(r.size == size and r.running for r, _ in found):
+                continue
+            if self._local_runs(size):
                 continue
             last = read["started"].get(str(size))
             if last is not None and now < parse_iso(last) + QUEUE_START_GUARD:

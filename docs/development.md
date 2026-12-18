@@ -418,7 +418,10 @@ on a server, whose games can be replayed.
 
 `promotion-loop` chains self-play, training and the match until it has promoted `N`
 candidates. Run it in `training/`; the JVM steps run as `sbt "engine/runMain ..."` in the
-repository root, one JVM each, since ONNX Runtime loads CUDA once per JVM:
+repository root, one JVM each, since ONNX Runtime loads CUDA once per JVM, or with `--engine
+<launcher>` through the engine's launcher, which `sbt engine/stage` builds once
+(`engine/target/universal/stage/bin/go-3d-engine`), with `java` and its
+`--enable-native-access=ALL-UNNAMED`, without sbt:
 
 ```bash
 cd training
@@ -442,22 +445,43 @@ are counted by it), `--match-games N` (default 100), `--threshold N` (default 55
 `--simulations N` (default 200, for self-play and the match), `--parallel N` (games at the same
 time in the JVM, default 32; 1 to reproduce a run on the CPU), `--device cuda|cpu` (default
 cuda), `--models DIR` (default `../models`), `--records DIR` (default `../selfplay`),
-`--repository DIR` (where sbt runs, default `..`), `--sbt CMD` (default `sbt`), `--bucket B`
-(publish to the model bucket `B` after each promotion, see Publishing; default none) and
-`--log FILE` (the run log, below). The paths are passed to sbt as absolute paths and may not
-contain spaces.
+`--repository DIR` (where sbt runs, default `..`), `--sbt CMD` (default `sbt`), `--engine
+LAUNCHER` (default none: sbt), `--bucket B` (publish to the model bucket `B` after each
+promotion, see Publishing, and pull and push the size's state there, below; default none),
+`--aws CMD` (the AWS CLI of that state, default `aws`), `--host-syncs-state` (a cloud host's
+bootstrap passes it: the host pulls and pushes the state itself, and the loop with `--bucket` only
+publishes) and `--log FILE` (the run log, below). `--engine` is taken as an absolute path, since
+the steps run in `--repository`. The
+paths are passed to sbt as absolute paths and may not contain spaces.
+
+With `--bucket`, a loop on this machine keeps the size's state in the bucket as a cloud host does
+(Cloud training, below; `go3d_training/state.py`), so that a local run goes on from a cloud run
+of its size and the other way round. Before its first step it fetches the published match log
+`<size>/matches.jsonl` and the state's, and stops with code 1, writing nothing to the store, if
+the local one, the published one and the state's do not all start the longest; then it syncs the
+published generations into `models/<size>/`, the state's records and store over the local ones,
+keeps the longest match log and logs `state: N self-play records, M interrupted matches`. A sync
+of the pull that fails stops the loop with code 1 too, after what the syncs before it wrote (the
+match log is written last), and no push follows; a rerun pulls again. After every step and at
+its end, however it ends, it pushes the store's unpublished part (generations not published when
+it pulled, candidates, rejected candidates, the match log) and the records to
+`training/state/<size>/` with `aws s3 sync --delete`, hidden files left out, each sync limited to
+60 s as on a host; a push that fails or times out is logged and the loop goes on, and the next
+one catches up. The AWS CLI uses the credentials and region of its environment
+(`AWS_PROFILE`, `AWS_REGION`), which the training dashboard sets for the loops it starts.
 
 The loop writes its lines and the output of its steps to stdout and to the run log, by default
 `../runs/<start time>-<size>-local.log` (`runs/` at the repository root, git-ignored), where the
-training dashboard finds the runs of this machine, those started from a shell included. Its
-first line names the loop's process, `promotion-loop: pid <pid> started at <time>: <arguments>`;
+training dashboard finds the runs of this machine, those started from a shell included. Each line
+starts with its time, `2026-12-18T17:00:00Z ` (UTC); the dashboard reads logs with and without
+it. Its first line names the loop's process, `promotion-loop: pid <pid> started at <time>:
+<arguments>`;
 its last says how it ended: `<N> promoted, generation <g> is the latest`, `error: ...`, or
 `stopped by TERM: the next run goes on from here`. TERM, to the loop or to its process group,
 stops the step (KILL after 20 s if it does not end; a further TERM is ignored), writes that
 line and exits with code 143; Ctrl-C does the same with `stopped by Ctrl-C: ...` and code 130.
 The next run goes on from the step, as after any interruption. On a cloud host the bootstrap
-passes its own log as `--log`, which captures the loop's output already, so each line is written
-once.
+passes its own log as `--log`, which is the loop's stdout already, so each line is written once.
 
 One iteration on sizes 7 and 9, measured with 0.7.65 on the RTX A1000, cores 0–9, 200
 simulations and `--parallel 32` (`BotClient`: 800 simulations on the CPU, per model move). Every
@@ -625,9 +649,12 @@ of its region's default VPC (no ingress, created by `cloud-run` if missing) and 
 (`go3d_training/cloud_bootstrap.sh`) first arms the deadline, `--hours` after the launch, with
 `shutdown`, and powers off at once if that fails. Then it installs the JDK, cuDNN 9 if the AMI
 lacks it, uv and sbt, clones the repository at the commit, pulls `s3://<bucket>/<size>/` into
-`models/<size>/`, pulls the state of an earlier run of the size (below), syncs the training
-environment and runs `promotion-loop ... --bucket <bucket>`. S3 calls go to the bucket's region,
-whatever the host's.
+`models/<size>/`, pulls the state of an earlier run of the size (below), builds the engine's
+launcher once (`sbt engine/stage`, the only sbt run of the host), syncs the training environment
+and runs `promotion-loop ... --bucket <bucket> --engine <launcher> --host-syncs-state`. S3 calls go to the bucket's
+region, whatever the host's. While the loop runs, the host logs the GPU's load once a minute,
+`gpu: <utilization> %, <used> of <total> MiB` (`nvidia-smi --query-gpu`, limited to 10 s; no
+GPU, no line).
 
 The host log (each step with its duration, the loop's output, the cause of the end) goes to
 `s3://<bucket>/training/logs/<run id>.log` every 5 minutes, 3 minutes before the deadline and
@@ -678,8 +705,37 @@ id>/stop` with any content. On the marker the host logs `stop requested: <the ma
 uploads the log and takes the path of a spot interruption: it stops the loop step, pushes the
 state, logs `stopped: the stop marker ... is set, a later run goes on from here`, uploads the log
 and powers off. The launcher's `cloud_bootstrap.sh` decides this, not the commit the host checks
-out: a host launched by a launcher before the marker ignores it. The bootstrap passes `--log`
-only to a loop that has it, so an older commit still runs.
+out: a host launched by a launcher before the marker ignores it. The bootstrap passes `--log` and
+`--engine` and `--host-syncs-state` only to a loop that has them, builds the engine only for a loop with `--engine`, and
+writes the status only with a checkout that has `go3d_training/status.py`, so an older commit
+runs as it did, with sbt in every step. `cloud-run` sends the bootstrap without its comment
+lines, which EC2's 16 KiB limit on user data leaves no room for.
+
+#### Public training status
+
+A public, read-only page shows each size's run (state, stage, progress, start, elapsed time and
+deadline), its latest generation with the wins of its promotion, and the month's spend against
+the monthly limit, to anyone with its URL (Terraform output `status_page_url`,
+`https://go3d-status-<suffix>.s3.eu-central-1.amazonaws.com/status/index.html`). It is the static
+`status/index.html` of the status bucket (`infra/terraform/go3d-readonly/status/`, uploaded by
+Terraform; no external script), which loads `status/<size>.json` and `status/month.json` next to
+it every minute and shows "no data" for a missing one. They hold no log line, run or instance
+id, region, commit, account id or bucket name (`go3d_training/status.py`):
+
+- a cloud host writes its size's `<size>.json` with every periodic upload of its log and at its
+  end, not on the way to a spot interruption or a stop, from its log and its match log (`python
+  -m go3d_training.status host`, each of its two calls limited to 60 s), to the bucket that
+  `cloud-run` reads from the SSM parameter `/go3d/training/status-bucket` and passes it as
+  `STATUS_BUCKET`; a write that fails is logged and the run goes on, and `cloud-run` itself
+  writes no status;
+- the training dashboard's watcher writes, every minute, the `<size>.json` of each size whose
+  latest run is local, and `month.json` (the month's counted cost, the limit and when), each when
+  it changed and at least every 10 minutes; a write that fails is logged and the others go on.
+
+The page calls a size's status stale, with the time of its last update, once that is more than
+20 minutes old (twice the dashboard's refresh): a host that died without its last write, or a
+local run whose dashboard stopped, otherwise shows as running.
+
 
 #### Training dashboard
 
@@ -750,8 +806,16 @@ What the page does, through `cloud.py`:
 - Stop: a cloud run's stop marker (above); 3 minutes after it, a host that has not logged the stop
   is named with the command to terminate it by hand (which loses the state since its last push).
   A local run gets TERM to its process group. Both go on from there in the next run.
-- Local start: `promotion-loop` with the size and loop arguments, its log `runs/<run id>.log`;
-  refused while a local run runs.
+- Local start: `promotion-loop` with the size and loop arguments and `--bucket <model bucket>`,
+  its log `runs/<run id>.log`, the dashboard's profile and the stack's region in its environment:
+  it goes on from the size's state in the bucket, pushes its own and publishes its promotions like
+  a host. Refused while a local run runs, or while a cloud run of its size runs, naming it.
+- One run per size: a cloud plan of a size that runs locally is refused (not queued), naming the
+  local run, and so is its confirmation and its launch if the local run started after the plan;
+  a queued launch or a relaunch of such a size waits until the local run has ended. Only this
+  dashboard enforces it, from the local runs of its own `runs/` and the cloud runs of the
+  ledger: `cloud-run`, a loop started from a shell, and a dashboard on another machine do not
+  see the other's local runs.
 - Relaunches: the number of times a reclaimed run is launched again. A run whose log has the spot
   interruption line, and only such a run, is relaunched once its host is gone, with the commit,
   hours and loop arguments of its ledger entry, through the same plan and launch, without the
