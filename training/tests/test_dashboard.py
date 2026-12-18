@@ -50,6 +50,7 @@ from go3d_training.dashboard import (
     github_commit,
     serve,
 )
+from go3d_training.gpu import FIELD
 from go3d_training.launches import QUEUE_START_GUARD
 from go3d_training.loop import LoopOptions
 from go3d_training.runs import ledger_entries
@@ -1874,7 +1875,9 @@ def test_a_real_local_loop_shows_its_stage_and_stops(tmp_path, aws) -> None:
     started = board.start_local({"size": 5, "loop_args": f"--promotions 1 {stores} {fake}"})
     log = config.runs / f"{started['run_id']}.log"
     deadline = time.monotonic() + 60
-    while "Z step " not in (log.read_text() if log.is_file() else ""):
+    # the step's line: its time, on a machine with a GPU the load (gpu.FIELD), then the text
+    step_line = re.compile(rf"Z (?:{FIELD.pattern} )?step ")
+    while not step_line.search(log.read_text() if log.is_file() else ""):
         assert time.monotonic() < deadline, "the step did not start"
         time.sleep(0.1)
     [run] = board.runs_view()["runs"]
