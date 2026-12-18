@@ -545,9 +545,9 @@ Before it launches, `cloud-run`
   `max_price_usd`. It then reserves `--hours` plus the 10 minutes after the deadline until the
   termination schedule (below), times the max price plus the hourly rates of the 100 GiB gp3
   root volume (0.08 USD per GiB-month over 730 h) and the public IPv4 address (0.005 USD per
-  hour), about 0.016 USD per hour together. It does not count the transfer between regions, a few tens of MB
-  per run, nor the rates of regions that differ from these by a few percent. It refuses a run
-  whose reservation is over the per-run limit, or that takes this month's cost over the monthly
+  hour), about 0.016 USD per hour together. It does not count the transfer between regions, a
+  few tens of MB per run, nor the rates of regions that differ from these by a few percent. It
+  refuses a run whose reservation is over the per-run limit, or that takes this month's cost over the monthly
   limit. The limits are the SSM parameters `/go3d/training/run-limit-usd` and
   `/go3d/training/month-limit-usd` (Terraform variables `training_run_limit_usd`, 10, and
   `training_month_limit_usd`, 30). The monthly limit is edited on the training dashboard

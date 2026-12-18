@@ -169,12 +169,15 @@ describe("actions", () => {
     expect(launchForm(fields, "  ")).not.toHaveProperty("max_price_usd");
     expect(launchForm(fields, "0.65")).toEqual({ ...fields, max_price_usd: 0.65 });
     expect(launchForm(fields, " 0.654321 ").max_price_usd).toBe(0.654321);
+    // a decimal comma, as a German numeric keypad types it
+    expect(bidProblem("0,65")).toBeNull();
+    expect(launchForm(fields, "0,65")).toEqual({ ...fields, max_price_usd: 0.65 });
   });
 
   it("refuses a spot bid that is no number above 0", () => {
     expect(bidProblem("")).toBeNull();
     expect(bidProblem("0.65")).toBeNull();
-    for (const bid of ["abc", "0", "-1", "nan", "Infinity"]) {
+    for (const bid of ["abc", "0", "-1", "nan", "Infinity", "0,6,5"]) {
       expect(bidProblem(bid)).toBe("the spot bid must be a number above 0");
     }
   });

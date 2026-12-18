@@ -485,12 +485,12 @@ class Launches:
         options = _queued_options(self.stack, entry, commit)
         reserved = entry.get("reserved_usd")
         confirmed = float(reserved) if _is_number(reserved) else None
-        if options.max_price is None and confirmed is None:
+        if confirmed is None:
             raise DashboardError("the queued launch has no confirmed reservation")
         job.lines.append(f"queued at {entry.get('queued_at')}, commit {commit}")
         now = self.clock()
         plan = cloud.plan_run(options, self.aws, now, job.lines.append)
-        if options.max_price is None and confirmed is not None:
+        if options.max_price is None:
             plan = replace(plan, offers=_confirmed_offers(plan.offers, options, confirmed))
         cloud.start_host(options, self.aws, now, plan, job.lines.append)
         job.run_id = cloud.host_run_id(now, options.size, options.commit)

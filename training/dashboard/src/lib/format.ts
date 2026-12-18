@@ -110,16 +110,22 @@ export function queuedStartText(plan: Plan): string {
     : `on the offers at or below the bid of ${price(plan.max_price_usd)}, if it still fits the limits`;
 }
 
+/** The spot bid of a launch form as a number, a decimal comma read as a point; null if empty. */
+function bidValue(bid: string): number | null {
+  return bid.trim() === "" ? null : Number(bid.trim().replace(",", "."));
+}
+
 /** The spot bid of a launch form, refused with the reason if it is given but no number above 0. */
 export function bidProblem(bid: string): string | null {
-  if (bid.trim() === "") return null;
-  const value = Number(bid);
+  const value = bidValue(bid);
+  if (value === null) return null;
   return Number.isFinite(value) && value > 0 ? null : "the spot bid must be a number above 0";
 }
 
 /** The launch form to plan: the spot bid as `max_price_usd`, left out when it is empty. */
 export function launchForm(fields: Omit<LaunchForm, "max_price_usd">, bid: string): LaunchForm {
-  return bid.trim() === "" ? { ...fields } : { ...fields, max_price_usd: Number(bid) };
+  const value = bidValue(bid);
+  return value === null ? { ...fields } : { ...fields, max_price_usd: value };
 }
 
 /** The server's most relaunches, until its defaults have come. */

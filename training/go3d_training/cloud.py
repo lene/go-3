@@ -1300,7 +1300,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-price",
         type=_spot_bid,
-        help="the spot bid in USD/h, for --price-factor: no dearer offer is tried",
+        help="the spot bid in USD/h, instead of --price-factor: no dearer offer is tried",
     )
     parser.add_argument("--profile", help="the AWS CLI profile (default: the default chain)")
     parser.add_argument(

@@ -465,6 +465,8 @@ def _bid(value: Any) -> float | None:
     """The spot bid of a form, rounded down to a hundredth of a cent; None if it gives none."""
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
+    if isinstance(value, bool):
+        raise DashboardError(cloud.BID_REFUSAL)
     try:
         bid = cloud.spot_bid(_number(value, "spot bid"))
     except DashboardError:

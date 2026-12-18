@@ -1630,7 +1630,7 @@ def test_a_bid_over_the_run_limit_is_refused(board, aws) -> None:
     assert LEDGER not in aws.objects
 
 
-@pytest.mark.parametrize("bid", ["abc", "0", 0, -1, "-1", "nan", "inf", [0.5]])
+@pytest.mark.parametrize("bid", ["abc", "0", 0, -1, "-1", "nan", "inf", [0.5], True, False])
 def test_a_bid_that_is_no_number_above_0_is_refused(board, aws, bid) -> None:
     with pytest.raises(DashboardError, match=BID_REFUSAL):
         board.plan_launch(launch_form(max_price_usd=bid))
@@ -1695,6 +1695,23 @@ def test_a_queued_launch_with_a_bid_no_dashboard_wrote_does_not_start(
     [job] = started_jobs(board)
     assert job["state"] == "failed"
     assert "no valid spot bid" in job["error"]
+    assert not aws.operations("run-instances")
+
+
+def test_a_queued_launch_with_a_bid_and_no_confirmed_reservation_does_not_start(
+    board, aws, clock
+) -> None:
+    nine_busy(aws)
+    queued(board, max_price_usd=0.6)
+    stored = json.loads(aws.objects[QUEUE])
+    del stored["entries"][0]["reserved_usd"]
+    aws.objects[QUEUE] = json.dumps(stored)
+    nine_ends(aws, clock)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = started_jobs(board)
+    assert job["state"] == "failed"
+    assert "the queued launch has no confirmed reservation" in job["error"]
     assert not aws.operations("run-instances")
 
 
