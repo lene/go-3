@@ -19,7 +19,8 @@ size is due or under way: it takes the entry out of the queue first, then plans 
 again, on master's head as GitHub has it then if it was planned without a commit, and starts it
 only if its reservation is at most the one confirmed; a launch with a spot bid starts at the
 offers' price then, at or below its bid and within the limits. A relaunch drops the bid of the
-run it relaunches. Launches and relaunches run one at a time, in the order they were queued, by
+run it relaunches, and every try of it leaves out the zone the run was reclaimed in unless no
+other is usable. Launches and relaunches run one at a time, in the order they were queued, by
 `work_once`.
 """
 
@@ -126,6 +127,7 @@ def offer_json(offer: cloud.Offer) -> dict[str, Any]:
         "zone": offer.zone,
         "instance_type": offer.spec.name,
         "price_usd": offer.price,
+        "score": offer.score,
         "vcpus": offer.spec.vcpus,
         "memory_gib": offer.spec.memory_mib // 1024,
         "gpu": offer.spec.gpu,
@@ -536,7 +538,7 @@ class Launches:
             settings = self.states.get(run.run_id)
             self._claim(job, run, now)
             options = self._relaunch_options(run)
-            plan = cloud.plan_run(options, self.aws, now, job.lines.append)
+            plan = cloud.plan_run(options, self.aws, now, job.lines.append, avoid_zone=run.zone)
             cloud.start_host(options, self.aws, now, plan, job.lines.append)
         except ClaimedElsewhere:
             raise

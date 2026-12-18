@@ -4,6 +4,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.90] - 2026-12-18
+
+### Changed
+
+- Spot offers of one price go by AWS's spot placement score of their zone, the best first, in
+  `cloud-run` and the dashboard: a reclaim follows capacity, not price, and the tie-break by zone
+  name had put every host in one zone. The price still comes first. Each offer's line and the
+  dashboard's offer tables show the score; without scores (a failed call) the order is that of
+  before, and the plan says so. A relaunch after a spot reclaim leaves out the zone the run was
+  reclaimed in, unless it is the only usable one (#277).
+
 ## [0.7.89] - 2026-12-18
 
 ### Added
@@ -92,6 +103,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.90]: https://github.com/lene/go-3/compare/0.7.89...0.7.90
 [0.7.89]: https://github.com/lene/go-3/compare/0.7.88...0.7.89
 [0.7.88]: https://github.com/lene/go-3/compare/0.7.87...0.7.88
 [0.7.87]: https://github.com/lene/go-3/compare/0.7.86...0.7.87

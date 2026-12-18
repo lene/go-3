@@ -236,6 +236,8 @@ class Run:
     match_result: str | None = None
     cost_usd: float | None = None
     region: str | None = None
+    # the availability zone of a cloud run, which a relaunch after a spot reclaim leaves out
+    zone: str | None = None
     instance_type: str | None = None
     commit: str | None = None
     hours: float | None = None
@@ -396,6 +398,7 @@ def cloud_run(
         match_result=summary.match_result,
         cost_usd=float(settled) if settled is not None else elapsed / 3600 * rate,
         region=entry.get("region"),
+        zone=entry.get("availability_zone"),
         instance_type=entry.get("instance_type"),
         commit=entry.get("commit"),
         hours=hours,

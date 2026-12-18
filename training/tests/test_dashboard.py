@@ -27,6 +27,7 @@ from test_cloud import (
     etag,
     generation_zero,
     launched_host,
+    three_zones,
 )
 from test_cloud import (
     main as cloud_run,
@@ -436,10 +437,20 @@ def test_the_spot_prices_are_the_five_cheapest_offers(board, aws) -> None:
         ("eu-central-1", "eu-central-1a", "g6.xlarge", 0.65),
         ("eu-central-1", "eu-central-1b", "g4dn.xlarge", 0.7),
     ]
+    assert [o["score"] for o in prices["offers"]] == [5, 5, 5, 5]
+    assert prices["no_scores"] is None
     assert prices["error"] is None
     calls = len(aws.calls)
     board.prices()
     assert len(aws.calls) == calls
+
+
+def test_the_spot_prices_without_placement_scores_say_why(board, aws) -> None:
+    aws.failing.add(("get-spot-placement-scores", "us-east-1"))
+    prices = board.prices()
+    assert [o["score"] for o in prices["offers"]] == [None] * 4
+    assert prices["no_scores"].startswith("no placement scores: aws get-spot-placement-scores")
+    assert prices["error"] is None
 
 
 def test_a_failed_survey_keeps_the_last_good_list(board, aws) -> None:
@@ -738,7 +749,7 @@ def test_a_failed_relaunch_that_keeps_its_ledger_entry_is_tried_again(board, aws
 def test_any_failure_of_a_relaunch_counts_as_a_try(board, aws, monkeypatch) -> None:
     reclaimed(aws, board, 1)
 
-    def broken(*args: Any) -> None:
+    def broken(*args: Any, **kwargs: Any) -> None:
         raise RuntimeError("a bug")
 
     monkeypatch.setattr(dashboard_module.cloud, "plan_run", broken)
@@ -817,6 +828,63 @@ def test_without_capacity_a_relaunch_is_tried_every_20_minutes_9_times(board, aw
     assert not board.work_once(timeout=0.01)
     # every try settled the reservations of its offers at 0
     assert [entry["run_id"] for entry in ledger_entries([aws.objects[LEDGER]])] == [RUN_ID]
+
+
+def reclaimed_in(aws: BucketAws, board: Dashboard, zone: str, relaunches: int) -> None:
+    """A run reclaimed in `zone` of us-west-2, with `relaunches` set."""
+    write_ledger(aws, ledger_entry(region="us-west-2", availability_zone=zone))
+    aws.objects[LOG] = RECLAIMED
+    board.set_relaunches(RUN_ID, {"count": relaunches})
+
+
+def subnets(aws: BucketAws) -> list[str]:
+    calls = aws.operations("run-instances")
+    return [json.loads(call[call.index("--cli-input-json") + 1])["SubnetId"] for call in calls]
+
+
+def test_every_try_of_a_relaunch_leaves_out_the_zone_of_the_reclaim(board, aws, clock) -> None:
+    # the reclaimed zone has the best score, at the same price
+    three_zones(aws, scores=(9, 8, 8))
+    reclaimed_in(aws, board, "us-west-2a", 1)
+    aws.failing.add(("run-instances", "us-west-2"))
+    board.watch()
+    assert board.work_once(timeout=1)
+    assert board.run_states.get(RUN_ID)["tries"] == 1
+    aws.failing.clear()
+    clock.advance(minutes=20)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job, failed] = board.jobs_view()["jobs"]
+    assert job["state"] == "done", job["error"]
+    assert subnets(aws) == ["subnet-us-west-2b", "subnet-us-west-2c", "subnet-us-west-2b"]
+    left_out = "cloud-run: leaves out us-west-2a, the zone the run was reclaimed in"
+    assert left_out in failed["lines"]
+    assert left_out in job["lines"]
+
+
+def test_a_relaunch_goes_to_the_reclaimed_zone_if_it_is_the_only_usable_one(board, aws) -> None:
+    three_zones(aws)
+    aws.prices["us-west-2"] = [("g6.xlarge", "a", "0.0615")]
+    reclaimed_in(aws, board, "us-west-2a", 1)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert job["state"] == "done", job["error"]
+    assert subnets(aws) == ["subnet-us-west-2a"]
+    fallback = "cloud-run: only the reclaimed zone us-west-2a is usable: relaunching there"
+    assert fallback in job["lines"]
+
+
+def test_a_launch_that_is_no_relaunch_keeps_the_zone_of_a_reclaimed_run(board, aws) -> None:
+    three_zones(aws, scores=(9, 8, 8))
+    reclaimed_in(aws, board, "us-west-2a", 0)
+    plan = board.plan_launch(launch_form())
+    assert [(o["zone"], o["score"]) for o in plan["offers"]] == [
+        ("us-west-2a", 9),
+        ("us-west-2b", 8),
+        ("us-west-2c", 8),
+    ]
+    assert not any("leaves out" in line for line in plan["lines"])
 
 
 @pytest.mark.parametrize(

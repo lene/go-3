@@ -43,6 +43,8 @@ export interface Run {
   match_result: string | null;
   cost_usd: number | null;
   region: string | null;
+  // the availability zone of a cloud run, which a relaunch after a spot reclaim leaves out
+  zone: string | null;
   instance_type: string | null;
   commit: string | null;
   hours: number | null;
@@ -87,6 +89,8 @@ export interface Offer {
   zone: string;
   instance_type: string;
   price_usd: number;
+  // AWS's spot placement score of the zone, 1 to 10; offers of one price go by it, best first
+  score: number | null;
   vcpus: number;
   memory_gib: number;
   gpu: string;
@@ -97,6 +101,8 @@ export interface Offer {
 export interface Prices {
   offers: Offer[];
   excluded_by_errors: string[];
+  // why the offers have no placement scores, if they have none
+  no_scores: string | null;
   surveyed_at: string | null;
   error: string | null;
   failed_at?: string;

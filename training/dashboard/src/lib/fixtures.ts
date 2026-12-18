@@ -28,6 +28,7 @@ export function cloudRun(changes: Partial<Run> = {}): Run {
     match_result: null,
     cost_usd: 0.41,
     region: "eu-west-3",
+    zone: "eu-west-3a",
     instance_type: "g4dn.xlarge",
     commit: "be4b25ed802f53f3eea454563710d0b0bb6a0efc",
     hours: 18,
