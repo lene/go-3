@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { Api, errorText } from "../lib/api";
   import {
+    DEFAULT_BRANCH,
     MAX_RELAUNCHES,
     bidProblem,
     bidText,
@@ -8,12 +10,14 @@
     launchForm,
     launchProblem,
     planCommit,
+    planSource,
     price,
     queuedStartText,
     score,
     usd,
   } from "../lib/format";
   import type { Defaults, Plan } from "../lib/types";
+  import Help from "./Help.svelte";
 
   interface Props {
     api: Api;
@@ -23,6 +27,10 @@
 
   let { api, defaults, onqueued }: Props = $props();
   let commit = $state("");
+  let branch = $state(DEFAULT_BRANCH);
+  // GitHub's branches, master first; null until they have come
+  let branches = $state<string[] | null>(null);
+  let branchError = $state<string | null>(null);
   let size = $state(9);
   let hours = $state(18);
   let loopArgs = $state("--promotions 1");
@@ -43,7 +51,14 @@
     error = null;
     plan = null;
     try {
-      const fields = { commit, size, hours, loop_args: loopArgs, relaunches: relaunchCount };
+      const fields = {
+        commit,
+        branch: branchError ? "" : branch,
+        size,
+        hours,
+        loop_args: loopArgs,
+        relaunches: relaunchCount,
+      };
       plan = await api.plan(launchForm(fields, bid));
     } catch (failure) {
       error = errorText(failure);
@@ -51,6 +66,19 @@
       busy = false;
     }
   }
+
+  async function loadBranches() {
+    try {
+      branches = (await api.branches()).branches;
+      branchError = null;
+    } catch (failure) {
+      branchError = errorText(failure);
+    }
+  }
+
+  onMount(() => {
+    loadBranches();
+  });
 
   async function confirm() {
     if (!plan) return;
@@ -70,43 +98,104 @@
 
 <section>
   <h2>Launch a cloud run</h2>
-  <p>
-    <label>commit <input class="commit" placeholder="master on GitHub" bind:value={commit} /></label>
-  </p>
-  <p>
-    <label>
-      size
-      <select bind:value={size}>
-        {#each defaults?.sizes ?? [5, 7, 9] as option (option)}
-          <option value={option}>{option}</option>
-        {/each}
-      </select>
-    </label>
-    <label>hours <input class="number" type="number" min="0" step="0.5" bind:value={hours} /></label>
-    <label>
-      relaunches
-      <input class="number" type="number" min="0" max={defaults?.max_relaunches ?? MAX_RELAUNCHES} bind:value={relaunchCount} />
-    </label>
-    <label>
-      spot bid, USD/h
-      <input class="number" inputmode="decimal" placeholder="none" bind:value={bid} />
-    </label>
-  </p>
-  <p><label>loop arguments <input class="args" bind:value={loopArgs} /></label></p>
-  <p class="muted">
-    Without a commit, the run gets master as GitHub has it when you plan, or when it starts if
-    it is queued; a commit must be pushed. Relaunches: how many times a spot reclaim relaunches
-    the run. Spot bid: the most a host may cost per hour, its spot max price; without one, the
-    max price is the offer's price times the price factor. One host runs per size: a launch of
-    a busy size is queued. The watcher, which
-    relaunches and starts the queued launches, runs in a dashboard's process only.
-  </p>
+  <Help panel="launching a cloud run">
+    <p>
+      Plans a training run on a spot GPU host: the offers, the reservation and the month's cost.
+      Nothing is spent until you confirm the plan.
+    </p>
+    <ul>
+      <li>
+        <strong>Branch</strong>: the run gets the head of the branch as GitHub has it when you
+        plan, or when it starts if it is queued. <strong>Commit</strong>: a pushed hash, which
+        overrides the branch and stays pinned.
+      </li>
+      <li>
+        <strong>Relaunches</strong>: how many times a spot reclaim relaunches the run.
+        <strong>Spot bid</strong>: the most a host may cost per hour, its spot max price; without
+        one, the max price is the offer's price times the price factor.
+      </li>
+      <li>
+        One host runs per size: a launch of a busy size is queued. The watcher, which relaunches
+        and starts the queued launches, runs in a dashboard's process only.
+      </li>
+    </ul>
+  </Help>
+  <div class="form-groups">
+    <fieldset>
+      <legend>what</legend>
+      <label class="field">
+        <span>size</span>
+        <select bind:value={size}>
+          {#each defaults?.sizes ?? [5, 7, 9] as option (option)}
+            <option value={option}>{option}</option>
+          {/each}
+        </select>
+      </label>
+      {#if branchError}
+        <div class="field">
+          <span>branch</span>
+          <span class="error small">
+            no branch list: {branchError}; {DEFAULT_BRANCH} unless a commit is given
+            <button class="link" onclick={loadBranches}>retry</button>
+          </span>
+        </div>
+      {:else}
+        <label class="field">
+          <span>branch</span>
+          <select bind:value={branch} disabled={branches === null}>
+            {#each branches ?? [DEFAULT_BRANCH] as option (option)}
+              <option value={option}>{option}</option>
+            {/each}
+          </select>
+        </label>
+      {/if}
+      <label class="field">
+        <span>commit <span class="muted">optional</span></span>
+        <input class="commit" placeholder="pushed hash" bind:value={commit} />
+      </label>
+    </fieldset>
+    <fieldset>
+      <legend>how long</legend>
+      <label class="field">
+        <span>hours</span>
+        <span class="unit">
+          <input class="number" type="number" min="0" step="0.5" bind:value={hours} /> h
+        </span>
+      </label>
+      <label class="field">
+        <span>relaunches</span>
+        <span class="unit">
+          <input
+            class="number"
+            type="number"
+            min="0"
+            max={defaults?.max_relaunches ?? MAX_RELAUNCHES}
+            bind:value={relaunchCount}
+          /> after a reclaim
+        </span>
+      </label>
+      <label class="field">
+        <span>spot bid <span class="muted">optional</span></span>
+        <span class="unit">
+          <input class="number" inputmode="decimal" placeholder="none" bind:value={bid} /> USD/h
+        </span>
+      </label>
+    </fieldset>
+    <fieldset>
+      <legend>loop</legend>
+      <label class="field">
+        <span>arguments</span>
+        <input class="args" bind:value={loopArgs} />
+      </label>
+    </fieldset>
+  </div>
   <button onclick={makePlan} disabled={busy}>plan</button>
   {#if busy}<span class="muted">asking AWS…</span>{/if}
   {#if error}<p class="error">{error}</p>{/if}
 
   {#if plan}
     <h2>Offers</h2>
+    <p>Runs {planSource(plan)}.</p>
     <table>
       <thead>
         <tr><th>region</th><th>zone</th><th>type</th><th>price</th><th>placement score</th></tr>
@@ -136,7 +225,8 @@
       <p class="muted">
         Confirming queues it in the bucket, where every dashboard shows it and can cancel it. A
         dashboard's watcher starts it once the size's host has ended and its relaunches are done:
-        planned again then, on master as GitHub has it then if you gave no commit, and
+        planned again then, on {plan.branch} as GitHub has it then if you gave no
+        commit, and
         {queuedStartText(plan)}. It approves this launch
         of {planCommit(plan)}, {plan.loop_args.join(" ")}, for {plan.hours} h and up to
         {plan.relaunches} relaunches after a spot reclaim.

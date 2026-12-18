@@ -18,7 +18,7 @@ relaunch, or that has launches queued already, is queued when it is confirmed: i
 (`LaunchQueue`), oldest first per size, where every dashboard sees and can cancel it. The
 watcher starts the oldest launch of a size once no host of the size runs and no relaunch of the
 size is due or under way: it takes the entry out of the queue first, then plans the launch
-again, on master's head as GitHub has it then if it was planned without a commit, and starts it
+again, on its branch's head as GitHub has it then if it was planned without a commit, and starts it
 only if its reservation is at most the one confirmed; a launch with a spot bid starts at the
 offers' price then, at or below its bid and within the limits. A relaunch drops the bid of the
 run it relaunches, and every try of it leaves out the zone the run was reclaimed in unless no
@@ -54,7 +54,7 @@ RELAUNCH_TRIES = 9
 # a relaunch claim that its holder did not refresh for this long, two tries, is taken over
 CLAIM_STALE = 2 * RELAUNCH_RETRY
 MAX_RELAUNCHES = 20
-# a launch without a commit runs the head of this branch, as GitHub has it when it starts
+# a launch without a commit or branch runs the head of this one, as GitHub has it when it starts
 DEFAULT_BRANCH = "master"
 # a queued launch of a size holds up the next one of the size this long after it started, until
 # the host of the first shows in the host listings, or its start has failed
@@ -112,7 +112,7 @@ def run_job(job: Job, action: Callable[[], None]) -> None:
 class PendingLaunch:
     """A plan shown to the page, launched or queued when the page confirms it: queued if it
     names what it waits for, `queued_behind`. `commit_given` tells whether the form named the
-    commit; a queued launch without one runs master's head as it is at its start."""
+    commit; a queued launch without one runs the head of `branch` as it is at its start."""
 
     options: cloud.RunOptions
     relaunches: int
@@ -121,6 +121,7 @@ class PendingLaunch:
     commit_given: bool
     reserved_usd: float
     queued_behind: str | None
+    branch: str = DEFAULT_BRANCH
 
 
 def offer_json(offer: cloud.Offer) -> dict[str, Any]:
@@ -175,7 +176,9 @@ def _hours_text(hours: Any) -> str:
 
 def _queued_description(entry: dict[str, Any]) -> str:
     size, hours = entry.get("size"), _hours_text(entry.get("hours"))
-    commit = entry.get("commit") if entry.get("commit_given") else "master at its start"
+    commit = (
+        entry.get("commit") if entry.get("commit_given") else f"{_entry_branch(entry)} at its start"
+    )
     bid = entry.get("max_price_usd")
     bid_text = f", spot bid {bid:.4f} USD/h" if _is_number(bid) else ""
     return f"queued launch of size {size} for {hours} h ({commit}){bid_text}"
@@ -212,6 +215,7 @@ def _queue_entry(pending: PendingLaunch, now: datetime) -> dict[str, Any]:
         "loop_args": list(options.loop_args),
         "commit": options.commit,
         "commit_given": pending.commit_given,
+        "branch": pending.branch,
         "max_price_usd": options.max_price,
         "relaunches": pending.relaunches,
         "reserved_usd": pending.reserved_usd,
@@ -252,11 +256,15 @@ class Launches:
         self.lock = threading.Lock()
 
     def plan(
-        self, options: cloud.RunOptions, relaunches: int, commit_given: bool
+        self,
+        options: cloud.RunOptions,
+        relaunches: int,
+        commit_given: bool,
+        branch: str = DEFAULT_BRANCH,
     ) -> dict[str, Any]:
         """The offers, the reservation and the month of a launch, which `confirm` then launches,
         and what it is queued behind if its size is busy; a refusal of `cloud.py` is the
-        error."""
+        error. `branch` is the one whose head a launch without a commit given runs."""
         self._refuse_local(options.size)
         now = self.clock()
         lines: list[str] = []
@@ -273,6 +281,7 @@ class Launches:
             commit_given,
             reservation.usd,
             behind,
+            branch,
         )
         with self.lock:
             self.plans[plan_id] = pending
@@ -281,6 +290,7 @@ class Launches:
             "expires": iso(pending.expires),
             "commit": options.commit,
             "commit_given": commit_given,
+            "branch": branch,
             "size": options.size,
             "hours": options.hours,
             "loop_args": list(options.loop_args),
@@ -489,11 +499,11 @@ class Launches:
         return lambda job: self._launch_queued(job, entry, commit)
 
     def _queued_commit(self, entry: dict[str, Any]) -> str:
-        """The commit of a queued launch: the one planned if it was given, else master's head
-        as GitHub has it now."""
+        """The commit of a queued launch: the one planned if it was given, else the head of its
+        branch as GitHub has it now."""
         if entry.get("commit_given"):
             return str(entry.get("commit"))
-        return self.resolve(DEFAULT_BRANCH)
+        return self.resolve(_entry_branch(entry))
 
     def _size_hosts(self, size: Any) -> list[cloud.Host]:
         """The hosts that run for `size` now, asked of every region, not of the cache."""
@@ -620,6 +630,12 @@ def _relaunch_pending(run: runs.Run, settings: dict[str, Any]) -> bool:
     if settings.get("relaunches", 0) <= settings.get("used", 0):
         return False
     return not any(settings.get(key) for key in ("relaunched_as", "gave_up", "stop_requested_at"))
+
+
+def _entry_branch(entry: dict[str, Any]) -> str:
+    """The branch of a queued launch; master for an entry queued before entries had one."""
+    branch = entry.get("branch")
+    return branch if isinstance(branch, str) and branch else DEFAULT_BRANCH
 
 
 def _is_number(value: Any) -> TypeGuard[int | float]:

@@ -137,6 +137,7 @@ export function plan(changes: Partial<Plan> = {}): Plan {
     expires: "2026-12-10T08:10:00Z",
     commit: "be4b25ed802f53f3eea454563710d0b0bb6a0efc",
     commit_given: false,
+    branch: "master",
     size: 9,
     hours: 18,
     loop_args: ["--size", "9", "--promotions", "1"],

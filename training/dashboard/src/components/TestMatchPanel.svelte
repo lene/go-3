@@ -9,6 +9,7 @@
     testProblem,
   } from "../lib/evaluation";
   import type { Defaults, GenerationsView, Played, TestForm } from "../lib/types";
+  import Help from "./Help.svelte";
 
   interface Props {
     api: Api;
@@ -86,12 +87,14 @@
 
 <section>
   <h2>Test match</h2>
-  <p class="muted">
-    A generation of the local store against SetStrategy bots or another local generation, at the
-    generation's komi, colours alternating. On the engine: many games at a time, results only. On a
-    server: a few games, each with its id for GDXClient --replay. Its result goes to the test log
-    &lt;store&gt;/&lt;size&gt;/tests.jsonl; it never promotes.
-  </p>
+  <Help panel="the test match">
+    <p>
+      A generation of the local store against SetStrategy bots or another local generation, at
+      the generation's komi, colours alternating. On the engine: many games at a time, results
+      only. On a server: a few games, each with its id for GDXClient --replay. Its result goes to
+      the test log &lt;store&gt;/&lt;size&gt;/tests.jsonl; it never promotes.
+    </p>
+  </Help>
   <p>
     <label>
       size

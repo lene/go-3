@@ -752,15 +752,20 @@ uv run training-dashboard --profile <profile>          # http://127.0.0.1:8765/
 ```
 
 The page lists every run: the cloud runs of the ledger (every month's) with their host logs and
-hosts, and the local runs of `runs/`. Each shows its size, kind, outcome (booting, running, done,
+hosts, and the local runs of `runs/`, one row per relaunch chain (a run and the runs that
+relaunched it after spot reclaims, linked by the run state's `parent` and `relaunched_as`): the
+chain's latest run, which expands to the earlier ones. A row is labelled with the run's start
+(UTC), size and commit, the run id on hover, and shows its kind, outcome (booting, running, done,
 stopped, reclaimed, failed or deadline), the step it is at (the loop's last step line), the games of
 that step (from `N of M games played` and a resumed self-play's `playing N of M games, K recorded
 already`; the epochs of a training), the elapsed time, the cost so far (elapsed hours times the max
 price plus the overhead of the ledger entry, not the spot price at the launch, since AWS bills each
-hour's spot price up to the max price; the settled cost of a settled run) and the relaunches used of
-those allowed. A cloud run without a log is booting; a host gone without a last line ended at its
-deadline if its log went up within 10 minutes of it, else it failed. A run's detail has the last 200
-lines of its log, refreshed every 30 s, and the matches of its size that finished during it (the
+hour's spot price up to the max price; the settled cost of a settled run) and its attempt, "attempt
+n of m", its place in the chain of the most its relaunches allow. A cloud run without a log is
+booting; a host gone without a last line ended at its deadline if its log went up within 10 minutes
+of it, else it failed. A run's detail has the last 200 lines of its log, refreshed every 30 s, as a
+table of local time, GPU load and text (loop and host lines by default, raw output hidden, with a
+search), and the matches of its size that finished during it (the
 state's match log in the bucket for a cloud run, the store's for a local one). The page also shows
 the 5 cheapest spot offers with their placement scores (surveyed on the first request and on each
 refresh; a failed survey keeps the last list and shows the error, and one without scores says why)
@@ -770,10 +775,14 @@ the bucket at most every 30 s, so an open page costs a few S3 and EC2 read calls
 
 What the page does, through `cloud.py`:
 
-- Launch: the commit, size, hours, loop arguments, relaunches and an optional spot bid in USD/h,
-  `cloud-run`'s `--max-price` (the form sends it as `max_price_usd`, left out when empty; a bid
-  that is no number above 0 is refused). Without a commit, plan takes
-  the head of master on GitHub; a commit given must be on GitHub, which plan asks before
+- Launch: the size, branch, commit, hours, loop arguments, relaunches and an optional spot bid in
+  USD/h, `cloud-run`'s `--max-price` (the form sends it as `max_price_usd`, left out when empty; a
+  bid that is no number above 0 is refused). The branch select lists the repository's branches on
+  GitHub, master first (`GET /api/branches`, asked of GitHub without a token at most every
+  5 minutes; a refusal such as a used-up rate limit shows instead, and master still launches).
+  Without a commit, plan takes the head of the branch on GitHub, and a queued launch the head as
+  it is when it starts; a commit given overrides the branch, stays pinned, and must be on GitHub,
+  which plan asks before
   anything is spent, since the host clones it from there. Plan runs `cloud-run`'s checks
   (generation 0, offers, limits, ledger) and shows the offers, the reservation and the month
   with it, or the refusal; confirm plans again and launches as `cloud-run` would, on the offers
@@ -784,7 +793,7 @@ What the page does, through `cloud.py`:
   of the size waits for its relaunch or is being relaunched, launches of the size are queued
   already, or a queued one started in the last 10 minutes) says what it queues behind, and
   confirming it adds an entry to `training/control/queue.json` in the bucket instead of
-  launching: its options, whether a commit was given, its relaunches and the reservation
+  launching: its options, whether a commit was given, its branch, its relaunches and the reservation
   confirmed. Every write of the queue is conditional (`cloud.rewrite`), so two dashboards lose
   no entry. The job list of every dashboard shows the entries ("waiting"), each with a cancel,
   which removes it conditionally (one that has started is "not queued" any more). Every minute
@@ -792,7 +801,8 @@ What the page does, through `cloud.py`:
   are done, and on which no host runs (asked of every region then), out of the queue, by a
   conditional removal that also records the start, so that of two dashboards one starts it and
   the next entry of the size waits 10 minutes for its host to show. Then it plans the launch
-  again, on master's head as GitHub has it then if no commit was given (GitHub not answering
+  again, on its branch's head as GitHub has it then if no commit was given (master for an entry
+  queued before entries had a branch; GitHub not answering
   leaves the entry queued until the next pass), and starts it only on the offers whose
   reservation is at most the one confirmed, within the limits as the ledger has them then. A
   launch queued with a spot bid keeps it and starts on the offers at or below it at their price

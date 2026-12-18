@@ -6,6 +6,8 @@ and open the address it prints. It serves a JSON API and the built front end
 (the ledger, the host logs and the state's match log), the instance state of the runs' hosts,
 the local run logs (`runs/`) and the local store, and acts through `cloud.py`:
 
+- a launch runs a commit given, or the head of a branch, which the page picks from GitHub's list
+  of the repository's branches (`branches`, read again after 5 minutes, without a token);
 - a launch is planned first (the offers, the reservation and the month's cost, through
   `plan_run`) and launched only when the page confirms that plan, which planned again must
   offer the same hosts at the same or a lower price;
@@ -60,7 +62,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -122,7 +124,19 @@ MAX_BODY = 64 * 1024
 AUTO_RELAUNCH_NOTE = "auto-relaunch and queued launches work only while a dashboard runs"
 GITHUB_REPOSITORY = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?")
 GITHUB_COMMITS = "https://api.github.com/repos/{repository}/commits/{ref}"
+GITHUB_BRANCHES = "https://api.github.com/repos/{repository}/branches?per_page=100"
+GITHUB_JSON = "application/vnd.github+json"
 GITHUB_TIMEOUT_SECONDS = 10
+# the most pages of 100 branches read; GitHub allows 60 unauthenticated calls an hour
+GITHUB_BRANCH_PAGES = 10
+GITHUB_NEXT_PAGE = re.compile(r'<([^>]+)>;\s*rel="next"')
+# a next page is followed only on GitHub's API
+GITHUB_API = "https://api.github.com/"
+# the branch list of the launch form is asked of GitHub again after this long
+BRANCHES_SECONDS = 300
+BRANCHES_KEY = "branches"
+# a branch name of the launch form: path segments of word characters, dots and dashes
+BRANCH_NAME = re.compile(r"[\w.-]+(?:/[\w.-]+)*")
 STOP_IGNORED = (
     "no stop in the host's log 3 min after the marker: a host launched with a bootstrap "
     "before the stop marker ignores it; terminate it by hand (aws ec2 terminate-instances "
@@ -146,24 +160,88 @@ class Config:
     parallel: int = loop.DEFAULT_PARALLEL
 
 
-def github_commit(repository: str, ref: str) -> str:
-    """The full hash of `ref`, a branch or a commit, in `repository` on GitHub. The host clones it
-    from there, so a commit that was never pushed would fail on the host, after its boot."""
+def _github_name(repository: str) -> str:
+    """The owner and name of `repository` on GitHub, as its API names it."""
     match = GITHUB_REPOSITORY.fullmatch(repository)
     if not match:
         raise DashboardError(f"{repository} is not a GitHub repository")
-    url = GITHUB_COMMITS.format(repository=match[1], ref=urllib.parse.quote(ref))
-    request = urllib.request.Request(url, headers={"Accept": "application/vnd.github.sha"})
+    return match[1]
+
+
+def _github_get(url: str, accept: str, what: str, missing: str) -> tuple[str, str | None]:
+    """The body of an unauthenticated GET of GitHub's API, and its link to the next page; a
+    refusal names `what` was asked for, and `missing` is the error if GitHub has none of it."""
+    request = urllib.request.Request(url, headers={"Accept": accept})
     try:
-        # an https URL to GitHub's API, built above
+        # an https URL to GitHub's API, built by the callers
         with urllib.request.urlopen(request, timeout=GITHUB_TIMEOUT_SECONDS) as answer:  # noqa: S310  # nosec B310
-            return str(answer.read().decode()).strip()
+            next_page = GITHUB_NEXT_PAGE.search(answer.headers.get("Link") or "")
+            followed = next_page[1] if next_page and next_page[1].startswith(GITHUB_API) else None
+            return answer.read().decode(), followed
     except urllib.error.HTTPError as error:
         if error.code in (HTTPStatus.NOT_FOUND, HTTPStatus.UNPROCESSABLE_ENTITY):
-            raise DashboardError(f"{ref} is not on GitHub ({repository}): push it first") from error
-        raise DashboardError(f"GitHub answers {error.code} for {ref}: {error.reason}") from error
+            raise DashboardError(missing) from error
+        raise DashboardError(_github_refusal(error, what)) from error
     except OSError as error:
-        raise DashboardError(f"GitHub does not answer for {ref}: {error}") from error
+        raise DashboardError(f"GitHub does not answer for {what}: {error}") from error
+
+
+def _github_refusal(error: urllib.error.HTTPError, what: str) -> str:
+    """Why GitHub refused, with the end of its rate limit if that is why."""
+
+    def header(name: str) -> str:
+        return str(error.headers.get(name, "")) if error.headers is not None else ""
+
+    limited = error.code in (HTTPStatus.FORBIDDEN, HTTPStatus.TOO_MANY_REQUESTS)
+    if limited and header("X-RateLimit-Remaining") == "0":
+        reset = header("X-RateLimit-Reset")
+        until = (
+            f" until {datetime.fromtimestamp(int(reset), UTC):%H:%M} UTC" if reset.isdigit() else ""
+        )
+        return f"GitHub's rate limit for this address is used up{until}: {what} cannot be read"
+    return f"GitHub answers {error.code} for {what}: {error.reason}"
+
+
+def github_commit(repository: str, ref: str) -> str:
+    """The full hash of `ref`, a branch or a commit, in `repository` on GitHub. The host clones it
+    from there, so a commit that was never pushed would fail on the host, after its boot."""
+    url = GITHUB_COMMITS.format(repository=_github_name(repository), ref=urllib.parse.quote(ref))
+    missing = f"{ref} is not on GitHub ({repository}): push it first"
+    body, _ = _github_get(url, "application/vnd.github.sha", ref, missing)
+    return body.strip()
+
+
+def github_branches(repository: str) -> list[str]:
+    """The branches of `repository` on GitHub, master first and the others by name."""
+    url: str | None = GITHUB_BRANCHES.format(repository=_github_name(repository))
+    names: list[str] = []
+    for _ in range(GITHUB_BRANCH_PAGES):
+        if url is None:
+            break
+        what = f"the branches of {repository}"
+        body, url = _github_get(url, GITHUB_JSON, what, f"{repository} is not on GitHub")
+        names.extend(_branch_names(body))
+    return branch_order(names)
+
+
+def _branch_names(body: str) -> list[str]:
+    """The names of a page of GitHub's branch list."""
+    try:
+        page = json.loads(body)
+    except ValueError:
+        page = None
+    if not isinstance(page, list) or not all(
+        isinstance(branch, dict) and isinstance(branch.get("name"), str) for branch in page
+    ):
+        raise DashboardError("GitHub's answer is not a branch list")
+    return [branch["name"] for branch in page]
+
+
+def branch_order(names: Sequence[str]) -> list[str]:
+    """Branch names once each, master first and the others by name."""
+    unique = sorted(set(names))
+    first = [DEFAULT_BRANCH] if DEFAULT_BRANCH in unique else []
+    return first + [name for name in unique if name != DEFAULT_BRANCH]
 
 
 class Dashboard:
@@ -176,12 +254,14 @@ class Dashboard:
         clock: cloud.Clock = utc_now,
         processes: LocalProcesses | None = None,
         github: Callable[[str, str], str] = github_commit,
+        branches: Callable[[str], list[str]] = github_branches,
     ) -> None:
         self.config = config
         self.aws = aws
         self.clock = clock
         self.processes = processes or LocalProcesses()
         self.github = github
+        self.github_branches = branches
         # the stop requests of the local runs; the state of the cloud runs is in the bucket
         self.local_settings = Settings(config.runs / SETTINGS_FILE)
         self.sources = RunSources(config.stack, config.runs, aws, clock, self.processes)
@@ -196,6 +276,8 @@ class Dashboard:
             lambda ref: self.github(config.stack.repository, ref),
         )
         self.limits: TtlCache[cloud.Limits] = TtlCache(clock, LIMITS_SECONDS)
+        # GitHub's answer only: a refusal is asked again on the next request
+        self.branch_list: TtlCache[list[str]] = TtlCache(clock, BRANCHES_SECONDS)
         self.status_bucket: TtlCache[str | None] = TtlCache(clock, LIMITS_SECONDS)
         self.status = status.StatusWriter(
             aws, self._status_bucket, config.stack.stack_region, clock
@@ -225,6 +307,13 @@ class Dashboard:
 
     def _states(self, run: runs.Run) -> RunStates | Settings:
         return self.run_states if run.kind == runs.CLOUD else self.local_settings
+
+    def branches(self) -> dict[str, Any]:
+        """The repository's branches on GitHub for the launch form, master first, read again
+        after `BRANCHES_SECONDS`; a refusal of GitHub is the error."""
+        repository = self.config.stack.repository
+        listed = self.branch_list.get(BRANCHES_KEY, lambda: self.github_branches(repository))
+        return {"branches": listed}
 
     def plan_launch(self, form: dict[str, Any]) -> dict[str, Any]:
         """The offers, the reservation and the month of the launch of a form."""
@@ -446,11 +535,13 @@ class Dashboard:
             "simulations": loop.DEFAULT_SIMULATIONS,
         }
 
-    def _launch_options(self, form: dict[str, Any]) -> tuple[cloud.RunOptions, int, bool]:
-        """The options of a launch form, its relaunches, and whether it named the commit."""
+    def _launch_options(self, form: dict[str, Any]) -> tuple[cloud.RunOptions, int, bool, str]:
+        """The options of a launch form, its relaunches, whether it named the commit, and its
+        branch, whose head runs if it named none; a commit given overrides the branch."""
         given = str(form.get("commit", "")).strip()
         if given and not cloud.COMMIT.fullmatch(given):
             raise DashboardError(f"{given!r} is not a commit hash (7 to 40 hex digits)")
+        branch = _form_branch(form.get("branch"))
         hours = _number(form.get("hours"), "hours")
         if not 0 < hours < math.inf:
             raise DashboardError("the hours must be more than 0")
@@ -462,11 +553,11 @@ class Dashboard:
         except cloud.CloudError as error:
             raise DashboardError(f"loop arguments: {error}") from error
         stack = self.config.stack
-        commit = self.github(stack.repository, given or DEFAULT_BRANCH)
+        commit = self.github(stack.repository, given or branch)
         options = replace(
             stack, commit=commit, hours=hours, loop_args=tuple(args), size=size, max_price=bid
         )
-        return options, relaunches, bool(given)
+        return options, relaunches, bool(given), branch
 
     def stop(self, run_id: str) -> dict[str, Any]:
         run, _ = self.sources.find(run_id)
@@ -556,6 +647,16 @@ def _number(value: Any, name: str) -> float:
         raise DashboardError(f"the {name} must be a number") from error
 
 
+def _form_branch(value: Any) -> str:
+    """The branch of a launch form, master if it gives none."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return DEFAULT_BRANCH
+    branch = str(value).strip()
+    if not isinstance(value, str) or not BRANCH_NAME.fullmatch(branch) or ".." in branch:
+        raise DashboardError(f"{branch!r} is not a branch name")
+    return branch
+
+
 def _bid(value: Any) -> float | None:
     """The spot bid of a form, rounded down to a hundredth of a cent; None if it gives none."""
     if value is None or (isinstance(value, str) and not value.strip()):
@@ -622,6 +723,7 @@ GET_ROUTES: list[tuple[re.Pattern[str], Route]] = [
     (re.compile(r"/api/prices"), lambda d, m, f: d.prices()),
     (re.compile(r"/api/month"), lambda d, m, f: d.month()),
     (re.compile(r"/api/defaults"), lambda d, m, f: d.defaults()),
+    (re.compile(r"/api/branches"), lambda d, m, f: d.branches()),
     (re.compile(r"/api/jobs"), lambda d, m, f: d.jobs_view()),
     (re.compile(r"/api/generations"), lambda d, m, f: d.generations.view()),
     (re.compile(r"/api/tests"), lambda d, m, f: d.tests.view()),

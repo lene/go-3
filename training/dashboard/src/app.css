@@ -56,6 +56,7 @@ h1 {
 h2 {
   font-size: 1.1rem;
   margin: 0 0 8px;
+  overflow-wrap: anywhere;
 }
 
 table {
@@ -91,6 +92,189 @@ pre {
   background: var(--bg);
   border: 1px solid var(--line);
   padding: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* a panel part that collapses to its heading: the runs list, the run details, the log */
+details.fold > summary {
+  cursor: pointer;
+  margin-bottom: 8px;
+}
+
+details.fold:not([open]) > summary {
+  margin-bottom: 0;
+}
+
+details.fold > summary h2 {
+  display: inline;
+  margin-right: 8px;
+}
+
+details.fold + details.fold {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+/* a panel's explanation, one line while closed */
+details.help {
+  margin: 0 0 8px;
+  font-size: 0.9rem;
+}
+
+details.help > summary {
+  cursor: pointer;
+  color: var(--muted);
+  width: max-content;
+}
+
+details.help .help-text {
+  color: var(--muted);
+  border-left: 3px solid var(--line);
+  padding: 0 0 0 10px;
+  margin: 4px 0 0;
+  max-width: 75ch;
+}
+
+details.help .help-text p,
+details.help .help-text ul {
+  margin: 4px 0;
+}
+
+/* the runs list: chains of relaunches, the earlier runs indented */
+table.runs td.run-label {
+  font-family: ui-monospace, monospace;
+  font-size: 0.9rem;
+}
+
+table.runs tr.earlier td {
+  color: var(--muted);
+}
+
+table.runs tr.earlier td.run-label {
+  padding-left: 24px;
+}
+
+button.link {
+  border: none;
+  background: none;
+  padding: 0 4px;
+  color: var(--accent);
+  font-size: 0.9rem;
+}
+
+/* the launch form's groups of labelled fields */
+.form-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+fieldset {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 12px 10px;
+  margin: 0;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+legend {
+  color: var(--muted);
+  font-size: 0.85rem;
+  padding: 0 4px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 6px 0 0;
+  white-space: normal;
+}
+
+.field > span:first-child {
+  font-size: 0.85rem;
+}
+
+.field .unit {
+  white-space: nowrap;
+}
+
+.field input.args {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.small {
+  font-size: 0.85rem;
+}
+
+/* the log view: a box about LOG_ROWS entries high (set by the panel), of time, GPU load and
+   wrapped text */
+.log-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 0;
+  margin-bottom: 6px;
+}
+
+input.log-search {
+  flex: 1 1 12em;
+  max-width: 24em;
+}
+
+.log-box {
+  overflow-y: auto;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+.log-box > p {
+  margin: 4px 8px;
+}
+
+table.log td {
+  border-bottom: none;
+  padding: 0 6px;
+}
+
+table.log th {
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+  color: var(--muted);
+  font-weight: normal;
+  padding: 2px 6px;
+}
+
+table.log tbody tr {
+  cursor: default;
+}
+
+table.log td.log-gpu {
+  color: var(--muted);
+}
+
+table.log td.log-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  width: 100%;
+}
+
+table.log tr.log-host td.log-text {
+  color: var(--accent);
+}
+
+table.log tr.log-raw td.log-text {
+  color: var(--muted);
 }
 
 button {
@@ -134,7 +318,8 @@ input.args {
 }
 
 input.commit {
-  width: 26em;
+  width: 100%;
+  box-sizing: border-box;
   font-family: ui-monospace, monospace;
 }
 

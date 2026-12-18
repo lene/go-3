@@ -3,6 +3,7 @@
   import { monthFigures, usd } from "../lib/format";
   import { saveMonthLimit } from "../lib/month";
   import type { Month } from "../lib/types";
+  import Help from "./Help.svelte";
 
   interface Props {
     api: Api;
@@ -39,6 +40,15 @@
 
 <section>
   <h2>Month</h2>
+  <Help panel="the month">
+    <p>
+      What this month's cloud runs reserved and what the settled ones cost, and what is left of
+      the monthly limit. Set writes the limit, which cloud-run reads too; it must be at least the
+      per-run limit{month ? ` of ${usd(month.run_limit_usd)}` : ""} and what the month counts
+      already. A run counts its full reservation until a dashboard settles it at its cost once it
+      has ended.
+    </p>
+  </Help>
   {#if error}<p class="error">{error}</p>{/if}
   {#if month}
     <p><strong>{month.month}</strong>: {monthFigures(month)}</p>
@@ -50,10 +60,6 @@
       <button onclick={save} disabled={saving}>set</button>
     </p>
     {#if limitError}<p class="error">{limitError}</p>{/if}
-    <p class="muted">
-      per-run limit {usd(month.run_limit_usd)}; the monthly limit must be at least that and what the
-      month counts already. A run counts its full reservation until a dashboard settles it at its
-      cost once it has ended
-    </p>
+    <p class="muted">per-run limit {usd(month.run_limit_usd)}</p>
   {/if}
 </section>
