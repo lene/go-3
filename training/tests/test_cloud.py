@@ -1598,8 +1598,6 @@ def test_bootstrap_builds_the_engine_once_and_the_loop_runs_it_without_sbt(host:
     # the host pulls and pushes the state itself, so the loop does not
     assert f"{loop} --log {host_log} --engine {work / LAUNCHER} --host-syncs-state" in calls
     assert "building the engine took" in log
-    # no GPU sample after the loop's end
-    assert not (host / "work" / "loop-running").exists()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
@@ -1709,31 +1707,18 @@ def test_bootstrap_without_a_status_bucket_writes_no_status(host: Path) -> None:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
-def test_bootstrap_logs_the_gpu_once_a_minute_while_the_loop_runs(host: Path) -> None:
+def test_bootstrap_logs_no_gpu_lines_of_its_own(host: Path) -> None:
+    # the loop puts the GPU's load on its own lines (gpu.py); the host samples none
     calls, log = bootstrap(
         host,
         in_an_hour(),
         FAKE_GPU="37, 1234, 15360",
-        FAKE_LOOP_SECONDS="4",
+        FAKE_LOOP_SECONDS="3",
         GO3D_WATCH_SECONDS="1",
         GO3D_STOP_TICKS="1",
     )
-    lines = [line for line in log.splitlines() if " go3d-training: gpu: " in line]
-    assert lines
-    assert all(line.endswith("go3d-training: gpu: 37 %, 1234 of 15360 MiB") for line in lines)
-    query = "--format=csv,noheader,nounits --query-gpu=utilization.gpu,memory.used,memory.total"
-    assert f"nvidia-smi {query}" in calls
-    # not before the loop: the first sample follows its start
-    loop = next(i for i, line in enumerate(log.splitlines()) if line.endswith(": promotion-loop"))
-    assert log.splitlines().index(lines[0]) > loop
-
-
-@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
-def test_bootstrap_without_a_gpu_logs_no_gpu_line(host: Path) -> None:
-    _, log = bootstrap(
-        host, in_an_hour(), FAKE_LOOP_SECONDS="3", GO3D_WATCH_SECONDS="1", GO3D_STOP_TICKS="1"
-    )
     assert " gpu: " not in log
+    assert not any("utilization" in call for call in calls)
     assert log.rstrip().endswith("done: promotion-loop finished")
 
 

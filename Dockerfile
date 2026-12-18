@@ -3,7 +3,7 @@
 # hardened: docker run --read-only --tmpfs /tmp -v go3d-saves:/go-3/saves -p 6030:6030 <image>
 
 FROM sbtscala/scala-sbt:eclipse-temurin-27.0.1.1_4_1.x AS builder
-ARG version=0.7.94
+ARG version=0.7.95
 
 WORKDIR /go-3
 COPY . /go-3
@@ -14,7 +14,7 @@ RUN unzip -oq /go-3/target/universal/go-3d-${version}.zip
 RUN mv go-3d-${version}/??? . && rm -r go-3d-*.*.* target
 
 FROM eclipse-temurin:27-jre@sha256:e75a6c838b4ae25e225bd1c3d9cec1e705a2f451ab766b14315b93882623267d
-ARG version=0.7.94
+ARG version=0.7.95
 ENV SAVE_DIR=saves
 ENV PORT=6030
 

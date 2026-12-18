@@ -54,10 +54,8 @@ IMDS_TIMEOUT=2
 STOP_SECONDS=${GO3D_STOP_SECONDS:-30}
 # the time limit of one sync of a push, so that a hung one leaves time for the next
 PUSH_SECONDS=60
-# the time limits of a status write's two calls and of a GPU sample, so that neither holds up
-# the watcher
+# the time limit of a status write's two calls, so that neither holds up the watcher
 STATUS_SECONDS=60
-GPU_SECONDS=10
 UV_VERSION=0.13.7
 JDK_PACKAGE=openjdk-21-jdk-headless
 # ONNX Runtime GPU 1.32 (build.sbt) loads CUDA 13, which the AMI has, and cuDNN 9
@@ -89,8 +87,6 @@ LOOP=$CHECKOUT/training/go3d_training/loop.py
 STATUS_WRITER=$CHECKOUT/training/go3d_training/status.py
 # there once the training environment is synced, in which the status writer runs
 SYNCED=$WORK/synced
-# there once the loop runs, from when on the GPU's load is logged
-LOOP_RUNNING=$WORK/loop-running
 STATUS_FILE=$WORK/status.json
 
 export HOME=${HOME:-/root}
@@ -125,15 +121,6 @@ write_status() {
       "s3://$STATUS_BUCKET/status/$SIZE.json"; then
     log "the status of size $SIZE could not be written"
   fi
-}
-
-# one line per GPU with its load and memory, none without a GPU
-log_gpu() {
-  local load used total
-  timeout -k 2 "$GPU_SECONDS" nvidia-smi --format=csv,noheader,nounits \
-    --query-gpu=utilization.gpu,memory.used,memory.total 2>/dev/null | while IFS=', ' read -r load used total; do
-    if [ -n "$total" ]; then log "gpu: $load %, $used of $total MiB"; fi
-  done
 }
 
 # has_option <option>: whether the checkout's loop takes the option
@@ -255,7 +242,6 @@ watch_deadline() {
   local ticks=0 warned='' silent='' token notice at
   while sleep "$WATCH_SECONDS"; do
     ticks=$((ticks + 1))
-    if [ $((ticks % STOP_TICKS)) -eq 0 ] && [ -e "$LOOP_RUNNING" ]; then log_gpu; fi
     if [ $((ticks % STOP_TICKS)) -eq 0 ] && at=$(stop_marker); then
       log "stop requested: ${at:-at an unknown time} (s3://$BUCKET/$STOP_KEY)"
       touch "$STOP_REQUESTED"
@@ -401,16 +387,11 @@ sync_training() {
 # --log gets no log, one before --engine runs sbt, one before --host-syncs-state has no state
 # sync of its own
 promotion_loop() {
-  local code
   cd "$CHECKOUT/training" || return
   if has_option --log; then set -- "$@" --log "$LOG"; fi
   if has_option --engine; then set -- "$@" --engine "$ENGINE"; fi
   if has_option --host-syncs-state; then set -- "$@" --host-syncs-state; fi
-  touch "$LOOP_RUNNING"
   uv run --no-sync promotion-loop "$@"
-  code=$?
-  rm -f "$LOOP_RUNNING"
-  return "$code"
 }
 
 log "run $RUN_ID of commit $COMMIT, promotion-loop $*"
