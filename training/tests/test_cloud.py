@@ -478,18 +478,19 @@ def test_placement_scores_ask_once_for_the_regions_of_the_cheapest_offers() -> N
         calls.append(list(args))
         return json.dumps({"SpotPlacementScores": [{"AvailabilityZoneId": "z", "Score": 7}]})
 
-    # 12 regions, the dearer the later; the cheapest offers another type
+    # 12 regions, the later the cheaper: r11 is the cheapest and offers another type
     surveys = [
-        Survey(f"r{i:02}", (offer(f"r{i:02}", "a", 0.1 + i / 100, "g6.2xlarge" if i else "g5"),))
-        for i in reversed(range(12))
+        Survey(f"r{i:02}", (offer(f"r{i:02}", "a", 0.2 - i / 100, "g5" if i == 11 else "g6"),))
+        for i in range(12)
     ]
     assert placement_scores(scores_aws, surveys) == {"z": 7}
     [args] = calls
     regions = args[args.index("--region-names") + 1 : args.index("--region")]
-    assert regions == [f"r{i:02}" for i in range(10)]
+    # the 10 regions with the cheapest offers, sorted
+    assert regions == [f"r{i:02}" for i in range(2, 12)]
     types = args[args.index("--instance-types") + 1 : args.index("--target-capacity")]
-    assert types == ["g5", "g6.2xlarge"]
-    assert args[args.index("--region") + 1] == "r00"
+    assert types == ["g5", "g6"]
+    assert args[args.index("--region") + 1] == "r11"
 
 
 @pytest.mark.parametrize(
@@ -1195,8 +1196,26 @@ def test_an_answer_without_a_score_ranks_as_before_and_says_so(aws) -> None:
     lines: list[str] = []
     plan = plan_run(parse_options(launch_args()), aws, NOW, lines.append)
     assert [o.zone for o in plan.offers] == ["us-west-2a", "us-west-2b", "us-west-2c"]
-    said = "no placement scores: AWS gave no score; offers of one price go by region and zone"
-    assert [line for line in lines if "no placement scores" in line] == [f"cloud-run: {said}"]
+    tie_break = "offers of one price go by region, zone and type"
+    said = f"cloud-run: no placement scores: AWS gave no score; {tie_break}"
+    assert [line for line in lines if "no placement scores" in line] == [said]
+
+
+@pytest.mark.parametrize("answer", ["not json", "[1, 2]"])
+def test_an_answer_that_is_no_json_object_ranks_as_before_and_says_so_once(
+    aws, answer: str
+) -> None:
+    three_zones(aws)
+    fake = aws.__call__
+
+    def answering(args: Sequence[str], stdin: str | None = None) -> str:
+        return answer if args[1] == "get-spot-placement-scores" else fake(args, stdin)
+
+    lines: list[str] = []
+    plan = plan_run(parse_options(launch_args()), answering, NOW, lines.append)
+    assert [o.zone for o in plan.offers] == ["us-west-2a", "us-west-2b", "us-west-2c"]
+    [said] = [line for line in lines if "no placement scores" in line]
+    assert said.endswith("; offers of one price go by region, zone and type")
 
 
 def test_a_zone_without_a_score_goes_after_the_scored_zones_of_its_price(aws) -> None:

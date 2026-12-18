@@ -223,7 +223,8 @@ class Offer:
     price: float
     image_id: str
     root_device: str
-    # AWS's spot placement score of the zone, 1 to 10, the higher the likelier its capacity
+    # AWS's spot placement score of the zone, 1 to 10, the higher the likelier its capacity: for
+    # one host of any of the offered types, not of this offer's type alone
     score: int | None = None
 
     def describe(self) -> str:
@@ -451,9 +452,10 @@ def _rank(offer: Offer) -> tuple[float, bool, int, str, str, str]:
 
 def placement_scores(aws: Aws, surveys: Iterable[Survey]) -> dict[str, int]:
     """AWS's spot placement score of each zone id of the surveyed regions that have offers, for
-    one host of any type that they offer, asked in one call: of the `SCORE_REGIONS` regions of
-    the cheapest offers if there are more. A failed call, or an answer with no score, is a
-    CloudError."""
+    one host of any type that they offer, asked in one call: of the `SCORE_REGIONS` regions with
+    the cheapest offers if there are more, named in sorted order, so that a change of prices
+    alone makes no new request configuration (AWS limits those per 24 hours). A failed call, or
+    an answer with no score, is a CloudError."""
     offers = ranked(surveys)
     regions = list(dict.fromkeys(offer.region for offer in offers))[:SCORE_REGIONS]
     if not regions:
@@ -465,7 +467,7 @@ def placement_scores(aws: Aws, surveys: Iterable[Survey]) -> dict[str, int]:
         "ec2",
         "get-spot-placement-scores",
         *("--instance-types", *types, "--target-capacity", str(SCORE_CAPACITY)),
-        *("--single-availability-zone", "--region-names", *regions),
+        *("--single-availability-zone", "--region-names", *sorted(regions)),
     )
     entries = answer.get("SpotPlacementScores", []) if isinstance(answer, dict) else []
     scores = {
@@ -486,7 +488,7 @@ def scores_or_reason(aws: Aws, surveys: Sequence[Survey]) -> tuple[dict[str, int
     try:
         return placement_scores(aws, surveys), None
     except (CloudError, ValueError) as error:
-        return {}, f"no placement scores: {error}; offers of one price go by region and zone"
+        return {}, f"no placement scores: {error}; offers of one price go by region, zone and type"
 
 
 def max_price(price: float, factor: float) -> float:

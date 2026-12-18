@@ -539,13 +539,15 @@ Before it launches, `cloud-run`
   error excluded, and takes the cheapest current spot price over all (region, zone, type).
   Offers of one price go by AWS's spot placement score of their zone (1 to 10), the best first,
   since spot reclaims follow capacity, not price: one `ec2 get-spot-placement-scores` call per
-  plan, for one host in one zone (`--single-availability-zone`, target capacity 1) of any type
-  offered, over the regions with offers (the 10 of the cheapest offers if there are more, the
-  call's limit), the scores mapped to the offers by zone id. An offer without a score goes after
-  the scored ones of its price, and a better score never buys a dearer offer. A failed call, or
-  one with no score, leaves the tie-break by region, zone and type, says so in one line ("no
-  placement scores: …") and never refuses the plan; it needs `ec2:GetSpotPlacementScores` on the
-  operator's credentials, no Terraform change. Each offer's line shows its score;
+  plan, for one host in one zone (`--single-availability-zone`, target capacity 1), over the
+  regions with offers (the 10 regions with the cheapest offers if there are more, the call's
+  limit, named in sorted order), the scores mapped to the offers by zone id. A zone's score is
+  for the set of offered types, one host of any of them, not for one offer's type. An offer
+  without a score goes after the scored ones of its price, and a better score never buys a
+  dearer offer. A failed call, or one with no score, leaves the tie-break by region, zone and
+  type, says so in one line ("no placement scores: …") and never refuses the plan. The call
+  needs `ec2:GetSpotPlacementScores` on the operator's credentials, with no Terraform change.
+  Each offer's line shows its score;
 - fixes the spot max price at `--price-factor` (default 1.2) times that price, rounded up to a
   hundredth of a cent. With a spot bid, `--max-price <USD/h>` (a number above 0, rounded down to
   a hundredth of a cent), it leaves out every offer dearer than the bid, refuses the run if none
