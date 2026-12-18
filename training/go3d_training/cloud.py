@@ -457,6 +457,15 @@ def read_limits(aws: Aws, options: RunOptions) -> Limits:
         raise CloudError(f"a limit parameter is not a number: {error}") from error
 
 
+def write_month_limit(aws: Aws, options: RunOptions, usd: float) -> None:
+    """Set the monthly limit's SSM parameter, which `read_limits` reads, to `usd`. Terraform sets
+    only its first value (training.tf); the dashboard checks a new one (`set_month_limit`)."""
+    _, name = limit_parameters(options)
+    value = str(int(usd)) if usd.is_integer() else repr(usd)
+    args = ("--name", name, "--value", value, "--type", "String", "--overwrite")
+    call(aws, options.stack_region, "ssm", "put-parameter", *args)
+
+
 def account_id(aws: Aws, options: RunOptions) -> str:
     return str(call(aws, options.stack_region, "sts", "get-caller-identity")["Account"])
 

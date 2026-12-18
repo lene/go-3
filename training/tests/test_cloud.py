@@ -41,11 +41,13 @@ from go3d_training.cloud import (
     plan_run,
     ranked,
     read_claim,
+    read_limits,
     relaunch_claim_key,
     request_stop,
     stop_marker_key,
     survey_region,
     user_data,
+    write_month_limit,
 )
 
 NOW = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
@@ -173,6 +175,11 @@ class FakeAws:
         names = args[args.index("--names") + 1 : args.index("--region")]
         found = [{"Name": n, "Value": self.parameters[n]} for n in names if n in self.parameters]
         return {"Parameters": found}
+
+    def put_parameter(self, region: str, args: list[str]) -> Any:
+        assert "--overwrite" in args
+        self.parameters[args[args.index("--name") + 1]] = args[args.index("--value") + 1]
+        return {"Version": 2, "Tier": "Standard"}
 
     def describe_regions(self, region: str, args: list[str]) -> Any:
         return {"Regions": [{"RegionName": name} for name in REGIONS]}
@@ -894,6 +901,24 @@ def test_missing_limits_launch_nothing(aws, capsys) -> None:
     assert run_failing(aws, *launch_args()) == 1
     assert f"no SSM parameter {MONTH_LIMIT}" in capsys.readouterr().err
     assert not aws.operations("run-instances")
+
+
+@pytest.mark.parametrize(("usd", "value"), [(50.0, "50"), (11.38, "11.38")])
+def test_the_monthly_limit_is_written_where_the_limits_are_read(aws, usd, value) -> None:
+    options = parse_options(launch_args())
+    write_month_limit(aws, options, usd)
+    [put] = aws.operations("put-parameter")
+    assert put[put.index("--region") + 1] == options.stack_region
+    assert put[put.index("--type") + 1] == "String"
+    assert aws.parameters[MONTH_LIMIT] == value
+    assert read_limits(aws, options) == Limits(10.0, usd)
+
+
+def test_the_monthly_limit_of_another_environment_is_its_own(aws) -> None:
+    options = parse_options(["--environment", "staging", *launch_args()])
+    write_month_limit(aws, options, 40.0)
+    assert aws.parameters["/go3d-staging/training/month-limit-usd"] == "40"
+    assert aws.parameters[MONTH_LIMIT] == "30"
 
 
 def test_a_failed_launch_settles_its_entry_at_0_and_tries_the_next_offer(aws, capsys) -> None:

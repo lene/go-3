@@ -20,6 +20,7 @@ from test_cloud import (
     COMMIT,
     INSTANCE,
     LEDGER,
+    MONTH_LIMIT,
     NOW,
     REGIONS,
     FakeAws,
@@ -327,6 +328,102 @@ def test_cloud_run_and_the_dashboard_check_the_same_month(board, aws, capsys) ->
         clock=lambda: NOW,
     )
     assert "6.50 of 30.00 USD this month" in capsys.readouterr().out
+
+
+# the monthly limit
+
+
+def spent(aws: BucketAws) -> None:
+    """A month that counts 11.38 USD, a float's error below it as a sum."""
+    write_ledger(aws, ledger_entry(), ledger_entry("x", reserved_usd=5.18))
+
+
+def test_a_raised_monthly_limit_is_shown_and_checked_at_once(board, aws) -> None:
+    write_ledger(aws, ledger_entry(reserved_usd=25.0))
+    assert board.month()["month_limit_usd"] == 30.0
+    # 25 USD counted plus the 6.20 USD of a launch fits only under the new limit
+    with pytest.raises(CloudError, match="over the monthly limit of 30.00 USD"):
+        board.plan_launch(launch_form())
+    month = board.set_month_limit({"month_limit_usd": 50})
+    assert aws.parameters[MONTH_LIMIT] == "50"
+    assert (month["month_limit_usd"], month["remaining_usd"]) == (50.0, 25.0)
+    assert board.month() == month
+    assert board.plan_launch(launch_form())["month"]["limit_usd"] == 50.0
+
+
+@pytest.mark.parametrize("usd", [10, "10"])
+def test_the_monthly_limit_may_be_the_per_run_limit(board, aws, usd) -> None:
+    assert board.set_month_limit({"month_limit_usd": usd})["month_limit_usd"] == 10.0
+    assert aws.parameters[MONTH_LIMIT] == "10"
+
+
+def test_a_monthly_limit_below_the_per_run_limit_is_refused(board, aws) -> None:
+    with pytest.raises(DashboardError, match="must be at least the per-run limit of 10.00 USD"):
+        board.set_month_limit({"month_limit_usd": 9.99})
+    assert not aws.operations("put-parameter")
+    assert aws.parameters[MONTH_LIMIT] == "30"
+
+
+def test_a_monthly_limit_below_the_months_cost_is_refused(board, aws) -> None:
+    spent(aws)
+    expected = "the monthly limit of 11.00 USD must be at least the 11.38 USD this month counts"
+    with pytest.raises(DashboardError, match=expected):
+        board.set_month_limit({"month_limit_usd": 11})
+    assert not aws.operations("put-parameter")
+
+
+def test_the_monthly_limit_may_be_the_months_cost(board, aws) -> None:
+    spent(aws)
+    board.set_month_limit({"month_limit_usd": 11.38})
+    assert aws.parameters[MONTH_LIMIT] == "11.38"
+
+
+def test_a_float_error_above_a_cent_is_not_counted_as_one(board, aws) -> None:
+    # 10.3 + 0.3 sums to 10.600000000000001
+    write_ledger(aws, ledger_entry(reserved_usd=10.3), ledger_entry("x", reserved_usd=0.3))
+    board.set_month_limit({"month_limit_usd": 10.6})
+    assert aws.parameters[MONTH_LIMIT] == "10.6"
+
+
+def test_a_limit_under_the_next_cent_of_the_months_cost_is_refused(board, aws) -> None:
+    write_ledger(aws, ledger_entry(), ledger_entry("x", reserved_usd=5.171))
+    expected = "the monthly limit of 11.375 USD must be at least the 11.38 USD this month counts"
+    with pytest.raises(DashboardError, match=expected):
+        board.set_month_limit({"month_limit_usd": 11.375})
+    assert not aws.operations("put-parameter")
+
+
+@pytest.mark.parametrize("form", [{"month_limit_usd": v} for v in ("", "abc", "nan", "inf")] + [{}])
+def test_a_monthly_limit_that_is_not_a_number_is_refused(board, aws, form) -> None:
+    with pytest.raises(DashboardError, match="^the monthly limit must be a number$"):
+        board.set_month_limit(form)
+    assert not aws.operations("put-parameter")
+
+
+@pytest.mark.parametrize("operation", ["get-parameters", "get-object", "put-parameter"])
+def test_a_failed_aws_call_keeps_the_monthly_limit(server, board, aws, operation) -> None:
+    assert board.month()["month_limit_usd"] == 30.0
+    aws.failing.add((operation, DEFAULT_STACK_REGION))
+    status, _, body = request(server, "POST", "/api/month/limit", {"month_limit_usd": 50}, POST)
+    assert (status, json.loads(body)) == (
+        502,
+        {"error": f"aws {operation}: AccessDenied in eu-central-1"},
+    )
+    assert aws.parameters[MONTH_LIMIT] == "30"
+    aws.failing.clear()
+    assert board.month()["month_limit_usd"] == 30.0
+
+
+def test_the_monthly_limit_is_set_through_the_api(server, aws) -> None:
+    status, _, body = request(server, "POST", "/api/month/limit", {"month_limit_usd": 50})
+    assert status == 403
+    assert aws.parameters[MONTH_LIMIT] == "30"
+    status, _, body = request(server, "POST", "/api/month/limit", {"month_limit_usd": 50}, POST)
+    assert (status, json.loads(body)["month_limit_usd"]) == (200, 50.0)
+    status, _, body = request(server, "POST", "/api/month/limit", {"month_limit_usd": 9}, POST)
+    assert status == 400
+    assert "per-run limit" in json.loads(body)["error"]
+    assert aws.parameters[MONTH_LIMIT] == "50"
 
 
 def test_the_spot_prices_are_the_five_cheapest_offers(board, aws) -> None:

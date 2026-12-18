@@ -101,6 +101,11 @@ resource "aws_ssm_parameter" "training_month_limit" {
   description = "cloud-run refuses a run that takes the month's reservations over this, in USD"
   type        = "String"
   value       = tostring(var.training_month_limit_usd)
+
+  # the training dashboard edits the limit (Month panel): an apply keeps the value it set
+  lifecycle {
+    ignore_changes = [value]
+  }
 }
 
 # The one-time EventBridge Scheduler schedule that cloud-run creates with each host terminates it
