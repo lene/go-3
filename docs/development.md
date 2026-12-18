@@ -212,13 +212,22 @@ Options: `--models DIR` (default `../models`), `--records DIR` (default `../self
 `--learning-rate X` (default 0.001, AdamW with weight decay 1e-4), `--seed N` (default 0) and
 `--device cuda|cpu` (default cuda, the CPU when CUDA is not available). Each move of a record is
 a sample, trained under a random one of the cube's 48 symmetries; the loss is the policy
-cross-entropy against the search's visit shares plus the value's mean squared error. The same
-seed and records give the same weights on the CPU. The candidate's komi is refitted from the
+cross-entropy against the search's visit shares plus the value's mean squared error. Each epoch
+trains on a random `--sample-share` of the samples (default 0.125). `--validation-share` (default
+0.05, at least one record and never all) holds records out of training; after each epoch their
+losses are measured, and the candidate keeps the weights of the epoch with the lowest held-out
+total. Every position of a game shares its result: trained on all of them for 10 epochs, the size-9
+candidates of 0.7.86 had a value loss of 0.10 to 0.15 on their own games and 1.4 to 1.7 on games
+they had not seen, worse than always predicting 0 (1.0), and lost their matches. The same seed and
+records give the same weights on the CPU. The candidate's komi is refitted from the
 records of `g - 1`: the half-integer, within ±(size³ - 0.5), at which Black wins the share of
 those games nearest 50% (Black wins when its area margin over White is above the komi); among
 komis equally near 50%, the one nearest the median margin, and the higher one if still tied. The
 median margin alone gave 5.5 on size 7, where Black won 36% of the games and the value head
-learned the colour; the share gives 4.5 there, at 51.5%. Every value target is the result at
+learned the colour; the share gives 4.5 there, at 51.5%. The refitted komi moves at most
+`--komi-step` points (default 1; 0 keeps the parent's) from the parent's: on size 9 it swung 4.5,
+5.5, 0.5, 2.5, and each swing relabels the games near it, which pile up just above 0 since every
+game runs to the move limit, where Black has made one move more. Every value target is the result at
 that komi, which the candidate's metadata carries, not at the komi the game was played at. The
 losses of each epoch are printed and kept in `training.json` (see
 [model-contract.md](model-contract.md)).

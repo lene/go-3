@@ -88,17 +88,20 @@ Next to `model.onnx`, `model.pt` is the PyTorch checkpoint that training goes on
 with `config` (`size`, `blocks`, `channels`) and `state_dict`, the weights and batch-norm
 statistics. `<store>/<s>/<g>/` holds only promoted generations. `uv run train-generation --size
 5 --generation g` writes a candidate for generation `g` to `<store>/<s>/candidates/<g>/`, with
-`model.onnx` (its `generation` is `g`, its `komi` the refitted one), `model.pt` and
+`model.onnx` (its `generation` is `g`, its `komi` the candidate's), `model.pt` and
 `training.json`, the metrics of the run:
 
 | Key | Value |
 |---|---|
 | `size`, `generation`, `parent` | the board size, `g` and `g - 1` |
-| `old_komi`, `new_komi` | the komi of the parent and the refitted komi of the candidate |
+| `old_komi`, `new_komi` | the komi of the parent and the candidate's: the refitted komi, moved at most `komi_step` points from the parent's |
+| `refitted_komi`, `komi_step` | the komi refitted from the parent's records, and the most the komi may move |
 | `record_generations` | the generations whose self-play records were used |
-| `records`, `samples` | how many records, and how many samples (one per move) |
-| `epochs`, `batch_size`, `learning_rate`, `weight_decay`, `seed`, `device` | the training settings |
-| `losses` | per epoch: `{"epoch", "policy", "value", "total"}`, means over the samples |
+| `records`, `validation_records` | how many records, and how many of them were held out of training |
+| `samples`, `validation_samples` | the samples (one per move) of the training records and of the held-out ones |
+| `epochs`, `sample_share`, `best_epoch` | the epochs, the share of the training samples each trains on, and the epoch whose weights are kept: the lowest held-out total loss, the last without held-out records |
+| `batch_size`, `learning_rate`, `weight_decay`, `seed`, `device` | the training settings |
+| `losses` | per epoch: `{"epoch", "policy", "value", "total"}`, means over the samples trained on, and `validation_policy`, `validation_value`, `validation_total` over the held-out samples (null without) |
 | `duration_seconds` | the wall-clock time of the run |
 
 A candidate becomes generation `g` only by winning its promotion match against `g - 1`
