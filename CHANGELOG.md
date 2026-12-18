@@ -12,7 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
   form: offers dearer than the bid are left out, and the bid is the reservation's and the
   launch's spot max price instead of the price times `--price-factor`, within the same limits. A
   launch queued with a bid starts at the offers' price then, at or below the bid; a relaunch
-  after a spot reclaim drops the bid. Without a bid nothing changes.
+  after a spot reclaim drops the bid. Without a bid nothing changes (#272).
 
 ## [0.7.87] - 2026-12-18
 
