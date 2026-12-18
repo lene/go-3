@@ -27,7 +27,7 @@ case class RegisterPlayer(gameId: String, color: Color, request: Request[IO])
       _ <- Games.registerPlayer(gameId, color)
       requestInfo <- RequestInfo(request)
     yield
-      Tokens.register(token, gameId, color)
+      Tokens.register(token, gameId, color, Tokens.ExpirationHours)
       val ready = (color == Black) && Players(gameId).contains(White)
       val tokenHash = SecurityUtils.tokenHashPrefix(token)
       logger.info(s"Player registered: gameId=$gameId, color=$color, tokenHash=$tokenHash")

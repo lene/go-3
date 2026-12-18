@@ -1,7 +1,7 @@
 # Static Analysis Report
 
 Generated: October 19, 2025
-Updated: March 21, 2026; current counts November 26, 2026 (domain rules cleanup)
+Updated: March 21, 2026; current counts December 18, 2026 (WartRemover cleanup)
 
 ## Tools Configured
 
@@ -51,14 +51,44 @@ DisableSyntax.noIsInstanceOf = true
 
 Measured by the `Check warnings` job in `.github/workflows/ci.yml`, which compiles main and test
 sources and fails when the total goes up (see `ci/warning_summary.sh`).
-Total: **78** compiler warnings (41 main, 37 test), down from 699 before issue #143 and from 418
-before the November 2026 cleanup.
+Total: **0** compiler warnings, down from 77 before the December 2026 cleanup, 418 before the
+November 2026 cleanup and 699 before issue #143.
 
 | Warning | main | test | Note |
 |---------|------|------|------|
-| wartremover:Var | 26 | 25 | GUI/libGDX state, lazily initialised AWS clients, CLI option state, JUnit lifecycle |
-| wartremover:DefaultArguments | 13 | 6 | idiomatic Scala, replacing them with overloads adds code for no gain |
-| wartremover:Any | 2 | 6 | macro literals (`uri"..."`, `ipv4"..."`) and `f"..."` with format specifiers: not fixable |
+| wartremover:Var | 0 | 0 | loops are folds or `@tailrec` functions; the state below is suppressed |
+| wartremover:DefaultArguments | 0 | 0 | overloads, constants or required parameters |
+| wartremover:Any | 0 | 0 | `String.format` with boxed arguments, plain `String` paths instead of `uri"..."` |
+
+Kept suppressions (`@SuppressWarnings` on one definition or one rendering class; the reason is a
+comment next to each one added in December 2026):
+
+| Where | Wart | Reason |
+|-------|------|--------|
+| `client/BotClient.scala` (object fields) | Var | command line options that `parseArgs` sets (Scallop), and the move times of the log, which the tests reset |
+| `client/GDXClient.scala` (object fields) | Var | command line options that `parseArgs` sets |
+| `client/ThinkingTimeLimiter.scala` | Var | the time and size of the last `narrowDown`, kept for the next call (the engine's `Player` goes through `SetStrategy`) |
+| `client/gdx/GobanDisplay.scala` (class) | Var, DefaultArguments | libGDX lifecycle state |
+| `client/gdx/Go3DInputController.scala` | Var | keys held down, recorded by the libGDX key callbacks |
+| `client/gdx/ReplayState.scala` (class) | Var, Any | replay position changed by the key callbacks |
+| `server/Games.scala` `fileIO` | Var | set by `init`, which the tests call again for each save directory |
+| test `MockClient`, `TestBotClient` | Var | mock clients that count the calls they get |
+| test `TestFileIo.fileIO` | Var | assigned in `@BeforeAll` (JUnit lifecycle) |
+
+The Throw and Null suppressions (Scallop `onError`, library interop and intentional nulls in
+tests) are unchanged.
+
+Fixed in December 2026 (77, 0 left):
+- `Var` (51): accumulators in loops are `foldLeft` or `@tailrec` functions, `GoServer`'s cleanup
+  loop takes the time of the last cleanup as a parameter, `Goban.connectedStones` folds over the
+  neighbours (its `mutable.Set` of visited points stays), and the AWS clients are one `lazy val`
+  each, built once per JVM (the test-only `close()` and the unused `initWithConfig` are gone).
+- `DefaultArguments` (19): overloads (`RateLimiter.check`, `SecurityUtils.tokenHashPrefix`,
+  `Games.expireStaleGames`, `SetStrategy.apply`, `ParallelSetStrategy`), constants
+  (`RequestInfo`, `Tokens.ExpirationHours`) or required parameters; parameters that no caller
+  passed are gone.
+- `Any` (7): `f"..."` without format specifiers is `s"..."`, `MeasureMoveTimes` uses
+  `String.format` with boxed arguments, and `TestGoHttpService.runRequest` takes a `String`.
 
 Fixed in November 2026 (0 left of these):
 - `Any` in string interpolation (about 310): a false positive of WartRemover before 3.6.x, gone with
@@ -166,11 +196,8 @@ Analysis showed:
 
 Configuration: `build.sbt` excludes `Wart.IterableOps` from `Warts.unsafe`
 
-#### 3. Mutable State (29 var in main, 24 var in test)
-While some mutable state is necessary for performance (GDX client) and JUnit lifecycle
-(`@BeforeAll`/`@BeforeEach` fields), consider:
-- Limiting scope of mutability
-- Using immutable alternatives where performance isn't critical
+#### 3. Mutable State (0 unsuppressed var, was 29 in main and 24 in test)
+The `var`s left are listed under Current Counts, each with a `@SuppressWarnings` and its reason.
 
 ### Medium Priority Issues
 
@@ -198,10 +225,9 @@ Main source fixes:
 
 ### Low Priority Issues
 
-#### 6. Any Type Inference (2 main + 6 test, was 98 + 173)
-The string interpolation warnings disappeared with WartRemover 3.6.3 (see Current Counts). What
-remains are macro literals and `f"..."` interpolators with format specifiers, which cannot be
-fixed without suppressing.
+#### 6. Any Type Inference (0, was 98 main + 173 test)
+The string interpolation warnings disappeared with WartRemover 3.6.3, and the macro literals and
+`f"..."` interpolators went in December 2026 (see Current Counts).
 
 #### 7. Throw (4 main + 2 test)
 The 4 remaining throws in main are Scallop library-interop (required by Scallop's `onError`
@@ -212,8 +238,9 @@ as test failure signals.
 #### 8. ✅ Return Statements (FIXED - was 23 in main, now 0)
 Replaced by `if`/`else` expressions; do not reintroduce `return`.
 
-#### 9. Default Arguments (11 main + 4 test)
-Idiomatic Scala - no action needed.
+#### 9. ✅ Default Arguments (FIXED - was 13 main + 6 test, now 0)
+Replaced by overloads, constants or required parameters; `GobanDisplay` keeps its suppressed
+defaults.
 
 ## Recommendations
 
@@ -247,17 +274,15 @@ None - all high and medium priority issues are resolved.
 ### Future Improvements (low priority)
 1. ✅ Done: no custom WartRemover configuration needed, the `Any` interpolation false positive is
    fixed in WartRemover 3.6.3 and `return` was removed.
-2. Intentional mutable state (var) — not worth refactoring:
-   - `GoServer.scala` (3 vars): in benchmark mode's while loop — classic imperative iteration
-   - `Games.scala` (1 var): `fileIO: Option[FileIO]` startup state — would need significant refactor
-   - GDX client vars: required by OpenGL/libGDX lifecycle
+2. ✅ Done: the intentional mutable state is suppressed with a reason (see Current Counts).
 3. Enable `DisableSyntax.noThrows = true` in `.scalafix.conf` — deferred because Scalafix
    `DisableSyntax` does not respect `@SuppressWarnings`. The 4 Scallop onError throw sites
    would need `// scalafix:off DisableSyntax.noThrows` comment blocks. WartRemover's
    `Wart.Throw` error (added in issue #51) already provides compile-time enforcement.
 
 ### Not Recommended
-- Don't try to eliminate all warnings - many are false positives for this codebase
+- Don't disable a wart in `build.sbt` beyond the documented `IterableOps` exclusion: suppress it
+  on the one definition that needs it, with a comment that says why
 - Don't refactor working, performance-critical code just to satisfy linters
 - The codebase is pragmatically written and many "unsafe" patterns are justified
 
@@ -266,11 +291,8 @@ None - all high and medium priority issues are resolved.
 The codebase is in excellent shape. All high and medium priority WartRemover warnings
 have been eliminated from **both main and test sources**.
 
-The only remaining warnings are low-priority categories that are acceptable by design:
-- **Any** (2+6): Macro literals and `f"..."` interpolators with format specifiers
-- **Throw** (41+2): Appropriate for domain error handling
-- **Var** (28+26): Necessary for performance-critical code, GUI state and JUnit lifecycle
-- **DefaultArguments** (13+6): Idiomatic Scala
+The root project compiles without warnings; the state that has to stay mutable is suppressed
+with a reason (see Current Counts).
 
 ## Summary of Improvements
 

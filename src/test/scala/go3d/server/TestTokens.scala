@@ -13,7 +13,7 @@ class TestTokens extends AnyFunSuite:
     val gameId = "game1"
     val color = Black
 
-    Tokens.register(token, gameId, color)
+    Tokens.register(token, gameId, color, Tokens.ExpirationHours)
 
     assert(Tokens.validate(token).isDefined)
 
@@ -22,7 +22,7 @@ class TestTokens extends AnyFunSuite:
     val gameId = "game2"
     val color = White
 
-    Tokens.register(token, gameId, color)
+    Tokens.register(token, gameId, color, Tokens.ExpirationHours)
     val result = Tokens.validate(token)
 
     result match
@@ -55,7 +55,7 @@ class TestTokens extends AnyFunSuite:
     val gameId = "game4"
     val color = Black
 
-    Tokens.register(token, gameId, color)
+    Tokens.register(token, gameId, color, Tokens.ExpirationHours)
 
     assert(Tokens.isValid(token, gameId, color))
 
@@ -64,7 +64,7 @@ class TestTokens extends AnyFunSuite:
     val gameId = "game5"
     val color = White
 
-    Tokens.register(token, gameId, color)
+    Tokens.register(token, gameId, color, Tokens.ExpirationHours)
 
     assert(!Tokens.isValid(token, "different_game", color))
 
@@ -73,7 +73,7 @@ class TestTokens extends AnyFunSuite:
     val gameId = "game6"
     val color = Black
 
-    Tokens.register(token, gameId, color)
+    Tokens.register(token, gameId, color, Tokens.ExpirationHours)
 
     assert(!Tokens.isValid(token, gameId, White))
 
@@ -92,7 +92,7 @@ class TestTokens extends AnyFunSuite:
     val gameId = "game8"
     val color = Black
 
-    Tokens.register(token, gameId, color)
+    Tokens.register(token, gameId, color, Tokens.ExpirationHours)
 
     val result = Tokens.getColor(token, gameId)
     assert(result.contains(color))
@@ -106,7 +106,7 @@ class TestTokens extends AnyFunSuite:
     val gameId = "game10"
     val color = White
 
-    Tokens.register(token, gameId, color)
+    Tokens.register(token, gameId, color, Tokens.ExpirationHours)
 
     val result = Tokens.getColor(token, "different_game")
     assert(result.isEmpty)
@@ -114,9 +114,9 @@ class TestTokens extends AnyFunSuite:
   test("unregisterGame removes all tokens for a game"):
     val gameId = "game11"
 
-    Tokens.register("token_black", gameId, Black)
-    Tokens.register("token_white", gameId, White)
-    Tokens.register("other_token", "other_game", Black)
+    Tokens.register("token_black", gameId, Black, Tokens.ExpirationHours)
+    Tokens.register("token_white", gameId, White, Tokens.ExpirationHours)
+    Tokens.register("other_token", "other_game", Black, Tokens.ExpirationHours)
 
     Tokens.unregisterGame(gameId)
 
@@ -128,7 +128,7 @@ class TestTokens extends AnyFunSuite:
     val token = "token7"
     val gameId = "game12"
 
-    Tokens.register(token, gameId, Black)
+    Tokens.register(token, gameId, Black, Tokens.ExpirationHours)
 
     Tokens.unregister(token)
 
@@ -176,8 +176,8 @@ class TestTokens extends AnyFunSuite:
     val tokenBlack = "token_black"
     val tokenWhite = "token_white"
 
-    Tokens.register(tokenBlack, gameId, Black)
-    Tokens.register(tokenWhite, gameId, White)
+    Tokens.register(tokenBlack, gameId, Black, Tokens.ExpirationHours)
+    Tokens.register(tokenWhite, gameId, White, Tokens.ExpirationHours)
 
     assert(Tokens.isValid(tokenBlack, gameId, Black))
     assert(Tokens.isValid(tokenWhite, gameId, White))
@@ -185,8 +185,8 @@ class TestTokens extends AnyFunSuite:
     assert(!Tokens.isValid(tokenWhite, gameId, Black))
 
   test("allTokens returns all registered tokens"):
-    Tokens.register("token1_alltest", "game19", Black)
-    Tokens.register("token2_alltest", "game20", White)
+    Tokens.register("token1_alltest", "game19", Black, Tokens.ExpirationHours)
+    Tokens.register("token2_alltest", "game20", White, Tokens.ExpirationHours)
 
     val all = Tokens.allTokens
 
@@ -203,7 +203,7 @@ class TestTokens extends AnyFunSuite:
     Thread.sleep(2000)
 
     // Registering new token should trigger cleanup
-    Tokens.register("new_token_autoreg", "game25", White)
+    Tokens.register("new_token_autoreg", "game25", White, Tokens.ExpirationHours)
 
     // Old expired token should be cleaned up, new token should exist
     // Don't rely on exact size due to parallel test interference
@@ -226,11 +226,11 @@ class TestTokens extends AnyFunSuite:
     val gameId1 = "game27"
     val gameId2 = "game28"
 
-    Tokens.register(token, gameId1, Black)
+    Tokens.register(token, gameId1, Black, Tokens.ExpirationHours)
     assert(Tokens.getColor(token, gameId1) == Some(Black))
 
     // Re-register same token for different game
-    Tokens.register(token, gameId2, White)
+    Tokens.register(token, gameId2, White, Tokens.ExpirationHours)
 
     // Should now be associated with new game only
     assert(Tokens.getColor(token, gameId1).isEmpty)
@@ -244,7 +244,8 @@ class TestTokens extends AnyFunSuite:
       Tokens.register(
         s"token_largetest_$i",
         s"game_largetest_$i",
-        if i % 2 == 0 then Black else White
+        if i % 2 == 0 then Black else White,
+        Tokens.ExpirationHours
       )
 
     assert(largeTestTokens == 100)
@@ -261,7 +262,7 @@ class TestTokens extends AnyFunSuite:
     val token = "token_!@#$%^&*()_+-=[]{}|;:',.<>?/~`"
     val gameId = "game29"
 
-    Tokens.register(token, gameId, Black)
+    Tokens.register(token, gameId, Black, Tokens.ExpirationHours)
 
     assert(Tokens.validate(token).isDefined)
     assert(Tokens.isValid(token, gameId, Black))
@@ -270,6 +271,6 @@ class TestTokens extends AnyFunSuite:
     val token = ""
     val gameId = "game30"
 
-    Tokens.register(token, gameId, White)
+    Tokens.register(token, gameId, White, Tokens.ExpirationHours)
 
     assert(Tokens.validate(token).isDefined)

@@ -11,13 +11,16 @@ val NullRequestInfo = RequestInfo(Map(), "", "", false)
 
 object RequestInfo:
 
-  def apply(request: Request[IO], maxLength: Int = 100): Try[RequestInfo] =
+  // the longest path a request may have
+  private val MaxPathLength: Int = 100
+
+  def apply(request: Request[IO]): Try[RequestInfo] =
     val headers = request.headers.headers.map(h => (h.name.toString, h.value)).toMap
     fromRaw(
       headers,
       request.uri.query.toString,
       request.pathInfo.toString.split("/").tail.tail.mkString("/"),
-      maxLength
+      MaxPathLength
     )
 
   private def fromRaw(

@@ -37,20 +37,20 @@ object TestServer:
       case l: Logger => l.setLevel(Level.WARN)
       case _ => ()
 
-  var shutdown: Option[cats.effect.IO[Unit]] = None
-  @BeforeAll def startHttp4s(): Unit =
+  // the release of the server, which starts when startHttp4s first reads it
+  private lazy val shutdown: Option[cats.effect.IO[Unit]] =
     import cats.effect.unsafe.implicits.global
-    import scala.util.Try
     val server = GoHttpService(TestPort).server
-    shutdown = Try(server.allocated.unsafeRunSync()._2).toOption
+    Try(server.allocated.unsafeRunSync()._2).toOption
+
+  @BeforeAll def startHttp4s(): Unit =
+    val _ = shutdown
 
   @AfterAll def stopHttp4s(): Unit =
     import cats.effect.unsafe.implicits.global
     shutdown.foreach(_.unsafeRunSync())
 
 class TestServer:
-
-  var tempDir: Option[String] = None
 
   private def fileIO = Games.fileIO.getOrElse(
     sys.error("Games not initialized - check test setup")
@@ -60,7 +60,6 @@ class TestServer:
 
   @BeforeEach def setupTempDir(): Unit =
     val dir = Files.createTempDirectory("go3d").toString
-    tempDir = Some(dir)
     Games.init(dir)
 
   @Test def testNewGame(): Unit =
@@ -622,11 +621,13 @@ class TestServer:
 
   @Test def testGameOverAfterFullNumberOfMoves(): Unit =
     val gameData: GameData = setUpGame(3)
-    var color = Black
-    for (x <- 1 to 3; y <- 1 to 3; z <- 1 to 3)
-      try gameData.set(Move(Position(x, y, z), color))
-      catch case _: RequestFailedException => gameData.pass(color)
-      color = !color
+    val positions = for x <- 1 to 3; y <- 1 to 3; z <- 1 to 3 yield Position(x, y, z)
+    val _ = positions.foldLeft[Color](Black) { (color, position) =>
+      val _ =
+        try gameData.set(Move(position, color))
+        catch case _: RequestFailedException => gameData.pass(color)
+      !color
+    }
 
     val statusResponse = gameData.status()
     Assertions.assertTrue(statusResponse.over, statusResponse.toString)
@@ -838,14 +839,12 @@ class TestServer:
       (Black, Position(1, 1, 1))
     )
 
-    var lastBlackMove: Option[Position] = None
-    var lastWhiteMove: Option[Position] = None
-
-    moves.foreach { case (color, position) =>
+    val noMoves = (Option.empty[Position], Option.empty[Position])
+    val _ = moves.foldLeft(noMoves) { case ((blackBefore, whiteBefore), (color, position)) =>
       gameData.set(color, position.x, position.y, position.z)
 
-      if color == Black then lastBlackMove = Some(position)
-      else lastWhiteMove = Some(position)
+      val lastBlackMove = if color == Black then Some(position) else blackBefore
+      val lastWhiteMove = if color == Black then whiteBefore else Some(position)
 
       val status = gameData.status()
 
@@ -860,6 +859,7 @@ class TestServer:
       val whiteOpponent = status.game.playerLastMove(Some(!White))
       Assertions.assertEquals(lastWhiteMove, whiteOwn)
       Assertions.assertEquals(lastBlackMove, whiteOpponent)
+      (lastBlackMove, lastWhiteMove)
     }
 
   @Test def testReplayEndpointReturnsMidGameState(): Unit =
@@ -940,11 +940,10 @@ def setUpGame(size: Int): GameData =
 def gameWithBlackAt111(size: Int): StatusResponse =
   setUpGame(size).set(Move(Position(1, 1, 1), Black))
 
-def assertFailsWithStatus(
-    url: String,
-    expectedStatus: Int,
-    headers: Map[String, String] = Map()
-): Unit =
+def assertFailsWithStatus(url: String, expectedStatus: Int): Unit =
+  assertFailsWithStatus(url, expectedStatus, Map())
+
+def assertFailsWithStatus(url: String, expectedStatus: Int, headers: Map[String, String]): Unit =
   Try(requests.get(url, headers = headers)) match
     case Success(_) => Assertions.fail("request unexpectedly succeeded")
     case Failure(e: RequestFailedException) => Assertions.assertEquals(

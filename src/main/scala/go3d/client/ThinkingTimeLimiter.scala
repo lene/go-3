@@ -7,7 +7,11 @@ import scala.util.{Random, Try}
 
 class ThinkingTimeLimiter(val maxThinkingTimeMs: Int) extends LazyLogging:
 
+  // the time of the last narrowDown, which sizes the next subset
+  @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private var lastThinkingTimeMs: Int = 1
+  // the size of the last subset, which the next one scales from
+  @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private var numPreviousElements = 0
 
   def subsetToSatisfyMaxThinkingTime(possible: Seq[Position]): Seq[Position] =

@@ -48,9 +48,9 @@ object AnalyzeGameData:
     println(s"Detailed analysis: moves $startMove to $endMove")
     println("=" * 80)
 
-    var game = Game.start(saveGame.game.size).success.value
-
-    for (moveOrPass, index) <- saveGame.game.moves.zipWithIndex do
+    val start = Game.start(saveGame.game.size).success.value
+    val moves = saveGame.game.moves.zipWithIndex
+    val replayed = moves.foldLeft(start) { case (game, (moveOrPass, index)) =>
       val detailed = index >= startMove && index <= endMove
 
       if detailed then
@@ -73,27 +73,25 @@ object AnalyzeGameData:
 
       // Make the move
       try
-        moveOrPass match
-          case move: Move =>
-            game = game.makeMove(move).success.value
-            if detailed then
-              println(s"\n=== After Move $index ===")
-              println(s"Captures this move: ${game.lastCapture.mkString(", ")}")
-              println(s"Total Black captures: ${game.captures(Black)}")
-              println(s"Total White captures: ${game.captures(White)}")
-
-          case pass: Pass =>
-            game = game.makeMove(pass).success.value
-            if detailed then
-              println(s"\n=== After Move $index ===")
+        val next = game.makeMove(moveOrPass).success.value
+        if detailed then
+          println(s"\n=== After Move $index ===")
+          moveOrPass match
+            case _: Move =>
+              println(s"Captures this move: ${next.lastCapture.mkString(", ")}")
+              println(s"Total Black captures: ${next.captures(Black)}")
+              println(s"Total White captures: ${next.captures(White)}")
+            case pass: Pass =>
               println(s"Pass by ${pass.color}")
+        next
       catch
         case e: Exception =>
           println(s"\nERROR at move $index: ${e.getClass.getSimpleName}: ${e.getMessage}")
           println(s"Move: $moveOrPass")
           println(s"Game stopped at move $index")
           sys.exit(1)
+    }
 
-    println(s"\n" + "=" * 80)
+    println(s"\n${"=" * 80}")
     println(s"Successfully replayed all $totalMoves moves")
-    println(s"Final score: ${game.score}")
+    println(s"Final score: ${replayed.score}")

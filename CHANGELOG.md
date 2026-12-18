@@ -4,6 +4,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.93] - 2026-12-18
+
+### Changed
+
+- The root project compiles without WartRemover warnings (77 before): loops are folds or
+  `@tailrec` functions, default arguments are overloads, constants or required parameters, and
+  the state that has to stay mutable (libGDX callbacks, command line options, the thinking time
+  limit, `Games.init`) keeps its `var` with a `@SuppressWarnings` that says why. The AWS clients
+  are built once per JVM.
+- `BotClient --parallel` plays with the parallel strategies; the flag was parsed but not used.
+
 ## [0.7.92] - 2026-12-18
 
 ### Changed

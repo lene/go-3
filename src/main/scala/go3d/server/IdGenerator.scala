@@ -16,8 +16,8 @@ object IdGenerator:
   /** How many game ids there are: 62 to the power of [[IdLength]]. */
   val IdCount: Long = BigInt(Base).pow(IdLength).toLong
 
-  def getId: String = getBase62(IdLength)
-  def generateAuthToken: String = getBase62(TokenLength)
+  def getId: String = getBase62(IdLength, "")
+  def generateAuthToken: String = getBase62(TokenLength, "")
   def isValidId(id: String): Boolean = id.length == IdLength && id.forall(Digits.contains)
   def isValidToken(token: String): Boolean =
     token.length == TokenLength && token.forall(Digits.contains)
@@ -34,7 +34,7 @@ object IdGenerator:
         digits(Math.floorDiv(rest, Base), count + 1, s"$digit$acc")
     digits(number, 0, "")
 
-  @tailrec private def getBase62(length: Int, str: String = ""): String =
+  @tailrec private def getBase62(length: Int, str: String): String =
     if length <= 0 then str else getBase62(length - 1, str + Digits(random.nextInt(Base)).toString)
 
   private val random = new SecureRandom()

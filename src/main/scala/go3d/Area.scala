@@ -1,5 +1,7 @@
 package go3d
 
+import scala.annotation.tailrec
+
 case class Area(stones: Set[Move], liberties: Int, goban: Goban):
 
   val color: Color = validateColor(stones)
@@ -59,7 +61,10 @@ case class Area(stones: Set[Move], liberties: Int, goban: Goban):
       insideArea(_)
     ).foldLeft(Set.empty)((acc, area) => acc ++ area)
 
-  def insideArea(position: Position, alreadyFoundPaths: Set[Position] = Set.empty): Set[Position] =
+  def insideArea(position: Position): Set[Position] = insideAreaFrom(position, Set.empty)
+
+  @tailrec
+  private def insideAreaFrom(position: Position, alreadyFoundPaths: Set[Position]): Set[Position] =
     if goban.at(position) == color then Set.empty
     else
       val neighborsToConsider = goban.neighbors(position).
@@ -68,7 +73,10 @@ case class Area(stones: Set[Move], liberties: Int, goban: Goban):
       if neighborsToConsider.exists(p => onBorderOfAreaButNotBoard(p)) then Set.empty
       else if neighborsToConsider.isEmpty then alreadyFoundPaths + position
       else
-        insideArea(neighborsToConsider.head, alreadyFoundPaths + position ++ neighborsToConsider)
+        insideAreaFrom(
+          neighborsToConsider.head,
+          alreadyFoundPaths + position ++ neighborsToConsider
+        )
 
   def onBorderOfAreaButNotBoard(position: Position): Boolean =
     if outerHull(0).x == 1 && outerHull(1).x == goban.size ||

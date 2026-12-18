@@ -7,6 +7,9 @@ import java.util.HexFormat
 
 object SecurityUtils:
 
+  // the characters of the hash that a log shows of a token
+  private val DefaultHashPrefixLength: Int = 8
+
   /** Computes SHA-256 hash of the input string.
     * Used for secure token hashing before storage/logging.
     *
@@ -22,18 +25,20 @@ object SecurityUtils:
     * Safe to log as it doesn't reveal the original token.
     *
     * @param token The token to hash
-    * @param length Number of characters to return (default: 8)
     * @return Truncated hash for logging (e.g., "a3f5b2c1")
     */
-  def tokenHashPrefix(token: String, length: Int = 8): String =
+  def tokenHashPrefix(token: String): String = tokenHashPrefix(token, DefaultHashPrefixLength)
+
+  /** The first `length` characters of the SHA-256 hash of `token`. */
+  def tokenHashPrefix(token: String, length: Int): String =
     sha256(token).take(length)
 
   /** Calculates expiration timestamp for tokens.
     *
-    * @param hoursFromNow Number of hours until expiration (default: 24)
+    * @param hoursFromNow Number of hours until expiration
     * @return Unix timestamp (seconds since epoch)
     */
-  def expirationTimestamp(hoursFromNow: Int = 24): Long =
+  def expirationTimestamp(hoursFromNow: Int): Long =
     Instant.now().plusSeconds(hoursFromNow * 3600).getEpochSecond
 
   /** Checks if a timestamp has expired.

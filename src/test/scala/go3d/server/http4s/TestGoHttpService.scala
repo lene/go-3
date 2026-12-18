@@ -12,7 +12,6 @@ import com.typesafe.scalalogging.LazyLogging
 import go3d.{BadKomiTexts, Black, Color, GamePositions, Move, Pass, White}
 import io.circe.Json
 import io.circe.parser.{decode, parse}
-import org.http4s.implicits.uri
 import org.http4s.{EntityDecoder, Headers, Method, Request, Response, Status, Uri}
 import org.junit.jupiter.api.{Assertions, BeforeEach, Test}
 
@@ -38,10 +37,11 @@ class TestGoHttpService extends LazyLogging:
     if !bodyCheck then logger.error(s"${actualResp.as[A]} != $expectedBody")
     statusCheck && bodyCheck
 
-  def runRequest[A](target: Uri): IO[Response[IO]] =
-    GoHttpService(0).httpApp.run(Request[IO](Method.GET, target))
+  def runRequest(path: String): IO[Response[IO]] = GoHttpService(0).httpApp.run(httpRequest(path))
 
-  private def httpRequest(path: String, headers: Headers = Headers.empty): Request[IO] =
+  private def httpRequest(path: String): Request[IO] = httpRequest(path, Headers.empty)
+
+  private def httpRequest(path: String, headers: Headers): Request[IO] =
     Request[IO](Method.GET, Uri.fromString(path).getOrElse(Assertions.fail()), headers = headers)
 
   @Test def testRunningServerWithInvalidPortThrows(): Unit =
@@ -62,7 +62,7 @@ class TestGoHttpService extends LazyLogging:
     Assertions.assertEquals("127.0.0.1", address.host.toString)
 
   @Test def testHealth(): Unit =
-    val actual = runRequest(uri"/health")
+    val actual = runRequest("/health")
     val expectedBody = "1"
     Assertions.assertTrue(check(actual, Status.Ok, Some(expectedBody)))
 
@@ -302,7 +302,7 @@ class TestGoHttpService extends LazyLogging:
     Assertions.assertEquals(Right(0), result.map(_.game.moves.length))
 
   @Test def testStatusAtMoveUnknownGameReturns404(): Unit =
-    val actual = runRequest(uri"/status/NONEXISTENT/0")
+    val actual = runRequest("/status/NONEXISTENT/0")
     val response = actual.unsafeRunSync()
     Assertions.assertEquals(Status.NotFound, response.status)
 

@@ -15,48 +15,27 @@ import scala.util.{Failure, Success, Try}
   */
 object S3Client extends LazyLogging:
 
-  private var _client: Option[AwsS3Client] = None
-  private var _presigner: Option[S3Presigner] = None
-  private var _config: Option[S3Config] = None
-  private var _initialised = false
+  // built once per JVM from S3Config.fromEnv() on first use, as a warm Lambda wants
+  private lazy val clients: Option[(AwsS3Client, S3Presigner, S3Config)] = fromEnv()
 
   val PresignedUrlExpiryMinutes: Int = 5
 
   /** Returns (client, presigner, config) when S3 is configured, None otherwise. */
-  def get(): Option[(AwsS3Client, S3Presigner, S3Config)] =
-    if !_initialised then init()
-    for c <- _client; p <- _presigner; cfg <- _config yield (c, p, cfg)
+  def get(): Option[(AwsS3Client, S3Presigner, S3Config)] = clients
 
-  def init(): Unit =
-    _initialised = true
+  private def fromEnv(): Option[(AwsS3Client, S3Presigner, S3Config)] =
     S3Config.fromEnv() match
       case None =>
         logger.debug("S3 not configured (AWS_REGION not set or S3_ENABLED=false)")
+        None
       case Some(config) =>
         Try(buildClients(config)) match
           case Success((client, presigner)) =>
-            _client = Some(client)
-            _presigner = Some(presigner)
-            _config = Some(config)
             logger.info(s"S3 client initialised: region=${config.region}, bucket=${config.bucket}")
+            Some((client, presigner, config))
           case Failure(e) =>
             logger.warn(s"Failed to initialise S3 client: ${e.getMessage}")
-
-  private[aws] def initWithConfig(config: S3Config): Try[Unit] =
-    Try(buildClients(config)).map { case (client, presigner) =>
-      _client = Some(client)
-      _presigner = Some(presigner)
-      _config = Some(config)
-      _initialised = true
-    }
-
-  def close(): Unit =
-    _client.foreach(_.close())
-    _presigner.foreach(_.close())
-    _client = None
-    _presigner = None
-    _config = None
-    _initialised = false
+            None
 
   /** Uploads game JSON to S3 as archives/gameId.json with AES-256 server-side encryption and
     * verifies it arrived. Succeeds without uploading when S3 is not configured.

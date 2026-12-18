@@ -50,8 +50,8 @@ class TestLambdaHandler:
   private def failingHandler: LambdaHandler =
     new LambdaHandler(Some(GameService(FailingGameStore(), InMemoryGameArchive(false))))
 
-  private def request(path: String, method: String = "GET"): APIGatewayProxyRequestEvent =
-    new APIGatewayProxyRequestEvent().withPath(path).withHttpMethod(method)
+  private def request(path: String): APIGatewayProxyRequestEvent =
+    new APIGatewayProxyRequestEvent().withPath(path).withHttpMethod("GET")
 
   private def withAuth(path: String, header: String): APIGatewayProxyRequestEvent =
     request(path).withHeaders(Map("Authentication" -> header).asJava)
