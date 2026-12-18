@@ -4,6 +4,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.92] - 2026-12-18
+
+### Changed
+
+- Training stops after `--patience` epochs (default 2; 0 trains all of them) without a lower
+  held-out loss: on size 9 the held-out loss was lowest after the first of 10 epochs, and the
+  other nine took about 1.5 of 1.75 hours. `training.json` keeps `patience`, and `losses` has an
+  entry per epoch trained.
+
 ## [0.7.91] - 2026-12-18
 
 ### Fixed
@@ -116,6 +125,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.92]: https://github.com/lene/go-3/compare/0.7.91...0.7.92
 [0.7.91]: https://github.com/lene/go-3/compare/0.7.90...0.7.91
 [0.7.90]: https://github.com/lene/go-3/compare/0.7.89...0.7.90
 [0.7.89]: https://github.com/lene/go-3/compare/0.7.88...0.7.89

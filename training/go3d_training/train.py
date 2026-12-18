@@ -66,6 +66,9 @@ DEFAULT_VALIDATION_SHARE = 0.05
 DEFAULT_SAMPLE_SHARE = 0.125
 # the most the komi moves from the parent's per generation, in points; 0 keeps it
 DEFAULT_KOMI_STEP = 1
+# the epochs without a lower held-out loss after which training stops; 0 trains all epochs.
+# On size 9 the held-out loss was lowest after the first epoch and rose over the other nine.
+DEFAULT_PATIENCE = 2
 WEIGHT_DECAY = 1e-4
 CUDA = "cuda"
 CPU = "cpu"
@@ -89,6 +92,7 @@ class TrainingOptions:
     validation_share: float = DEFAULT_VALIDATION_SHARE
     sample_share: float = DEFAULT_SAMPLE_SHARE
     komi_step: int = DEFAULT_KOMI_STEP
+    patience: int = DEFAULT_PATIENCE
     seed: int = DEFAULT_SEED
     device: str = CUDA
 
@@ -149,6 +153,7 @@ class TrainingMetrics:
     validation_samples: int
     epochs: int
     sample_share: float
+    patience: int
     best_epoch: int
     batch_size: int
     learning_rate: float
@@ -188,8 +193,9 @@ def fit(
     """Train `network` on `samples` in place, each epoch on a random `sample_share` of them,
     each under a random symmetry; the same seed and samples give the same weights on the CPU.
     With `validation`, measure it after each epoch and keep the weights of the epoch with the
-    lowest total loss on it, else those of the last. Return the losses of each epoch and the
-    epoch kept; `network` is left on the CPU in eval mode."""
+    lowest total loss on it, else those of the last, and stop after `patience` epochs without
+    a lower one. Return the losses of each epoch and the epoch kept; `network` is left on the
+    CPU in eval mode."""
     rng = np.random.default_rng(options.seed)
     network.to(device)
     optimizer = torch.optim.AdamW(
@@ -205,6 +211,9 @@ def fit(
         total = losses_of_epoch.validation_total
         if total is not None and (best is None or total < best[0]):
             best = (total, epoch, copy.deepcopy(network.state_dict()))
+        if best is not None and options.patience and epoch - best[1] >= options.patience:
+            print(f"stopping after epoch {epoch}: the held-out loss was lowest at {best[1]}")
+            break
     if best is not None:
         network.load_state_dict(best[2])
     network.to(CPU).eval()
@@ -394,6 +403,7 @@ def train_generation(options: TrainingOptions) -> Path:
         validation_samples=len(data.validation) if data.validation is not None else 0,
         epochs=options.epochs,
         sample_share=options.sample_share,
+        patience=options.patience,
         best_epoch=best_epoch,
         batch_size=options.batch_size,
         learning_rate=options.learning_rate,
@@ -497,6 +507,12 @@ def _parser() -> argparse.ArgumentParser:
         type=_non_negative_int,
         default=DEFAULT_KOMI_STEP,
         help="the most the komi moves from the parent's, in points; 0 keeps it",
+    )
+    parser.add_argument(
+        "--patience",
+        type=_non_negative_int,
+        default=DEFAULT_PATIENCE,
+        help="stop after this many epochs without a lower held-out loss; 0 trains all epochs",
     )
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument(

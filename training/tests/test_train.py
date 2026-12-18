@@ -143,6 +143,7 @@ def test_metrics(store, fixture_records, fixture_record_path):
     assert metrics["validation_samples"] == 0
     assert metrics["epochs"] == 2
     assert metrics["sample_share"] == 0.125
+    assert metrics["patience"] == 2
     assert metrics["best_epoch"] == 2  # the last, without held-out games
     assert metrics["batch_size"] == 32
     assert metrics["learning_rate"] == 0.002
@@ -174,6 +175,7 @@ def test_metrics_keys_and_types(store, fixture_records):
         "validation_samples": int,
         "epochs": int,
         "sample_share": float,
+        "patience": int,
         "best_epoch": int,
         "batch_size": int,
         "learning_rate": float,
@@ -319,6 +321,7 @@ def test_record_generations(generation, window, generations):
         ["--size", "5", "--generation", "1", "--sample-share", "0"],
         ["--size", "5", "--generation", "1", "--sample-share", "1.5"],
         ["--size", "5", "--generation", "1", "--komi-step", "-1"],
+        ["--size", "5", "--generation", "1", "--patience", "-1"],
     ],
 )
 def test_bad_arguments_write_nothing(store, fixture_records, capsys, args):
@@ -401,6 +404,31 @@ def test_the_kept_epoch_is_the_one_measured_best(store, fixture_record_path, tmp
     train(store, records, "--epochs", str(best), *args)
     alone = load_checkpoint(candidate_dir(store, SIZE, 1) / "model.pt").state_dict()
     assert all(torch.equal(kept[name], alone[name]) for name in kept)
+
+
+@pytest.mark.parametrize(
+    ("patience", "trained", "best"),
+    [(1, 3, 2), (2, 4, 2), (3, 5, 2), (4, 6, 6), (0, 6, 6)],
+)
+def test_training_stops_after_patience_epochs_without_a_lower_held_out_loss(
+    store, fixture_record_path, tmp_path, monkeypatch, patience, trained, best
+):
+    totals = iter([3.0, 2.0, 2.5, 2.6, 2.7, 1.0])
+
+    def validated(network, losses, validation, batch_size, device):
+        return train_module.EpochLosses(
+            losses.epoch, losses.policy, losses.value, losses.total, None, None, next(totals)
+        )
+
+    monkeypatch.setattr(train_module, "_validated", validated)
+    records = tmp_path / "records"
+    write_records(records, fixture_record_path, 0, [-30, -10, 10, 30])
+    args = ["--epochs", "6", "--validation-share", "0.25", "--patience", str(patience)]
+    train(store, records, *args)
+    metrics = json.loads((candidate_dir(store, SIZE, 1) / "training.json").read_text())
+    assert [epoch["epoch"] for epoch in metrics["losses"]] == list(range(1, trained + 1))
+    assert metrics["best_epoch"] == best
+    assert metrics["patience"] == patience
 
 
 def test_no_held_out_games_keeps_the_last_epoch(store, fixture_record_path, tmp_path):

@@ -216,10 +216,12 @@ cross-entropy against the search's visit shares plus the value's mean squared er
 trains on a random `--sample-share` of the samples (default 0.125). `--validation-share` (default
 0.05, at least one record and never all) holds records out of training; after each epoch their
 losses are measured, and the candidate keeps the weights of the epoch with the lowest held-out
-total. Every position of a game shares its result: trained on all of them for 10 epochs, the size-9
-candidates of 0.7.86 had a value loss of 0.10 to 0.15 on their own games and 1.4 to 1.7 on games
-they had not seen, worse than always predicting 0 (1.0), and lost their matches. The same seed and
-records give the same weights on the CPU. The candidate's komi is refitted from the
+total; training stops after `--patience` epochs (default 2; 0 trains all `--epochs`) without a lower
+one. On size 9 the lowest came after the first of 10 epochs, which saves about 1.2 h of 1.75 h on
+the RTX A1000. Every position of a game shares its result: trained on all of them for 10 epochs, the
+size-9 candidates of 0.7.86 had a value loss of 0.10 to 0.15 on their own games and 1.4 to 1.7 on
+games they had not seen, worse than always predicting 0 (1.0), and lost their matches. The same seed
+and records give the same weights on the CPU. The candidate's komi is refitted from the
 records of `g - 1`: the half-integer, within ±(size³ - 0.5), at which Black wins the share of
 those games nearest 50% (Black wins when its area margin over White is above the komi); among
 komis equally near 50%, the one nearest the median margin, and the higher one if still tied. The

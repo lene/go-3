@@ -99,7 +99,7 @@ statistics. `<store>/<s>/<g>/` holds only promoted generations. `uv run train-ge
 | `record_generations` | the generations whose self-play records were used |
 | `records`, `validation_records` | how many records, and how many of them were held out of training |
 | `samples`, `validation_samples` | the samples (one per move) of the training records and of the held-out ones |
-| `epochs`, `sample_share`, `best_epoch` | the epochs, the share of the training samples each trains on, and the epoch whose weights are kept: the lowest held-out total loss, the last without held-out records |
+| `epochs`, `sample_share`, `patience`, `best_epoch` | the most epochs, the share of the training samples each trains on, the epochs without a lower held-out total loss after which training stops (0: never), and the epoch whose weights are kept: the lowest held-out total loss, the last without held-out records; `losses` has one entry per epoch trained |
 | `batch_size`, `learning_rate`, `weight_decay`, `seed`, `device` | the training settings |
 | `losses` | per epoch: `{"epoch", "policy", "value", "total"}`, means over the samples trained on, and `validation_policy`, `validation_value`, `validation_total` over the held-out samples (null without) |
 | `duration_seconds` | the wall-clock time of the run |
