@@ -4,6 +4,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.96] - 2026-12-18
+
+### Fixed
+
+- A cloud host clones the repository again, up to three times 30 s apart, when a clone fails, as
+  on a 503 of GitHub that ended a run in its setup; only the last failure ends the run.
+
 ## [0.7.95] - 2026-12-18
 
 ### Changed
@@ -184,6 +191,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.96]: https://github.com/lene/go-3/compare/0.7.95...0.7.96
 [0.7.95]: https://github.com/lene/go-3/compare/0.7.94...0.7.95
 [0.7.94]: https://github.com/lene/go-3/compare/0.7.93...0.7.94
 [0.7.93]: https://github.com/lene/go-3/compare/0.7.92...0.7.93
