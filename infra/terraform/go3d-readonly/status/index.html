@@ -11,7 +11,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
+      content="default-src 'none'; connect-src 'self'; script-src 'sha256-/WgdveN9hqo+2XbibqnI8d2X2YSgAc4McVZ3myQBZwM='; style-src 'sha256-x9HeMVwrzm6NJeC0HEbDzbm1TWeb/RRi1/MWrPN4W6o='"
     />
     <title>go-3 training status</title>
     <style>
@@ -128,7 +128,7 @@
 
         function escape(value) {
           return String(value).replace(/[&<>"']/g, function (character) {
-            return "&#" + character.charCodeAt(0) + ";";
+            return "&#" + character.codePointAt(0) + ";";
           });
         }
 
@@ -137,7 +137,7 @@
         }
 
         function duration(seconds) {
-          if (typeof seconds !== "number" || !isFinite(seconds)) return null;
+          if (typeof seconds !== "number" || !Number.isFinite(seconds)) return null;
           const minutes = Math.floor(seconds / 60);
           const hours = Math.floor(minutes / 60);
           const rest = String(minutes % 60).padStart(2, "0");
@@ -176,7 +176,7 @@
 
         function stale(status, now) {
           const updated = Date.parse(status.updated);
-          return !isFinite(updated) || (now - updated) / 1000 > STALE_SECONDS;
+          return !Number.isFinite(updated) || (now - updated) / 1000 > STALE_SECONDS;
         }
 
         function sizeCard(size, status, now) {

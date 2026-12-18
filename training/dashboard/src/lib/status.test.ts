@@ -19,12 +19,20 @@ interface StatusPage {
   ): Promise<void>;
 }
 
+/** The text between the page's one `<tag>` and its `</tag>`, which the page has exactly once. */
+function inline(tag: string): string {
+  const open = `<${tag}>`;
+  const start = page.indexOf(open);
+  const end = page.indexOf(`</${tag}>`);
+  expect(start).toBeGreaterThanOrEqual(0);
+  expect(page.indexOf(open, start + 1)).toBe(-1);
+  return page.slice(start + open.length, end);
+}
+
 /** The page's script, run without a document, as the functions it renders with. */
 function statusPage(): StatusPage {
-  const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
-  expect(scripts).toHaveLength(1);
   const root: { go3dStatus?: StatusPage } = {};
-  new Function("globalThis", scripts[0])(root);
+  new Function("globalThis", inline("script"))(root);
   if (root.go3dStatus === undefined) throw new Error("the page's script defines no go3dStatus");
   return root.go3dStatus;
 }
@@ -52,6 +60,16 @@ describe("the status page", () => {
     expect(page).not.toMatch(/<script[^>]*\ssrc=/);
     expect(page).not.toMatch(/<link[^>]*stylesheet/);
     expect(page).not.toMatch(/https?:\/\//);
+  });
+
+  it("allows only its own script and style, by their hashes", async () => {
+    const hash = async (text: string) => {
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+      return `'sha256-${btoa(String.fromCodePoint(...new Uint8Array(digest)))}'`;
+    };
+    expect(page).not.toContain("unsafe-inline");
+    expect(page).toContain(`script-src ${await hash(inline("script"))};`);
+    expect(page).toContain(`style-src ${await hash(inline("style"))}"`);
   });
 
   it("renders a size's run and its latest generation", () => {
