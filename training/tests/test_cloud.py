@@ -1360,7 +1360,7 @@ def test_bad_options_print_the_usage_and_launch_nothing(aws, argv: list[str], ca
 # the user data and the bootstrap script
 
 
-def settings(deadline: int, bucket: str = BUCKET) -> HostSettings:
+def settings(deadline: int, bucket: str = BUCKET, status: str | None = None) -> HostSettings:
     return HostSettings(
         bucket=bucket,
         bucket_region="eu-central-1",
@@ -1369,6 +1369,7 @@ def settings(deadline: int, bucket: str = BUCKET) -> HostSettings:
         repository="https://github.com/lene/go-3.git",
         deadline=deadline,
         size=5,
+        status_bucket=status,
     )
 
 
@@ -1383,6 +1384,43 @@ def test_user_data_arms_the_deadline_before_anything_else() -> None:
     assert script.count("#!/bin/bash") == 1
 
 
+def test_user_data_leaves_out_the_comments_of_the_bootstrap() -> None:
+    script = user_data(settings(1, status="go3d-status-1a2b3c4d"), ["--size", "5"])
+    comments = [line for line in script.splitlines() if line.lstrip().startswith("#")]
+    assert comments == [
+        "#!/bin/bash",
+        "# settings of run 20261209T120000Z-5-be4b25e, written by cloud-run",
+    ]
+    assert "STATUS_BUCKET=go3d-status-1a2b3c4d\n" in script
+    assert "STATUS_BUCKET=''\n" in user_data(settings(1), ["--size", "5"])
+
+
+def test_a_launch_passes_the_status_bucket_of_the_stack_to_the_host(aws) -> None:
+    aws.parameters["/go3d/training/status-bucket"] = "go3d-status-1a2b3c4d"
+    run(aws, *launch_args("9"))
+    assert "STATUS_BUCKET=go3d-status-1a2b3c4d\n" in request(aws)["UserData"]
+
+
+def test_a_stack_without_a_status_bucket_launches_a_host_without_status(aws) -> None:
+    run(aws, *launch_args("9"))
+    assert "STATUS_BUCKET=''\n" in request(aws)["UserData"]
+
+
+def test_a_status_bucket_that_cannot_be_read_launches_a_host_without_status(aws, capsys) -> None:
+    calls = aws.__call__
+
+    def limits_only(args, stdin=None):
+        if "/go3d/training/status-bucket" in args:
+            raise CloudError("aws ssm get-parameters: AccessDenied")
+        return calls(args, stdin)
+
+    main(launch_args("9"), aws_factory=lambda profile: limits_only, clock=lambda: NOW)
+    assert "STATUS_BUCKET=''\n" in request(aws)["UserData"]
+    assert "the host writes no public status: aws ssm get-parameters: AccessDenied" in (
+        capsys.readouterr().out
+    )
+
+
 def test_user_data_quotes_the_settings() -> None:
     script = user_data(settings(1, bucket="b; rm -rf /"), ["--size", "5", "--note", "a b"])
     assert "BUCKET='b; rm -rf /'\n" in script
@@ -1393,12 +1431,25 @@ IMDS = "http://imds.test"
 STATE = f"s3://{BUCKET}/training/state/5"
 STUBS = {
     # every stub logs its call; git, uv, aws and curl act as far as the script needs; the loop of
-    # the clone has --log unless FAKE_OLD_LOOP
+    # the clone has --log unless FAKE_OLD_LOOP, and with FAKE_NEW_LOOP also --engine and the
+    # status writer
     "git": 'if [ "$1" = clone ]; then mkdir -p "$4/project" "$4/training/go3d_training";'
     ' echo sbt.version=1.13.1 > "$4/project/build.properties";'
-    ' [ -n "${FAKE_OLD_LOOP:-}" ] || echo \'"--log",\' > "$4/training/go3d_training/loop.py"; fi',
+    ' [ -n "${FAKE_OLD_LOOP:-}" ] || echo \'"--log",\' > "$4/training/go3d_training/loop.py";'
+    ' code="$4/training/go3d_training"; if [ -n "${FAKE_NEW_LOOP:-}" ]; then'
+    ' echo \'"--engine", "--host-syncs-state",\' >> "$code/loop.py";'
+    ' touch "$code/status.py"; fi; fi',
+    # the build of the engine stages its launcher, unless it fails with FAKE_SBT_EXIT
+    "sbt": 'launcher=engine/target/universal/stage/bin; [ -z "${FAKE_SBT_EXIT:-}" ] ||'
+    ' exit "$FAKE_SBT_EXIT"; mkdir -p "$launcher"; touch "$launcher/go-3d-engine";'
+    ' chmod +x "$launcher/go-3d-engine"',
+    # the GPU's load with FAKE_GPU (nvidia-smi's CSV), else no GPU
+    "nvidia-smi": 'case "$*" in *utilization*) [ -z "${FAKE_GPU:-}" ] || echo "$FAKE_GPU" ;; esac',
+    # the status writer prints a status, or fails with FAKE_STATUS_WRITER_EXIT;
     # FAKE_LOOP_DEAF: the loop and the process under it ignore TERM
-    "uv": 'if [ "$1" = run ]; then if [ -n "${FAKE_LOOP_DEAF:-}" ]; then trap "" TERM;'
+    "uv": 'if [ "$1" = run ] && [ "$3" = python ]; then echo \'{"size": 5}\';'
+    ' exit "${FAKE_STATUS_WRITER_EXIT:-0}"; fi;'
+    ' if [ "$1" = run ]; then if [ -n "${FAKE_LOOP_DEAF:-}" ]; then trap "" TERM;'
     " else trap 'kill \"$s\"; exit 143' TERM; fi;"
     ' sleep "${FAKE_LOOP_SECONDS:-0}" & s=$!; wait "$s"; exit "${FAKE_LOOP_EXIT:-0}"; fi',
     "ldconfig": 'if [ -z "${FAKE_NO_CUDNN:-}" ]; then echo libcudnn.so.9; fi',
@@ -1407,7 +1458,9 @@ STUBS = {
     # the pushes fail with FAKE_PUSH_EXIT, the pulls of the state with FAKE_PULL_EXIT; the pulls
     # of the match logs write those of FAKE_*_LOG; the pull of the published generations creates
     # those of FAKE_PUBLISHED; the stop marker is there once the file FAKE_STOP_MARKER exists
+    # the writes of the status fail with FAKE_STATUS_EXIT
     "aws": 'case "$*" in "s3 sync --delete "*) exit "${FAKE_PUSH_EXIT:-0}" ;;'
+    ' "s3 cp "*"--content-type "*) exit "${FAKE_STATUS_EXIT:-0}" ;;'
     ' "s3api head-object "*) [ -e "${FAKE_STOP_MARKER:-/nonexistent}" ] || exit 254;'
     " echo 2026-12-14T10:00:00+00:00; exit ;;"
     ' "s3 sync "*) [ -z "${FAKE_PULL_EXIT:-}" ] || exit "$FAKE_PULL_EXIT" ;; esac;'
@@ -1424,7 +1477,7 @@ STUBS = {
     ' *"$GO3D_IMDS/latest/meta-data/spot/instance-action")'
     ' cat "${FAKE_SPOT_NOTICE:-/nonexistent}" 2>/dev/null || exit 22 ;; esac',
 }
-STUBBED = ("apt-get", "tar", "poweroff", "nvidia-smi")
+STUBBED = ("apt-get", "tar", "poweroff")
 
 
 @pytest.fixture
@@ -1445,10 +1498,13 @@ def stubbed_host(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def start_bootstrap(host: Path, deadline: int, **env: str) -> subprocess.Popen[bytes]:
-    """Start the user data on the stubbed host."""
+def start_bootstrap(
+    host: Path, deadline: int, status: str | None = None, **env: str
+) -> subprocess.Popen[bytes]:
+    """Start the user data on the stubbed host, with the status bucket `status` if given."""
     script = host / "user-data"
-    script.write_text(user_data(settings(deadline), ["--size", "5", "--promotions", "1"]))
+    loop_args = ["--size", "5", "--promotions", "1"]
+    script.write_text(user_data(settings(deadline, status=status), loop_args))
     environment = {
         "PATH": f"{host / 'stubs'}:/usr/bin:/bin",
         "HOME": str(host),
@@ -1468,9 +1524,11 @@ def outcome(host: Path) -> tuple[list[str], str]:
     return (host / "calls").read_text().splitlines(), log.read_text() if log.is_file() else ""
 
 
-def bootstrap(host: Path, deadline: int, **env: str) -> tuple[list[str], str]:
+def bootstrap(
+    host: Path, deadline: int, status: str | None = None, **env: str
+) -> tuple[list[str], str]:
     """Run the user data on the stubbed host; return the calls and the log."""
-    start_bootstrap(host, deadline, **env).wait(timeout=60)
+    start_bootstrap(host, deadline, status, **env).wait(timeout=60)
     return outcome(host)
 
 
@@ -1519,6 +1577,163 @@ def test_bootstrap_runs_the_loop_uploads_the_log_and_powers_off(host: Path) -> N
 def test_bootstrap_passes_no_log_to_a_loop_without_it(host: Path) -> None:
     calls, log = bootstrap(host, in_an_hour(), FAKE_OLD_LOOP="1")
     assert "uv run --no-sync promotion-loop --size 5 --promotions 1" in calls
+    assert log.rstrip().endswith("done: promotion-loop finished")
+
+
+STATUS_BUCKET = "go3d-status-1a2b3c4d"
+LAUNCHER = "engine/target/universal/stage/bin/go-3d-engine"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_builds_the_engine_once_and_the_loop_runs_it_without_sbt(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), FAKE_NEW_LOOP="1")
+    work = host / "work" / "go-3"
+    [build] = [call for call in calls if call.startswith("sbt")]
+    assert build == "sbt -batch -Dsbt.log.noformat=true engine/stage"
+    # after the pull of the state, before the loop
+    pulled = max(i for i, call in enumerate(calls) if call.startswith("aws s3 sync --only"))
+    assert pulled < calls.index(build) < calls.index("uv sync --locked --no-build")
+    host_log = host / "log" / "training.log"
+    loop = "uv run --no-sync promotion-loop --size 5 --promotions 1"
+    # the host pulls and pushes the state itself, so the loop does not
+    assert f"{loop} --log {host_log} --engine {work / LAUNCHER} --host-syncs-state" in calls
+    assert "building the engine took" in log
+    # no GPU sample after the loop's end
+    assert not (host / "work" / "loop-running").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_ends_when_the_engine_cannot_be_built(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), FAKE_NEW_LOOP="1", FAKE_SBT_EXIT="1")
+    assert "failed: building the engine, exit code 1" in log
+    assert not any(call.startswith("uv run --no-sync promotion-loop") for call in calls)
+    assert calls[-1] == "poweroff"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_of_an_older_commit_runs_sbt_per_step_and_writes_no_status(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), STATUS_BUCKET)
+    assert not any(call.startswith("sbt") for call in calls)
+    assert not any(
+        option in call
+        for call in calls
+        for option in ("--engine", "--host-syncs-state", "go3d_training.status")
+    )
+    assert not any(STATUS_BUCKET in call for call in calls)
+    assert log.rstrip().endswith("done: promotion-loop finished")
+
+
+def status_writes(calls: list[str]) -> list[str]:
+    return [call for call in calls if f"s3://{STATUS_BUCKET}/" in call]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_writes_the_status_with_every_upload_of_the_log(host: Path) -> None:
+    calls, _ = bootstrap(
+        host,
+        in_an_hour(),
+        STATUS_BUCKET,
+        FAKE_NEW_LOOP="1",
+        FAKE_LOOP_SECONDS="6",
+        GO3D_WATCH_SECONDS="1",
+        GO3D_UPLOAD_TICKS="2",
+    )
+    work, log = host / "work", host / "log" / "training.log"
+    writer = (
+        f"uv run --no-sync python -m go3d_training.status host --size 5 --log {log} "
+        f"--match-log {work / 'go-3' / 'models' / '5' / 'matches.jsonl'} --started "
+    )
+    assert any(call.startswith(writer) for call in calls)
+    write = (
+        "aws s3 cp --only-show-errors --region eu-central-1 --content-type application/json "
+        f"--cache-control no-cache {work / 'status.json'} s3://{STATUS_BUCKET}/status/5.json"
+    )
+    writes = status_writes(calls)
+    assert set(writes) == {write}
+    assert len(writes) >= 2
+    # the last write follows the last upload of the log, before the power-off
+    assert calls[-4].endswith("training/logs/20261209T120000Z-5-be4b25e.log")
+    assert calls[-3].startswith(writer)
+    assert calls[-2:] == [write, "poweroff"]
+    assert (work / "status.json").read_text() == '{"size": 5}\n'
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+@pytest.mark.parametrize("failure", ["FAKE_STATUS_EXIT", "FAKE_STATUS_WRITER_EXIT"])
+def test_bootstrap_goes_on_when_the_status_cannot_be_written(host: Path, failure: str) -> None:
+    calls, log = bootstrap(host, in_an_hour(), STATUS_BUCKET, FAKE_NEW_LOOP="1", **{failure: "1"})
+    # the status follows the last upload of the log, so the host's last line goes up before it
+    done, failed = log.rstrip().splitlines()[-2:]
+    assert done.endswith("go3d-training: done: promotion-loop finished")
+    assert failed.endswith("go3d-training: the status of size 5 could not be written")
+    assert calls[-1] == "poweroff"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+@pytest.mark.parametrize("cause", ["spot", "stop"])
+def test_bootstrap_writes_no_status_on_the_way_to_an_interruption(host: Path, cause: str) -> None:
+    trigger = host / cause
+    environment = (
+        {"FAKE_SPOT_NOTICE": str(trigger)}
+        if cause == "spot"
+        else {"FAKE_STOP_MARKER": str(trigger)}
+    )
+    process = start_bootstrap(
+        host,
+        in_an_hour(),
+        STATUS_BUCKET,
+        FAKE_NEW_LOOP="1",
+        FAKE_LOOP_SECONDS="120",
+        GO3D_WATCH_SECONDS="1",
+        GO3D_STOP_TICKS="1",
+        **environment,
+    )
+    wait_for_the_loop(host)
+    trigger.write_text('{"action": "terminate", "time": "2026-12-10T10:02:00Z"}')
+    process.wait(timeout=60)
+    calls, _ = outcome(host)
+    # the log goes up at once, and the status only at the end, after the last upload
+    writes = [i for i, call in enumerate(calls) if call.startswith("uv run --no-sync python")]
+    log_uploads = [i for i, call in enumerate(calls) if call.endswith(".log")]
+    assert len(log_uploads) >= 2
+    assert len(writes) == 1
+    assert writes[0] > log_uploads[-1]
+    assert calls[-1] == "poweroff"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_without_a_status_bucket_writes_no_status(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), FAKE_NEW_LOOP="1")
+    assert not any("go3d_training.status" in call for call in calls)
+    assert "status" not in log
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_logs_the_gpu_once_a_minute_while_the_loop_runs(host: Path) -> None:
+    calls, log = bootstrap(
+        host,
+        in_an_hour(),
+        FAKE_GPU="37, 1234, 15360",
+        FAKE_LOOP_SECONDS="4",
+        GO3D_WATCH_SECONDS="1",
+        GO3D_STOP_TICKS="1",
+    )
+    lines = [line for line in log.splitlines() if " go3d-training: gpu: " in line]
+    assert lines
+    assert all(line.endswith("go3d-training: gpu: 37 %, 1234 of 15360 MiB") for line in lines)
+    query = "--format=csv,noheader,nounits --query-gpu=utilization.gpu,memory.used,memory.total"
+    assert f"nvidia-smi {query}" in calls
+    # not before the loop: the first sample follows its start
+    loop = next(i for i, line in enumerate(log.splitlines()) if line.endswith(": promotion-loop"))
+    assert log.splitlines().index(lines[0]) > loop
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_without_a_gpu_logs_no_gpu_line(host: Path) -> None:
+    _, log = bootstrap(
+        host, in_an_hour(), FAKE_LOOP_SECONDS="3", GO3D_WATCH_SECONDS="1", GO3D_STOP_TICKS="1"
+    )
+    assert " gpu: " not in log
     assert log.rstrip().endswith("done: promotion-loop finished")
 
 

@@ -6,6 +6,11 @@ terraform {
       source  = "hashicorp/aws"
       version = ">= 5.0, < 7.0"
     }
+    # the suffix of the status bucket's name (status.tf)
+    random = {
+      source  = "hashicorp/random"
+      version = ">= 3.0, < 4.0"
+    }
   }
 
   # Settings in backend.hcl (see backend.hcl.example); created by ../bootstrap

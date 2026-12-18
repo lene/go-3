@@ -41,7 +41,9 @@
   </p>
   <p><label>loop arguments <input class="args" bind:value={loopArgs} /></label></p>
   <p class="muted">
-    promotion-loop on this machine, its log in runs/; a stop sends TERM, and the next run goes on.
+    promotion-loop on this machine, its log in runs/, with the model bucket: it goes on from the
+    size's state there, pushes its own and publishes its promotions. Refused while a cloud run of
+    the size runs. A stop sends TERM, and the next run goes on.
   </p>
   <button onclick={start}>start</button>
   {#if error}<p class="error">{error}</p>{/if}

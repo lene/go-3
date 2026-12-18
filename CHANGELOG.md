@@ -4,7 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
-## [0.7.93] - 2026-12-18
+## [0.7.94] - 2026-12-18
 
 ### Changed
 
@@ -14,6 +14,44 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
   limit, `Games.init`) keeps its `var` with a `@SuppressWarnings` that says why. The AWS clients
   are built once per JVM.
 - `BotClient --parallel` plays with the parallel strategies; the flag was parsed but not used.
+
+## [0.7.93] - 2026-12-18
+
+### Added
+
+- Timed host logs: every line the promotion loop writes or passes on from its steps starts with
+  its UTC time (`2026-12-18T17:00:00Z `), locally and on a cloud host, where the step output now
+  passes through the loop; the dashboard reads logs with and without it. A cloud host logs the
+  GPU's load once a minute while the loop runs, `gpu: <util> %, <used> of <total> MiB`.
+- `promotion-loop --engine <launcher>` runs SelfPlay, Match and PublishModels with `java` on the
+  classpath that `sbt engine/stage` staged (`engine/target/universal/stage/bin/go-3d-engine`),
+  without sbt. A cloud host builds it once after the pull of the state and passes it to the
+  loop, so its log has one sbt build instead of one per step; a relaunch of a commit without
+  `--engine` runs sbt in every step as before.
+- A local `promotion-loop --bucket` pulls the size's state from `training/state/<size>/` and the
+  published generations before its first step, and pushes its state after every step and at its
+  end, with a cloud host's rules (published generations left out, `--delete` only after a pull,
+  the match logs merged or the run refused before its first step), so a local run goes on from a
+  cloud run and the other way round; each sync of a push has 60 s, as on a host. A cloud host
+  passes `--host-syncs-state`, so its loop leaves the state to the host. The dashboard starts every
+  local run with the model bucket, its profile and region, so they publish promotions too.
+- One run per size across local and cloud: the dashboard refuses a local start of a size whose
+  cloud run runs and a cloud plan of a size that runs locally, each naming the other run, and
+  holds a queued launch or a relaunch of such a size until the local run has ended.
+- A public, read-only training status page (`status/index.html` in the new status bucket
+  `go3d-status-<random suffix>`, public-read through its bucket policy over S3's HTTPS endpoint,
+  Terraform output `status_page_url`): per size the run's state, stage, progress, elapsed time,
+  deadline and latest generation with its promotion's wins, and the month's spend against the
+  limit; no log, id, region, commit, account or bucket name. Cloud hosts write their size's
+  status with every periodic log upload and at their end, the dashboard's watcher that of local
+  runs and the month's. A status not updated for 20 minutes shows as stale.
+
+### Changed
+
+- A local run started from the dashboard now needs AWS access: it gets the model bucket, the
+  dashboard's profile and the stack's region, and refuses to start if its state cannot be pulled.
+  One run per size is enforced by the dashboard only, not by `cloud-run`, a loop started from a
+  shell or a dashboard on another machine.
 
 ## [0.7.92] - 2026-12-18
 
@@ -136,6 +174,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.94]: https://github.com/lene/go-3/compare/0.7.93...0.7.94
+[0.7.93]: https://github.com/lene/go-3/compare/0.7.92...0.7.93
 [0.7.92]: https://github.com/lene/go-3/compare/0.7.91...0.7.92
 [0.7.91]: https://github.com/lene/go-3/compare/0.7.90...0.7.91
 [0.7.90]: https://github.com/lene/go-3/compare/0.7.89...0.7.90

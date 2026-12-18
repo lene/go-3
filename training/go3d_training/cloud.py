@@ -563,6 +563,19 @@ def read_limits(aws: Aws, options: RunOptions) -> Limits:
         raise CloudError(f"a limit parameter is not a number: {error}") from error
 
 
+def status_parameter(options: RunOptions) -> str:
+    """The SSM parameter that names the bucket of the public status page (status.tf)."""
+    return f"/go3d{options.suffix}/training/status-bucket"
+
+
+def status_bucket(aws: Aws, options: RunOptions) -> str | None:
+    """The bucket of the public status page, None if the stack has none (yet)."""
+    names = ("--names", status_parameter(options))
+    answer = call(aws, options.stack_region, "ssm", "get-parameters", *names)
+    values = [parameter.get("Value") for parameter in answer.get("Parameters", [])]
+    return str(values[0]) if values and values[0] else None
+
+
 def write_month_limit(aws: Aws, options: RunOptions, usd: float) -> None:
     """Set the monthly limit's SSM parameter, which `read_limits` reads, to `usd`. Terraform sets
     only its first value (training.tf); the dashboard checks a new one (`set_month_limit`)."""
@@ -838,12 +851,23 @@ class HostSettings:
     repository: str
     deadline: int
     size: int
+    # the bucket the host writes the size's public status to, none without it
+    status_bucket: str | None = None
+
+
+def _without_comments(script: str) -> str:
+    """The bootstrap without its comment lines, which EC2's limit on user data leaves no room
+    for; the script has no here-document or multi-line string in which a `#` line is text."""
+    return "".join(
+        line for line in script.splitlines(keepends=True) if not line.lstrip().startswith("#")
+    )
 
 
 def user_data(settings: HostSettings, loop_args: Sequence[str]) -> str:
-    """The bootstrap script with the settings and the loop arguments in front of it."""
+    """The bootstrap script without its comments, with the settings and the loop arguments in
+    front of it."""
     script = files("go3d_training").joinpath(BOOTSTRAP).read_text()
-    body = script.split("\n", 1)[1] if script.startswith("#!") else script
+    body = _without_comments(script.split("\n", 1)[1] if script.startswith("#!") else script)
     values = {
         "BUCKET": settings.bucket,
         "BUCKET_REGION": settings.bucket_region,
@@ -852,6 +876,7 @@ def user_data(settings: HostSettings, loop_args: Sequence[str]) -> str:
         "REPOSITORY": settings.repository,
         "DEADLINE": str(settings.deadline),
         "SIZE": str(settings.size),
+        "STATUS_BUCKET": settings.status_bucket or "",
     }
     assignments = [f"{name}={shlex.quote(value)}" for name, value in values.items()]
     header = ["#!/bin/bash", f"# settings of run {settings.run_id}, written by {PROGRAM}"]
@@ -936,6 +961,8 @@ class Plan:
     ledger: str
     # the hosts of the run's size that still run, if the plan was made to be queued behind them
     busy: tuple[Host, ...] = ()
+    # the bucket of the public status page, which the host writes its size's status to
+    status_bucket: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1019,7 +1046,20 @@ def plan_run(
     out(f"{PROGRAM}: choice: {offers[0].describe()} in {offers[0].region}")
     out(f"{PROGRAM}: reserves {reservation.describe()}, {month_text}")
     top = tuple(offers[:TOP_OFFERS])
-    return Plan(account, bucket, options.stack_region, top, limits, key, ledger, tuple(hosts))
+    status = _status_bucket_or_none(aws, options, out)
+    return Plan(
+        account, bucket, options.stack_region, top, limits, key, ledger, tuple(hosts), status
+    )
+
+
+def _status_bucket_or_none(aws: Aws, options: RunOptions, out: Writer) -> str | None:
+    """The status bucket for the host, None without one (a stack before status.tf); a run
+    without one only has no public status."""
+    try:
+        return status_bucket(aws, options)
+    except CloudError as error:
+        out(f"{PROGRAM}: the host writes no public status: {error}")
+        return None
 
 
 def host_run_id(now: datetime, size: int, commit: str) -> str:
@@ -1046,6 +1086,7 @@ def start_host(
         repository=options.repository,
         deadline=deadline,
         size=options.size,
+        status_bucket=plan.status_bucket,
     )
     script = user_data(settings, [*options.loop_args, "--bucket", plan.bucket])
     run = Run(run_id, now, deadline, script)

@@ -146,6 +146,34 @@ def test_a_publish_has_no_progress():
     assert summary.progress is None
 
 
+def timed(text: str) -> str:
+    """A log as the loop writes it now: its own lines and those of its steps with the time in
+    front, the host's lines as they were."""
+    return "".join(
+        line if " go3d-training: " in line else f"2026-12-10T09:00:00Z {line}"
+        for line in text.splitlines(keepends=True)
+    )
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        (SELF_PLAY, "20 of 200 games played"),
+        (TRAINING, "epoch 2: policy loss 4.7"),
+        (
+            MATCH,
+            "5 of 40 games played",
+            "candidate won 60 of 100 games: 31 of 50 as Black",
+            "promotion-loop: 1 promoted, generation 2 is the latest",
+        ),
+    ],
+)
+def test_a_log_with_times_in_front_of_the_loop_lines_reads_as_one_without(lines):
+    old = log(*lines)
+    assert summarize(timed(old)) == summarize(old)
+    assert summarize(timed(old)).pid == 4242
+
+
 def test_the_host_before_the_loop_has_no_stage():
     summary = summarize("\n".join(BOOT[:2]))
     assert summary.stage is None

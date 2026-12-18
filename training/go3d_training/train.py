@@ -25,6 +25,16 @@ import torch
 import torch.nn.functional as functional
 
 from go3d_training.checkpoint import load_checkpoint
+
+# re-exported: the settings that the other modules share
+from go3d_training.common import (  # noqa: F401
+    CPU,
+    CUDA,
+    DEFAULT_EPOCHS,
+    DEFAULT_MODELS,
+    DEFAULT_RECORDS,
+    TRAINING_SIZES,
+)
 from go3d_training.export import (
     DEFAULT_SEED,
     ERROR_EXIT_CODE,
@@ -52,11 +62,7 @@ from go3d_training.store import (
 )
 from go3d_training.symmetry import SYMMETRIES, augment
 
-TRAINING_SIZES = (5, 7, 9)
-DEFAULT_MODELS = Path("../models")
-DEFAULT_RECORDS = Path("../selfplay")
 DEFAULT_WINDOW = 2
-DEFAULT_EPOCHS = 10
 DEFAULT_BATCH_SIZE = 256
 DEFAULT_LEARNING_RATE = 1e-3
 # the share of the games held out of training to measure each epoch on, and the share of the
@@ -70,8 +76,6 @@ DEFAULT_KOMI_STEP = 1
 # On size 9 the held-out loss was lowest after the first epoch and rose over the other nine.
 DEFAULT_PATIENCE = 2
 WEIGHT_DECAY = 1e-4
-CUDA = "cuda"
-CPU = "cpu"
 PROGRAM = "train-generation"
 
 

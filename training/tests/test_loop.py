@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -8,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from test_state import FakeS3
 
 from go3d_training.loop import (
     DEFAULT_PARALLEL,
@@ -34,6 +36,8 @@ from go3d_training.loop import (
     run_command,
     run_id,
     run_loop,
+    run_with_state,
+    stamped,
 )
 from go3d_training.store import (
     MODEL_FILE_NAME,
@@ -46,6 +50,18 @@ from go3d_training.store import (
 
 SIZE = 5
 GAMES = 4
+# the time in front of each line of the loop's output
+TIMED = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (.*)")
+
+
+def untimed(text: str) -> list[str]:
+    """The lines of the loop's output without their times; each line must have one."""
+    lines = []
+    for line in text.splitlines():
+        timed = TIMED.fullmatch(line)
+        assert timed, f"a line without its time: {line!r}"
+        lines.append(timed.group(1))
+    return lines
 
 
 @pytest.fixture
@@ -246,6 +262,35 @@ def test_training_command_runs_train_generation(options):
     ]
 
 
+LAUNCHER = "/opt/go3d/go-3/engine/target/universal/stage/bin/go-3d-engine"
+
+
+@pytest.mark.parametrize(
+    ("step", "main_class"),
+    [
+        (SelfPlayStep(0, 2), "SelfPlay"),
+        (MatchStep(1, 3), "Match"),
+        (PublishStep(1, "go3d-models"), "PublishModels"),
+    ],
+)
+def test_the_engine_launcher_runs_the_jvm_steps_without_sbt(options, step, main_class):
+    launched = LoopOptions(**{**vars(options), "engine": LAUNCHER})
+    run = command(step, launched)
+    through_sbt = command(step, options)
+    assert run.cwd == options.repository
+    assert run.args[:4] == [LAUNCHER, "-main", f"go3d.engine.{main_class}", "--"]
+    # the same arguments as through sbt
+    assert run.args[4:] == through_sbt.args[1].split()[2:]
+    assert "sbt" not in run.args
+
+
+def test_without_the_engine_launcher_the_jvm_steps_run_through_sbt():
+    arguments = option_parser().parse_args(["--size", "5", "--promotions", "1"])
+    assert arguments.engine is None
+    parsed = parse_loop_options(["--size", "5", "--promotions", "1", "--engine", LAUNCHER])
+    assert parsed.engine == LAUNCHER
+
+
 def test_path_with_a_space_is_refused_for_sbt(options, tmp_path):
     spaced = LoopOptions(size=SIZE, promotions=1, models=tmp_path / "my models")
     with pytest.raises(LoopError, match="space"):
@@ -344,9 +389,95 @@ def test_main_passes_the_bucket_to_the_loop(options, capsys):
     add_records(options, 0, GAMES)
     steps = FakeSteps(options, [True])
     extra = ["--match-games", "4", "--threshold", "2", "--bucket", "go3d-models"]
-    main(args(options, *extra), steps)
+    main(args(options, *extra), steps, FakeS3())
     assert steps.steps[-1] == PublishStep(1, "go3d-models")
     assert "publish of generation 1 to s3://go3d-models took " in capsys.readouterr().out
+
+
+class SyncedSteps(FakeSteps):
+    """FakeSteps that note, in `events`, each step and each sync of the state (`aws`)."""
+
+    def __init__(self, options: LoopOptions, outcomes: list[bool], s3: FakeS3) -> None:
+        super().__init__(options, outcomes)
+        self.events: list[str] = []
+        self.s3 = s3
+
+    def aws(self, arguments, timeout=None) -> str:
+        if arguments[:2] == ["s3", "sync"]:
+            self.events.append("push" if arguments[-1].startswith("s3://") else "pull")
+        return self.s3(arguments, timeout)
+
+    def __call__(self, command: Command) -> int:
+        self.events.append(type(command.step).__name__)
+        return super().__call__(command)
+
+
+def test_a_loop_with_a_bucket_pulls_first_and_pushes_after_every_step_and_at_the_end(options):
+    s3 = FakeS3()
+    s3.objects[f"s3://go3d-models/training/state/{SIZE}/selfplay/0/000000.json"] = "{}"
+    steps = SyncedSteps(options, [True], s3)
+    extra = ["--match-games", "4", "--threshold", "2", "--bucket", "go3d-models"]
+    main(args(options, *extra), steps, steps.aws)
+    # the pulled record counts: the batch plays the other GAMES - 1
+    assert len(list(record_dir(options.records, SIZE, 0).glob("*.json"))) == GAMES
+    # the two match logs, the generations, the records and the store
+    pulls, pushes = ["pull"] * 5, ["push"] * 2
+    assert steps.events == [
+        *pulls,
+        *("SelfPlayStep", *pushes, "TrainStep", *pushes, "MatchStep", *pushes),
+        *("PublishStep", *pushes, *pushes),
+    ]
+    state = f"s3://go3d-models/training/state/{SIZE}"
+    assert f"{state}/models/1/model.onnx" in s3.objects
+    assert f"{state}/selfplay/0/000003.json" in s3.objects
+    assert "state: 1 self-play records, 0 interrupted matches" in log_path(options).read_text()
+
+
+def test_a_loop_on_a_host_that_syncs_the_state_only_publishes(options):
+    s3 = FakeS3()
+    steps = SyncedSteps(options, [True], s3)
+    extra = ["--match-games", "4", "--threshold", "2", "--bucket", "go3d-models"]
+    main(args(options, *extra, "--host-syncs-state"), steps, steps.aws)
+    assert steps.events == ["SelfPlayStep", "TrainStep", "MatchStep", "PublishStep"]
+    assert s3.calls == []
+
+
+def test_the_engine_launcher_is_taken_as_an_absolute_path(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    parsed = parse_loop_options(["--size", "5", "--promotions", "1", "--engine", "bin/engine"])
+    assert parsed.engine == str(tmp_path / "bin" / "engine")
+
+
+def test_a_loop_whose_state_cannot_be_pulled_ends_before_its_first_step(options, capsys):
+    s3 = FakeS3()
+    s3.failing.add("list-objects-v2")
+    steps = FakeSteps(options, [True])
+    with pytest.raises(SystemExit) as exit_info:
+        main(args(options, "--bucket", "go3d-models"), steps, s3)
+    assert exit_info.value.code == 1
+    assert steps.steps == []
+    assert (
+        "the state cannot be pulled: aws s3api list-objects-v2: AccessDenied"
+        in capsys.readouterr().err
+    )
+    assert not [call for call in s3.calls if "--delete" in call]
+
+
+def test_a_stopped_loop_with_a_bucket_pushes_its_state(options):
+    s3 = FakeS3()
+    first = FakeSteps(options, [True], interrupt_at=0)
+    with pytest.raises(KeyboardInterrupt):
+        run_with_state(with_bucket(options), first, LoopOutput(), s3)
+    # half the batch reached the state
+    state = f"s3://go3d-models/training/state/{SIZE}/selfplay/0/"
+    assert len([uri for uri in s3.objects if uri.startswith(state)]) == GAMES // 2
+
+
+def test_every_line_has_the_time_in_front():
+    at = datetime(2026, 12, 18, 17, 0, 0, tzinfo=UTC)
+    expected = "2026-12-18T17:00:00Z promotion-loop: x\n2026-12-18T17:00:00Z y"
+    assert stamped("promotion-loop: x\ny", at) == expected
+    assert stamped("", at) == ""
 
 
 def test_rejections_in_a_row_stop_the_loop_with_the_last_match(options):
@@ -517,11 +648,12 @@ def test_main_writes_its_lines_to_the_run_log_as_well(options, capsys):
     out = capsys.readouterr().out
     log = log_path(options).read_text()
     assert log == out
-    first, *_, last = log.splitlines()
+    first, *_, last = untimed(log)
     assert first.startswith(f"promotion-loop: pid {os.getpid()} started at ")
     assert first.endswith(": " + " ".join(args(options, "--match-games", "4", "--threshold", "2")))
     assert "promotion-loop: training of candidate 1 took " in log
     assert last == "promotion-loop: 1 promoted, generation 1 is the latest"
+    assert untimed(log)
 
 
 def test_main_writes_its_error_to_the_run_log(options, capsys):
@@ -529,7 +661,7 @@ def test_main_writes_its_error_to_the_run_log(options, capsys):
     with pytest.raises(SystemExit):
         main(args(options, "--match-games", "4", "--threshold", "2"), lambda command: 3)
     assert "failed with exit code 3" in capsys.readouterr().err
-    assert log_path(options).read_text().splitlines()[-1].startswith("promotion-loop: error: ")
+    assert untimed(log_path(options).read_text())[-1].startswith("promotion-loop: error: ")
 
 
 def test_run_log_defaults_to_the_runs_directory_of_the_repository(options, monkeypatch):
@@ -561,7 +693,7 @@ def test_a_step_writes_unbuffered_into_the_run_log(tmp_path):
     step = Command(TrainStep(1), [sys.executable, "-c", script], None)
     with (tmp_path / "run.log").open("a") as log:
         assert run_command(step, LoopOutput(log)) == 0
-    assert (tmp_path / "run.log").read_text() == "1\n"
+    assert untimed((tmp_path / "run.log").read_text()) == ["1"]
 
 
 def test_a_failing_step_returns_its_exit_code_through_the_run_log(tmp_path):
@@ -574,10 +706,9 @@ def test_output_to_the_run_log_goes_there_once(tmp_path, monkeypatch):
     path = tmp_path / "run.log"
     with path.open("a") as stdout, path.open("a") as log:
         monkeypatch.setattr(sys, "stdout", stdout)
-        output = LoopOutput(log)
+        output = LoopOutput(log, lambda: datetime(2026, 12, 18, 17, 0, 0, tzinfo=UTC))
         output.line("once")
-        assert not output.captures
-    assert path.read_text() == "once\n"
+    assert path.read_text() == "2026-12-18T17:00:00Z once\n"
 
 
 def test_loop_options_are_parsed_without_exiting():
@@ -602,10 +733,11 @@ def start_sleeping_loop(options: LoopOptions, **popen) -> tuple[subprocess.Popen
     )
     log = log_path(options)
     started = time.monotonic()
-    while not (log.is_file() and "\nstep " in log.read_text()):
+    while not (log.is_file() and "Z step " in log.read_text()):
         assert time.monotonic() - started < 60, "the step did not start"
         time.sleep(0.1)
-    [pid] = [line.split()[1] for line in log.read_text().splitlines() if line.startswith("step ")]
+    lines = untimed(log.read_text())
+    [pid] = [line.split()[1] for line in lines if line.startswith("step ")]
     return process, int(pid)
 
 
@@ -622,7 +754,7 @@ def test_term_to_the_process_group_stops_the_step_and_the_loop_with_a_last_line(
     process, step = start_sleeping_loop(options, start_new_session=True)
     os.killpg(process.pid, signal.SIGTERM)
     assert process.wait(timeout=30) == STOPPED_EXIT_CODE
-    lines = log_path(options).read_text().splitlines()
+    lines = untimed(log_path(options).read_text())
     assert lines[-1] == "promotion-loop: stopped by TERM: the next run goes on from here"
     assert "promotion-loop: self-play of generation 0, batch 1: " in "\n".join(lines)
     assert ended(step)
@@ -651,6 +783,6 @@ def test_ctrl_c_stops_the_step_and_the_loop_with_a_last_line(options):
     process, step = start_sleeping_loop(options)
     process.send_signal(signal.SIGINT)
     assert process.wait(timeout=30) == INTERRUPTED_EXIT_CODE
-    lines = log_path(options).read_text().splitlines()
+    lines = untimed(log_path(options).read_text())
     assert lines[-1] == "promotion-loop: stopped by Ctrl-C: the next run goes on from here"
     assert ended(step)
