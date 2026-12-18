@@ -22,6 +22,8 @@ PLANE_OPPONENT = 1
 PLANE_BLACK_TO_MOVE = 2
 PLANE_MOVES_PLAYED = 3
 PLANE_PREVIOUS_PASS = 4
+# the planes of the stones, the player to move's and the opponent's, come first
+STONE_PLANES = 2
 
 Point = tuple[int, int, int]
 
@@ -98,20 +100,46 @@ def encode(
     `moves_played` counts every move so far, passes included, as `Game.moves` does; the player
     to move follows from it. `previous_pass` says whether the last of those moves was a pass.
     """
+    stones = encode_stones(size, black, white, moves_played)[np.newaxis]
+    planes: np.ndarray = expand(stones, np.array([moves_played]), np.array([previous_pass]))[0]
+    return planes
+
+
+def encode_stones(
+    size: int, black: Iterable[Point], white: Iterable[Point], moves_played: int
+) -> np.ndarray:
+    """The two stone planes of `encode`, the player to move's and the opponent's, as uint8
+    `[2, size, size, size]`: the only planes that vary over the board, so training keeps these
+    and `expand`s the rest batch by batch."""
     validate_size(size)
     to_move = player_to_move(moves_played)
     stones = {Color.BLACK: list(black), Color.WHITE: list(white)}
-    planes = np.zeros((INPUT_PLANES, size, size, size), dtype=np.float32)
+    planes = np.zeros((STONE_PLANES, size, size, size), dtype=np.uint8)
     _place(planes[PLANE_PLAYER_TO_MOVE], stones[to_move], size)
     _place(planes[PLANE_OPPONENT], stones[to_move.opponent()], size)
-    planes[PLANE_BLACK_TO_MOVE] = 1.0 if to_move is Color.BLACK else 0.0
-    planes[PLANE_MOVES_PLAYED] = moves_played / point_count(size)
-    planes[PLANE_PREVIOUS_PASS] = 1.0 if previous_pass else 0.0
     return planes
+
+
+def expand(stones: np.ndarray, moves_played: np.ndarray, previous_pass: np.ndarray) -> np.ndarray:
+    """The input planes `[n, 5, s, s, s]`, float32, of `n` positions from their `encode_stones`
+    `[n, 2, s, s, s]`, their moves played and whether the move before was a pass, each `[n]`."""
+    count, size = len(stones), stones.shape[-1]
+    black = [player_to_move(int(moves)) is Color.BLACK for moves in moves_played]
+    planes = np.empty((count, INPUT_PLANES, size, size, size), dtype=np.float32)
+    planes[:, :STONE_PLANES] = stones
+    planes[:, PLANE_BLACK_TO_MOVE] = _per_position(np.array(black))
+    planes[:, PLANE_MOVES_PLAYED] = _per_position(np.asarray(moves_played) / point_count(size))
+    planes[:, PLANE_PREVIOUS_PASS] = _per_position(np.asarray(previous_pass))
+    return planes
+
+
+def _per_position(values: np.ndarray) -> np.ndarray:
+    """`values` `[n]` as `[n, 1, 1, 1]`, to fill one plane of each of `n` positions."""
+    return values.astype(np.float64)[:, np.newaxis, np.newaxis, np.newaxis]
 
 
 def _place(plane: np.ndarray, points: list[Point], size: int) -> None:
     for point in points:
         _check_point(point, size)
         x, y, z = point
-        plane[x - 1, y - 1, z - 1] = 1.0
+        plane[x - 1, y - 1, z - 1] = 1

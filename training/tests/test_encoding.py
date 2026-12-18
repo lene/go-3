@@ -63,6 +63,15 @@ def test_white_to_move_after_an_odd_move_count():
     np.testing.assert_allclose(planes[PLANE_MOVES_PLAYED], 3 / 125)
 
 
+@pytest.mark.parametrize("moves", [0, 1, 2, 3, 7, 124, 125, 301])
+def test_moves_played_is_the_float32_of_the_exact_fraction(moves):
+    """Bit for bit, as the JVM engine builds it: the float64 fraction rounded once to float32."""
+    planes = encode(5, [], [], moves, moves % 3 == 1)
+    assert planes.dtype == np.float32
+    assert (planes[PLANE_MOVES_PLAYED] == np.float32(moves / 125)).all()
+    assert (planes[PLANE_PREVIOUS_PASS] == (moves % 3 == 1)).all()
+
+
 @pytest.mark.parametrize("moves, color", [(0, Color.BLACK), (1, Color.WHITE), (2, Color.BLACK)])
 def test_player_to_move(moves, color):
     assert player_to_move(moves) is color
