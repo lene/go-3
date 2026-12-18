@@ -3,6 +3,7 @@
   import { Api, errorText } from "../lib/api";
   import { price, score, time } from "../lib/format";
   import type { Prices } from "../lib/types";
+  import Help from "./Help.svelte";
 
   interface Props {
     api: Api;
@@ -32,6 +33,13 @@
 
 <section>
   <h2>Spot prices</h2>
+  <Help panel="spot prices">
+    <p>
+      The cheapest GPU spot offers of the regions of the stack, of the last survey: their price
+      and AWS's placement score of their zone, 1 to 10, which ranks offers of one price. Refresh
+      surveys the regions again; a survey that fails keeps the last list.
+    </p>
+  </Help>
   <button onclick={() => load(true)} disabled={busy}>refresh</button>
   {#if busy}<span class="muted">surveying the regions…</span>{/if}
   {#if error}<p class="error">{error}</p>{/if}

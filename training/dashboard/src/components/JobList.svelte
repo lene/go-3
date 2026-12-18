@@ -1,6 +1,7 @@
 <script lang="ts">
   import { canCancel, time, usd } from "../lib/format";
   import type { Job } from "../lib/types";
+  import Help from "./Help.svelte";
 
   interface Props {
     jobs: Job[];
@@ -16,6 +17,14 @@
 {#if jobs.length || error || queueError || cancelError}
   <section>
     <h2>Launches</h2>
+    <Help panel="launches">
+      <p>
+        The launches and relaunches of this dashboard, newest first, with the lines cloud.py
+        reported, and the launches that wait in the bucket's queue for their size's host to end.
+        Every dashboard shows the queue and can cancel a waiting launch; its watcher starts the
+        oldest one of a size once the size is free.
+      </p>
+    </Help>
     {#if error}<p class="error">{error}</p>{/if}
     {#if queueError}<p class="error">queue: {queueError}</p>{/if}
     {#if cancelError}<p class="error">cancel: {cancelError}</p>{/if}

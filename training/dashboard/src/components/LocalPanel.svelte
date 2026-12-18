@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Api, errorText } from "../lib/api";
   import type { Defaults } from "../lib/types";
+  import Help from "./Help.svelte";
 
   interface Props {
     api: Api;
@@ -29,6 +30,13 @@
 
 <section>
   <h2>Start a local run</h2>
+  <Help panel="starting a local run">
+    <p>
+      promotion-loop on this machine, its log in runs/, with the model bucket: it goes on from the
+      size's state there, pushes its own and publishes its promotions. Refused while a cloud run of
+      the size runs. A stop sends TERM, and the next run goes on.
+    </p>
+  </Help>
   <p>
     <label>
       size
@@ -40,11 +48,6 @@
     </label>
   </p>
   <p><label>loop arguments <input class="args" bind:value={loopArgs} /></label></p>
-  <p class="muted">
-    promotion-loop on this machine, its log in runs/, with the model bucket: it goes on from the
-    size's state there, pushes its own and publishes its promotions. Refused while a cloud run of
-    the size runs. A stop sends TERM, and the next run goes on.
-  </p>
   <button onclick={start}>start</button>
   {#if error}<p class="error">{error}</p>{/if}
   {#if started}<p>started {started}</p>{/if}

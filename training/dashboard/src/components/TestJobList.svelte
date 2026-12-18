@@ -2,6 +2,7 @@
   import { jobResult } from "../lib/evaluation";
   import { isActive } from "../lib/format";
   import type { TestsView } from "../lib/types";
+  import Help from "./Help.svelte";
 
   interface Props {
     view: TestsView | null;
@@ -15,6 +16,12 @@
 {#if view?.jobs.length || error}
   <section>
     <h2>Test matches</h2>
+    <Help panel="test matches">
+      <p>
+        The test matches of this dashboard, newest first, with their result so far; a running one
+        can be stopped. A match on a server lists its games, each with the command that replays it.
+      </p>
+    </Help>
     {#if error}<p class="error">{error}</p>{/if}
     {#each view?.jobs ?? [] as job (job.job_id)}
       {#if isActive(job)}
