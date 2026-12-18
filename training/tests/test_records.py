@@ -74,10 +74,10 @@ def test_one_sample_per_move_from_the_replayed_position(fixture_record_path):
     result = samples(record, record.komi)
     moves = len(data["game"]["moves"])
     assert len(result) == moves
-    assert result.planes.shape == (moves, 5, SIZE, SIZE, SIZE)
+    assert result.planes().shape == (moves, 5, SIZE, SIZE, SIZE)
     assert result.policies.shape == (moves, 126)
     assert result.policies.dtype == np.float32
-    np.testing.assert_array_equal(result.planes, np.stack(replayed_planes(data)))
+    np.testing.assert_array_equal(result.planes(), np.stack(replayed_planes(data)))
     np.testing.assert_allclose(result.policies, visit_shares(data), atol=1e-7)
 
 
@@ -85,7 +85,7 @@ def test_version_1_record_gives_its_stored_policies(fixture_v1_record_path):
     data = raw(fixture_v1_record_path)
     assert data["contract_version"] == 1
     result = samples(load_record(fixture_v1_record_path, SIZE, 0), data["komi"])
-    np.testing.assert_array_equal(result.planes, np.stack(replayed_planes(data)))
+    np.testing.assert_array_equal(result.planes(), np.stack(replayed_planes(data)))
     np.testing.assert_allclose(result.policies, np.array(data["policies"]), atol=1e-7)
 
 
@@ -99,7 +99,7 @@ def test_both_versions_of_a_game_give_the_same_samples(fixture_record_path, fixt
     v1 = load_record(fixture_v1_record_path, SIZE, 0)
     for komi in (v1.komi, v1.margin + 0.5):
         from_visits, from_policies = samples(v2, komi), samples(v1, komi)
-        np.testing.assert_array_equal(from_visits.planes, from_policies.planes)
+        np.testing.assert_array_equal(from_visits.planes(), from_policies.planes())
         np.testing.assert_array_equal(from_visits.policies, from_policies.policies)
         np.testing.assert_array_equal(from_visits.values, from_policies.values)
 
@@ -158,7 +158,8 @@ def test_all_samples_concatenates_in_order_and_empties_the_records(
     both = all_samples(records, long.komi)
     parts = [samples(record, long.komi) for record in (long, short, long)]
     assert records == []
-    for field in ("planes", "policies", "values"):
+    assert both.stones.dtype == np.uint8
+    for field in ("stones", "moves_played", "previous_pass", "policies", "values"):
         expected = np.concatenate([getattr(part, field) for part in parts])
         np.testing.assert_array_equal(getattr(both, field), expected)
         assert getattr(both, field).dtype == expected.dtype

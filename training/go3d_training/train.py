@@ -191,7 +191,7 @@ def _epoch(
     for start in range(0, count, batch_size):
         batch = order[start : start + batch_size]
         planes, policies = augment(
-            samples.planes[batch], samples.policies[batch], symmetries[batch]
+            samples.planes(batch), samples.policies[batch], symmetries[batch]
         )
         policy_loss, value_loss = losses(
             network,
