@@ -229,8 +229,13 @@ variable "training_sizes" {
   default     = [5, 7, 9, 11, 13]
 
   validation {
-    condition     = length(var.training_sizes) > 0 && alltrue([for size in var.training_sizes : size >= 3 && size <= 25 && size % 2 == 1])
-    error_message = "training_sizes must be odd board sizes from 3 to 25."
+    condition     = length(var.training_sizes) > 0 && length(distinct(var.training_sizes)) == length(var.training_sizes)
+    error_message = "training_sizes must name at least one size, each once."
+  }
+
+  validation {
+    condition     = alltrue([for size in var.training_sizes : contains([5, 7, 9, 11, 13], size)])
+    error_message = "training_sizes must be training sizes: 5, 7, 9, 11 or 13."
   }
 }
 

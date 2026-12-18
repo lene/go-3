@@ -1,14 +1,16 @@
 <script lang="ts">
   import { Api, errorText } from "../lib/api";
+  import { missingSizesText } from "../lib/defaults";
   import type { Defaults } from "../lib/types";
 
   interface Props {
     api: Api;
     defaults: Defaults | null;
+    defaultsError: string | null;
     onstarted: () => void;
   }
 
-  let { api, defaults, onstarted }: Props = $props();
+  let { api, defaults, defaultsError, onstarted }: Props = $props();
   let size = $state(5);
   let loopArgs = $state("--promotions 1");
   let error = $state<string | null>(null);
@@ -39,7 +41,7 @@
           {/each}
         </select>
       {:else}
-        <span class="muted">loading the sizes…</span>
+        <span class={defaultsError ? "error" : "muted"}>{missingSizesText(defaultsError)}</span>
       {/if}
     </label>
   </p>

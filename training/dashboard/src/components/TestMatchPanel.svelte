@@ -8,16 +8,18 @@
     strategies,
     testProblem,
   } from "../lib/evaluation";
+  import { missingSizesText } from "../lib/defaults";
   import type { Defaults, GenerationsView, Played, TestForm } from "../lib/types";
 
   interface Props {
     api: Api;
     defaults: Defaults | null;
+    defaultsError: string | null;
     generations: GenerationsView | null;
     onstarted: () => void;
   }
 
-  let { api, defaults, generations, onstarted }: Props = $props();
+  let { api, defaults, defaultsError, generations, onstarted }: Props = $props();
   let size = $state(5);
   let generation = $state(0);
   let against = $state<"bot" | "generation">("bot");
@@ -102,7 +104,7 @@
           {/each}
         </select>
       {:else}
-        <span class="muted">loading the sizes…</span>
+        <span class={defaultsError ? "error" : "muted"}>{missingSizesText(defaultsError)}</span>
       {/if}
     </label>
     <label>

@@ -5,6 +5,7 @@ import json
 import shlex
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -30,7 +31,7 @@ from go3d_training.generation_zero import (
     GenerationZero,
     run_streamed,
 )
-from go3d_training.store import model_path
+from go3d_training.store import checkpoint_path, generation_dir, model_path
 
 PUBLISH_FAILURE = "software.amazon.awssdk.services.s3.model.S3Exception: Access Denied"
 
@@ -53,6 +54,7 @@ class FakeSteps:
         cwd: Path,
         environment: Mapping[str, str],
         line: Callable[[str], None],
+        limit: float,
     ) -> int:
         self.commands.append(list(command))
         self.directories.append(cwd)
@@ -64,6 +66,7 @@ class FakeSteps:
             path = model_path(self.models, size, 0)
             path.parent.mkdir(parents=True)
             path.write_text("model")
+            checkpoint_path(self.models, size, 0).write_text("checkpoint")
             line(f"wrote {path}")
             return 0
         if self.publish_fails:
@@ -214,7 +217,7 @@ def test_a_failed_publish_keeps_the_export_and_the_next_try_only_publishes(
 
 
 def test_a_failed_export_publishes_nothing(board, aws, config) -> None:
-    def failing(command, cwd, environment, line) -> int:
+    def failing(command, cwd, environment, line, limit) -> int:
         line("export-generation: error: the model store is not writable")
         return 2
 
@@ -275,14 +278,15 @@ def test_a_step_streams_its_output_lines_and_gives_its_exit_code(tmp_path) -> No
     lines: list[str] = []
     # a Python step's lines come as it writes them, not when its buffer is full
     script = "import os, sys; print('out'); print(os.environ['ZERO'], file=sys.stderr); sys.exit(3)"
-    code = run_streamed([sys.executable, "-c", script], tmp_path, {"ZERO": "zero"}, lines.append)
+    command = [sys.executable, "-c", script]
+    code = run_streamed(command, tmp_path, {"ZERO": "zero"}, lines.append, 60)
     assert (code, lines) == (3, ["out", "zero"])
 
 
 def test_the_export_runs_in_the_training_directory(tmp_path) -> None:
     calls: list[Path] = []
 
-    def record(command, cwd, environment, line) -> int:
+    def record(command, cwd, environment, line, limit) -> int:
         calls.append(cwd)
         return 0
 
@@ -291,3 +295,69 @@ def test_the_export_runs_in_the_training_directory(tmp_path) -> None:
     )
     creator.create(5, BUCKET, lambda text: None)
     assert calls == [tmp_path / "training", tmp_path]
+
+
+SLEEPS = f"{sys.executable} -c 'import time; time.sleep(60)'"
+
+
+def test_a_step_that_outlives_its_limit_is_killed_and_fails_the_job(tmp_path) -> None:
+    models = tmp_path / "models"
+    for path in (model_path(models, 5, 0), checkpoint_path(models, 5, 0)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("model")
+    # an sbt that never ends, as one waiting for its boot lock
+    creator = GenerationZero(models, tmp_path, SLEEPS, {}, tmp_path, limit_seconds=0.5)
+    started = time.monotonic()
+    with pytest.raises(DashboardError, match=r"PublishModels did not end within 0\.5 s"):
+        creator.create(5, BUCKET, lambda text: None)
+    assert time.monotonic() - started < 30
+
+
+def test_a_store_path_that_sbt_cannot_pass_fails_before_any_step(tmp_path) -> None:
+    calls: list[list[str]] = []
+
+    def record(command, cwd, environment, line, limit) -> int:
+        calls.append(list(command))
+        return 0
+
+    creator = GenerationZero(tmp_path / "my models", tmp_path, "sbt", {}, tmp_path, record)
+    with pytest.raises(DashboardError, match="has a space"):
+        creator.create(5, BUCKET, lambda text: None)
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("written", "missing"),
+    [([], "model.onnx and model.pt"), (["model.onnx"], "model.pt"), (["model.pt"], "model.onnx")],
+)
+def test_an_incomplete_local_generation_zero_is_refused(tmp_path, written, missing) -> None:
+    # as an export killed midway leaves it: the export would refuse the directory for good, and a
+    # model without its checkpoint is no generation that training can go on from
+    models = tmp_path / "models"
+    directory = generation_dir(models, 11, 0)
+    directory.mkdir(parents=True)
+    for name in written:
+        (directory / name).write_text("x")
+    calls: list[list[str]] = []
+
+    def record(command, cwd, environment, line, limit) -> int:
+        calls.append(list(command))
+        return 0
+
+    creator = GenerationZero(models, tmp_path, "sbt", {}, tmp_path, record)
+    with pytest.raises(DashboardError, match=f"{directory} is an incomplete generation 0") as error:
+        creator.create(11, BUCKET, lambda text: None)
+    assert f"without {missing}: remove it" in str(error.value)
+    assert calls == []
+
+
+def test_the_export_command_writes_generation_zero(tmp_path) -> None:
+    # the module the job runs, run as the job runs it: without its main guard it would exit 0
+    # and write nothing
+    training = Path(__file__).resolve().parents[1]
+    creator = GenerationZero(tmp_path / "models", tmp_path, "sbt", {}, training)
+    lines: list[str] = []
+    code = run_streamed(creator.export_command(3), training, {}, lines.append, 300)
+    assert code == 0, lines
+    assert model_path(tmp_path / "models", 3, 0).is_file()
+    assert checkpoint_path(tmp_path / "models", 3, 0).is_file()

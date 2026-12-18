@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { Api, errorText } from "./lib/api";
+  import { NO_DEFAULTS, loadDefaults } from "./lib/defaults";
   import { generationZeroEnded } from "./lib/evaluation";
   import { MAX_RELAUNCHES, isActive } from "./lib/format";
   import type {
@@ -33,7 +34,9 @@
   let month = $state<Month | null>(null);
   let jobs = $state<Job[]>([]);
   let queueError = $state<string | null>(null);
-  let defaults = $state<Defaults | null>(null);
+  let defaultsState = $state(NO_DEFAULTS);
+  const defaults = $derived<Defaults | null>(defaultsState.defaults);
+  const defaultsError = $derived(defaultsState.error);
   let generations = $state<GenerationsView | null>(null);
   let tests = $state<TestsView | null>(null);
   let errors = $state<Record<string, string | null>>({});
@@ -68,7 +71,13 @@
     return load("tests", () => api.tests(), (value) => (tests = value));
   }
 
+  // the sizes are in the defaults only: asked again on each refresh until they have come
+  async function refreshDefaults() {
+    defaultsState = await loadDefaults(defaultsState, () => api.defaults());
+  }
+
   function refresh() {
+    refreshDefaults();
     refreshRuns();
     refreshJobs();
     refreshGenerations();
@@ -104,7 +113,6 @@
 
   onMount(() => {
     refresh();
-    load("defaults", () => api.defaults(), (value) => (defaults = value));
     const timer = setInterval(refresh, POLL_MS);
     const jobTimer = setInterval(() => {
       if (jobs.some(isActive)) refreshJobs();
@@ -157,8 +165,8 @@
   />
 
   <div class="row">
-    <LaunchPanel {api} {defaults} onqueued={refreshJobs} />
-    <LocalPanel {api} {defaults} onstarted={refreshRuns} />
+    <LaunchPanel {api} {defaults} {defaultsError} onqueued={refreshJobs} />
+    <LocalPanel {api} {defaults} {defaultsError} onstarted={refreshRuns} />
   </div>
 
   <GenerationsPanel
@@ -169,7 +177,7 @@
     onqueued={refreshJobs}
   />
 
-  <TestMatchPanel {api} {defaults} {generations} onstarted={refreshTests} />
+  <TestMatchPanel {api} {defaults} {defaultsError} {generations} onstarted={refreshTests} />
 
   <TestJobList view={tests} error={errors.tests ?? null} onstop={stopTest} />
 

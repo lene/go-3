@@ -855,17 +855,17 @@ What the page does, through `cloud.py`:
   when the termination schedule has ended its host; a run whose host is gone without a last line
   counts its reservation until then. A run is settled in the ledger of the month it was launched.
 
-The generations panel lists, per training size, every promoted generation of the local store and
-of the bucket (`<size>/<g>/`), and where it is: its promotion match (the candidate's wins, the games and
-the attempt) and its rejected attempts, from the match logs of the store, the bucket and the cloud
-state; the losses of the last training epoch, the records and the komi from its `training.json`
-(the komi of generation 0 from its model; "—" where there is none); its test matches; and its
-rating. The rating is a Bradley–Terry fit on the Elo scale, made again on every refresh, over
-every game of the match logs and the test logs: the players are the generations, the bots (each
-list of strategies is one) and the rejected candidates (each a network of its own, so their games
-do not move the generations), generation 0 is 0, and each pair that met counts one virtual drawn
-game, so that a sweep has a finite rating. A player without a game linking it to generation 0 has
-none.
+The generations panel lists, per training size, every promoted generation of the local store and of
+the bucket (`<size>/<g>/`), and where it is: its promotion match (the candidate's wins, the games
+and the attempt) and its rejected attempts, from the match logs of the store, the bucket and the
+cloud state; the losses of the last training epoch, the records and the komi from its
+`training.json` (the komi of generation 0 from its model; "—" where there is none); its test
+matches; and its rating. The rating is a Bradley–Terry fit on the Elo scale, made again on every
+refresh, over every game of the match logs and the test logs: the players are the generations, the
+bots (each list of strategies is one) and the rejected candidates (each a network of its own, so
+their games do not move the generations), generation 0 is 0, and each pair that met counts one
+virtual drawn game, so that a sweep has a finite rating. A player without a game linking it to
+generation 0 has none.
 
 For a size without generation 0 in the bucket (as read; none is offered while the bucket cannot be
 read), the panel offers "create generation 0", `POST /api/generations/<size>/zero`. It is refused
@@ -876,10 +876,15 @@ the size is queued or running. Otherwise a job in the launches' list, with their
 contract's defaults (6 × 64, komi 4.5, seed 0), and then `go3d.engine.PublishModels --size S
 --bucket <model bucket>` in the checkout, with the dashboard's profile: through the engine's
 launcher if the checkout has staged it (`sbt engine/stage`), else through sbt. Both steps' lines
-show in the job, and a failure of either ends it with the step's output. A local generation 0 is
-never removed or overwritten: one that the local store has already, as after a failed publish, is
-published without an export by the next try. Once it is in the bucket, the size plans and launches
-like any other; a plan of a size without one is refused, naming "create generation 0".
+show in the job, and a failure of either ends it with the step's output; a step still running
+after 15 minutes (an sbt waiting for its boot lock) is killed and fails the job. The job runs on
+the launches' worker, one job at a time, so relaunches that fall due and queued launches whose
+size is free wait until it has ended, 30 minutes at most. A local generation 0 is never removed
+or overwritten: one that the local store has already, as after a failed publish, is published
+without an export by the next try, and one without its `model.onnx` or its `model.pt` (an export
+killed midway) is refused, naming its directory, until it is removed. Once it is in the bucket,
+the size plans and launches like any other; a plan of a size without one is refused, naming
+"create generation 0".
 
 A test match from the page plays a generation of the local store against bots or another local
 generation (the page offers only those), and appends its line to the test log, which the row and

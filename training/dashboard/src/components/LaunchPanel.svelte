@@ -13,15 +13,17 @@
     score,
     usd,
   } from "../lib/format";
+  import { missingSizesText } from "../lib/defaults";
   import type { Defaults, Plan } from "../lib/types";
 
   interface Props {
     api: Api;
     defaults: Defaults | null;
+    defaultsError: string | null;
     onqueued: () => void;
   }
 
-  let { api, defaults, onqueued }: Props = $props();
+  let { api, defaults, defaultsError, onqueued }: Props = $props();
   let commit = $state("");
   let size = $state(9);
   let hours = $state(18);
@@ -83,7 +85,7 @@
           {/each}
         </select>
       {:else}
-        <span class="muted">loading the sizes…</span>
+        <span class={defaultsError ? "error" : "muted"}>{missingSizesText(defaultsError)}</span>
       {/if}
     </label>
     <label>hours <input class="number" type="number" min="0" step="0.5" bind:value={hours} /></label>

@@ -1,11 +1,21 @@
 import { describe, expect, it } from "vitest";
 // the public status page, which Terraform uploads to the status bucket (status.tf)
 import template from "../../../../infra/terraform/go3d-readonly/status/index.html?raw";
+// the stack's variables, whose training_sizes default the page is uploaded with
+import variables from "../../../../infra/terraform/go3d-readonly/variables.tf?raw";
 
 // the template's placeholder of the training sizes, which status.tf fills in with jsonencode
 const SIZES_PLACEHOLDER = "$" + "{training_sizes}";
+/** The default of the variable training_sizes, which test_training_sizes.py pins to the list. */
+function defaultSizes(): number[] {
+  const found = /variable "training_sizes" \{[\s\S]*?default\s*=\s*(\[[^\]]*\])/.exec(variables);
+  if (found === null) throw new Error("variables.tf has no default of training_sizes");
+  return JSON.parse(found[1]) as number[];
+}
+
+const SIZES = defaultSizes();
 // the page as Terraform uploads it with the default of its variable training_sizes
-const page = template.replace(SIZES_PLACEHOLDER, JSON.stringify([5, 7, 9, 11, 13]));
+const page = template.replace(SIZES_PLACEHOLDER, JSON.stringify(SIZES));
 
 /** The element of the size cards, with the data-sizes that the page has. */
 function sizesElement(): Element {
@@ -72,7 +82,8 @@ describe("the status page", () => {
   it("takes its sizes from Terraform's template variable, outside its script", () => {
     expect(template).toContain(`data-sizes="${SIZES_PLACEHOLDER}"`);
     expect(inline("script")).not.toContain(SIZES_PLACEHOLDER);
-    expect(statusPage().sizesOf(sizesElement())).toEqual([5, 7, 9, 11, 13]);
+    expect(statusPage().sizesOf(sizesElement())).toEqual(SIZES);
+    expect(SIZES.length).toBeGreaterThan(0);
     // a page whose sizes are not a JSON list shows no size
     expect(statusPage().sizesOf({ innerHTML: "", dataset: { sizes: "5, 7" } })).toEqual([]);
     expect(statusPage().sizesOf({ innerHTML: "", dataset: { sizes: "{}" } })).toEqual([]);
@@ -158,9 +169,9 @@ describe("the status page", () => {
     const sizes = sizesElement();
     const month = { innerHTML: "" };
     await status.render(fetcher, sizes, month, NOW);
-    expect(asked.sort()).toEqual(["11.json", "13.json", "5.json", "7.json", "9.json", "month.json"]);
+    expect(asked.sort()).toEqual([...SIZES.map((size) => `${size}.json`), "month.json"].sort());
     const cards = sizes.innerHTML.split("</article>").filter((card) => card);
-    expect(cards).toHaveLength(5);
+    expect(cards).toHaveLength(SIZES.length);
     expect(cards[0]).toContain("self-play of generation 3, batch 2");
     for (const card of cards.slice(1)) expect(card).toContain("no data");
     expect(month.innerHTML).toContain("12.50 USD");
