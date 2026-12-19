@@ -115,7 +115,7 @@ object OnnxModel extends LazyLogging:
     if !Files.isRegularFile(path) then Failure(MoveEngineError(s"no model at $path"))
     else
       val environment = OrtEnvironment.getEnvironment()
-      session(environment, path, device)
+      session(environment, path, size, device)
         .recoverWith(error => Failure(MoveEngineError(s"model $path: ${error.getMessage}", error)))
         .flatMap { (session, used) =>
           Try(session.getMetadata.getCustomMetadata.asScala.toMap)
@@ -127,10 +127,33 @@ object OnnxModel extends LazyLogging:
             }
         }
 
+  /** `session` if it runs on an empty board of `size`, else its failure, with the session closed.
+    * The CUDA provider loads cuDNN only when it runs a convolution, so a session on a machine
+    * without it fails here, not in the first game.
+    */
+  private[engine] def probed(
+      environment: OrtEnvironment,
+      session: OrtSession,
+      size: Int
+  ): Try[OrtSession] =
+    Using
+      .Manager { use =>
+        val shape = Array[Long](1, Encoding.InputPlanes, size, size, size)
+        val board = FloatBuffer.wrap(Array.fill(shape.product.toInt)(0f))
+        val input = use(OnnxTensor.createTensor(environment, board, shape))
+        use(session.run(java.util.Map.of(InputName, input)))
+        session
+      }
+      .recoverWith { error =>
+        session.close()
+        Failure(error)
+      }
+
   /** A session of the model at `path` on `device`, or on the CPU if the CUDA provider fails. */
   private def session(
       environment: OrtEnvironment,
       path: Path,
+      size: Int,
       device: Device
   ): Try[(OrtSession, Device)] =
     def cpu = Try(environment.createSession(path.toString)).map(_ -> Device.Cpu)
@@ -139,8 +162,8 @@ object OnnxModel extends LazyLogging:
       case Device.Cuda =>
         Using(OrtSession.SessionOptions()) { options =>
           options.addCUDA()
-          environment.createSession(path.toString, options) -> Device.Cuda
-        }.recoverWith { error =>
+          environment.createSession(path.toString, options)
+        }.flatMap(probed(environment, _, size).map(_ -> Device.Cuda)).recoverWith { error =>
           val reason = error.getMessage
           logger.warn(s"the CUDA provider does not load, the model runs on the CPU: $reason")
           cpu

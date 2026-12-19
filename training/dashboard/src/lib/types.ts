@@ -36,6 +36,8 @@ export interface Run {
   running: boolean;
   stage: string | null;
   progress: Progress | null;
+  // when the current step began; null if the log has no time for it
+  stage_started: string | null;
   started: string | null;
   ended: string | null;
   elapsed_seconds: number | null;

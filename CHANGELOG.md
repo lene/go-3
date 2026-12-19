@@ -4,6 +4,48 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.101] - 2026-12-19
+
+### Added
+
+- `training-dashboard` builds its front end (`npm ci` once, then `npm run build`) at its start
+  if `training/dashboard/dist` is missing or older than its sources, so `uv run --project
+  training training-dashboard` from the checkout's root is all it takes. Without npm or after a
+  failed build it still starts and its page says that the front end is not built.
+- A run row's tooltip gives when the run started, since when its current step goes and about
+  when that ends at the step's pace so far (`stage_started` in the runs API), instead of the
+  run id.
+- The Test match panel says why a size has no generation to play and how one gets into the
+  local store: a local run of the size copies the bucket's, "create generation 0" makes an
+  untrained one.
+
+### Fixed
+
+- `OnnxModel.load` on `Device.Cuda` runs the model once on an empty board and falls back to
+  the CPU if that fails. The CUDA provider loads cuDNN only when it runs a convolution, so a
+  machine without `libcudnn` got a session that failed in its first game
+  (`TestSelfPlay.testCudaRunNamesTheDeviceOfTheModel`) instead of the documented fallback.
+
+### Changed
+
+- The dashboard's defaults for `--repository`, `--runs` and `--models` are the checkout's root,
+  its `runs/` and its `models/`, whatever directory it is started in. Started in `training/` or
+  `training/dashboard`, `..` was not the checkout and sbt failed with a launcher error
+  (`ClassCastException ... xsbti.FullReload`) in "create generation 0" of sizes 11 and 13; it
+  refuses a directory without `build.sbt` now. Run logs of a dashboard started in `training/`
+  are in `training/runs/`: pass `--runs training/runs`, or move them to `runs/`.
+- The "Month" panel is "Cloud budget this month" and adds up: what ended runs cost, what runs
+  not ended yet hold back (their reservations, the most they may cost), the two together
+  against the limit, and what is left. It no longer lists the sum of all reservations, which
+  included those of settled runs.
+- The loop options other than `--promotions`, and the text for any other option, are folded
+  under "advanced options" in the launch and the local form.
+- The folds of the page (help texts, advanced options, older generations, test logs, job logs)
+  keep the state the operator gave them across the 30 s refreshes, which closed them.
+- The Generations panel shows the latest five generations of a size, the older ones folded.
+- The runs list shows the two latest chains of each kind and size, also if both failed; it no
+  longer adds the latest successful one.
+
 ## [0.7.100] - 2026-12-19
 
 ### Added
@@ -268,6 +310,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.101]: https://github.com/lene/go-3/compare/0.7.100...0.7.101
 [0.7.100]: https://github.com/lene/go-3/compare/0.7.99...0.7.100
 [0.7.99]: https://github.com/lene/go-3/compare/0.7.98...0.7.99
 [0.7.98]: https://github.com/lene/go-3/compare/0.7.97...0.7.98

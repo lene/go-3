@@ -1,6 +1,7 @@
 <script lang="ts">
   import { jobResult } from "../lib/evaluation";
   import { isActive } from "../lib/format";
+  import { isOpen, remember } from "../lib/folds.svelte";
   import type { TestsView } from "../lib/types";
   import Help from "./Help.svelte";
 
@@ -27,7 +28,10 @@
       {#if isActive(job)}
         <button class="danger" onclick={() => onstop(job.job_id)}>stop</button>
       {/if}
-      <details open={isActive(job)}>
+      <details
+        open={isOpen(`test-${job.job_id}`, isActive(job))}
+        ontoggle={remember(`test-${job.job_id}`)}
+      >
         <summary>{job.description}: <strong>{job.state}</strong>, {jobResult(job)}</summary>
         {#if job.error}<pre class="error">{job.error}</pre>{/if}
         {#if job.games.length}

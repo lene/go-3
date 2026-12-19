@@ -2671,3 +2671,84 @@ def test_main_refuses_a_second_dashboard_on_the_same_runs(monkeypatch, tmp_path)
             dashboard_module.main(
                 ["--port", "0", "--runs", str(runs)], aws_factory=lambda p: BucketAws()
             )
+
+
+ensure_front_end = dashboard_module.ensure_front_end
+
+
+@pytest.fixture(autouse=True)
+def no_front_end_build(monkeypatch) -> None:
+    """main builds the front end of the checkout if it is stale: not in the tests."""
+    monkeypatch.setattr(dashboard_module, "ensure_front_end", lambda *args: None)
+
+
+def test_the_default_paths_do_not_depend_on_the_working_directory(monkeypatch, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+    args = dashboard_module._parser().parse_args([])
+    root = dashboard_module.REPOSITORY_ROOT
+    assert (args.repository, args.runs, args.models) == (root, root / "runs", root / "models")
+    assert (root / "build.sbt").is_file()
+
+
+def test_main_refuses_a_directory_that_is_not_the_checkout(tmp_path) -> None:
+    with pytest.raises(SystemExit, match="not the go-3 checkout"):
+        dashboard_module.main(["--repository", str(tmp_path), "--runs", str(tmp_path / "runs")])
+
+
+def make_front_end(tmp_path: Path, *, built: bool) -> Path:
+    front_end = tmp_path / "dashboard"
+    (front_end / "src").mkdir(parents=True)
+    (front_end / "src" / "App.svelte").write_text("app")
+    (front_end / "index.html").write_text("page")
+    if built:
+        (front_end / "dist").mkdir()
+        (front_end / "dist" / "index.html").write_text("built")
+        later = (front_end / "src" / "App.svelte").stat().st_mtime + 10
+        os.utime(front_end / "dist" / "index.html", (later, later))
+    return front_end
+
+
+def test_the_front_end_is_stale_if_missing_or_older_than_its_sources(tmp_path) -> None:
+    assert dashboard_module.front_end_stale(make_front_end(tmp_path / "a", built=False))
+    current = make_front_end(tmp_path / "b", built=True)
+    assert not dashboard_module.front_end_stale(current)
+    source = current / "src" / "App.svelte"
+    later = (current / "dist" / "index.html").stat().st_mtime + 10
+    os.utime(source, (later, later))
+    assert dashboard_module.front_end_stale(current)
+
+
+def test_ensure_front_end_installs_and_builds_a_missing_one(tmp_path, capsys) -> None:
+    ran: list[tuple[list[str], Path]] = []
+    front_end = make_front_end(tmp_path, built=False)
+    ensure_front_end(front_end, lambda command, cwd: ran.append((list(command), cwd)) or 0)
+    assert ran == [(["npm", "ci"], front_end), (["npm", "run", "build"], front_end)]
+    assert "building the front end" in capsys.readouterr().out
+
+
+def test_ensure_front_end_only_builds_with_installed_modules(tmp_path) -> None:
+    ran: list[list[str]] = []
+    front_end = make_front_end(tmp_path, built=False)
+    (front_end / "node_modules").mkdir()
+    ensure_front_end(front_end, lambda command, cwd: ran.append(list(command)) or 0)
+    assert ran == [["npm", "run", "build"]]
+
+
+def test_ensure_front_end_leaves_a_current_build_alone(tmp_path) -> None:
+    ensure_front_end(make_front_end(tmp_path, built=True), lambda command, cwd: pytest.fail())
+
+
+def test_ensure_front_end_goes_on_without_npm_or_after_a_failed_step(tmp_path, capsys) -> None:
+    def missing(command, cwd) -> int:
+        raise FileNotFoundError("npm")
+
+    ensure_front_end(make_front_end(tmp_path / "a", built=False), missing)
+    ran: list[list[str]] = []
+    ensure_front_end(
+        make_front_end(tmp_path / "b", built=False),
+        lambda command, cwd: ran.append(list(command)) or 1,
+    )
+    assert ran == [["npm", "ci"]]
+    output = capsys.readouterr().out
+    assert "cannot build the front end" in output
+    assert "npm ci exited with code 1" in output

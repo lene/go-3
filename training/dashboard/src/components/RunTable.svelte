@@ -8,7 +8,7 @@
   } from "../lib/chainfilter";
   import type { ChainFilter } from "../lib/chainfilter";
   import { attemptText, chains, earlierAttemptText, hidingChain } from "../lib/chains";
-  import { canStop, duration, progress, runLabel, stage, usd } from "../lib/format";
+  import { canStop, duration, progress, runLabel, runTooltip, stage, usd } from "../lib/format";
   import type { Chain } from "../lib/chains";
   import type { Run } from "../lib/types";
 
@@ -78,7 +78,7 @@
     class:earlier={chain === null}
     tabindex="0"
     aria-selected={selected === run.run_id}
-    title={run.run_id}
+    title={runTooltip(run, new Date())}
     onclick={() => onselect(run.run_id)}
     onkeydown={(event) => rowKey(event, run.run_id)}
   >

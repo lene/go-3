@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { startValues, type LoopValues } from "../lib/loopoptions";
+  import { isOpen, remember } from "../lib/folds.svelte";
+  import { PROMOTIONS, startValues, type LoopValues } from "../lib/loopoptions";
   import type { LoopOption } from "../lib/types";
   import Help from "./Help.svelte";
 
@@ -8,9 +9,11 @@
     options: LoopOption[];
     values: LoopValues;
     advanced: string;
+    /** Which form the fields are of, to tell the folds of the two apart. */
+    form: string;
   }
 
-  let { options, values = $bindable(), advanced = $bindable() }: Props = $props();
+  let { options, values = $bindable(), advanced = $bindable(), form }: Props = $props();
 
   // the fields start at their defaults
   $effect.pre(() => {
@@ -36,23 +39,38 @@
     {/each}
   </ul>
 </Help>
+{#snippet numberField(option: LoopOption)}
+  <label class="field" title={`${option.option}: ${option.help}`}>
+    <span>
+      {label(option)}
+      {#if option.default !== null}<span class="muted">default {option.default}</span>{/if}
+    </span>
+    <input
+      class="number"
+      type="number"
+      min={option.default === null ? 1 : undefined}
+      bind:value={values[option.name]}
+    />
+  </label>
+{/snippet}
 <div class="loop-fields">
-  {#each options as option (option.name)}
-    <label class="field" title={`${option.option}: ${option.help}`}>
-      <span>
-        {label(option)}
-        {#if option.default !== null}<span class="muted">default {option.default}</span>{/if}
-      </span>
-      <input
-        class="number"
-        type="number"
-        min={option.default === null ? 1 : undefined}
-        bind:value={values[option.name]}
-      />
-    </label>
+  {#each options.filter((option) => option.name === PROMOTIONS) as option (option.name)}
+    {@render numberField(option)}
   {/each}
 </div>
-<label class="field">
-  <span>advanced <span class="muted">optional, e.g. --device cpu</span></span>
-  <input class="args" placeholder="other loop options" bind:value={advanced} />
-</label>
+<details
+  class="advanced-options"
+  open={isOpen(`advanced-${form}`)}
+  ontoggle={remember(`advanced-${form}`)}
+>
+  <summary>advanced options</summary>
+  <div class="loop-fields">
+    {#each options.filter((option) => option.name !== PROMOTIONS) as option (option.name)}
+      {@render numberField(option)}
+    {/each}
+  </div>
+  <label class="field">
+    <span>other options <span class="muted">optional, e.g. --device cpu</span></span>
+    <input class="args" placeholder="other loop options" bind:value={advanced} />
+  </label>
+</details>

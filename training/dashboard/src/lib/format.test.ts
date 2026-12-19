@@ -17,18 +17,20 @@ import {
   isActive,
   launchForm,
   launchProblem,
-  monthFigures,
+  monthLines,
   price,
   progress,
   relaunchCountProblem,
   relaunchStatus,
   runLabel,
+  runTooltip,
   score,
   stage,
+  stageEta,
   time,
   usd,
 } from "./format";
-import type { Job } from "./types";
+import type { Job, Run } from "./types";
 
 describe("format", () => {
   it("gives durations in hours and minutes", () => {
@@ -45,7 +47,37 @@ describe("format", () => {
     expect(price(0.0612)).toBe("0.0612 USD/h");
   });
 
-  it("gives the month's reserved, settled and remaining figures", () => {
+  it("tells in a run's tooltip when it started and its step ends, at the step's pace", () => {
+    // 60 of 100 games in the 30 minutes since 12:00: the other 40 take 20 minutes
+    const now = new Date("2026-12-10T12:30:00Z");
+    expect(runTooltip(cloudRun(), now)).toBe(
+      [
+        "started 2026-12-10 08:00 UTC",
+        "match of candidate 2, attempt 1: since 2026-12-10 12:00 UTC",
+        "match of candidate 2, attempt 1: ends about 2026-12-10 12:50 UTC (an estimate)",
+      ].join("\n"),
+    );
+  });
+
+  it("gives no end of a step without progress, a start time or a run", () => {
+    const now = new Date("2026-12-10T12:30:00Z");
+    const none = (changes: Partial<Run>) => stageEta(cloudRun(changes), now);
+    expect(none({ progress: { done: 0, total: 100, unit: "games" } })).toBeNull();
+    expect(none({ progress: { done: 100, total: 100, unit: "games" } })).toBeNull();
+    expect(none({ progress: null })).toBeNull();
+    expect(none({ stage_started: null })).toBeNull();
+    expect(none({ stage_started: "2026-12-10T13:00:00Z" })).toBeNull();
+    expect(none({ running: false })).toBeNull();
+  });
+
+  it("gives the start and the end of an ended run", () => {
+    const ended = cloudRun({ running: false, outcome: "done", ended: "2026-12-10T14:12:00Z" });
+    expect(runTooltip(ended, new Date("2026-12-11T00:00:00Z"))).toBe(
+      "started 2026-12-10 08:00 UTC\nended 2026-12-10 14:12 UTC",
+    );
+  });
+
+  it("gives the month's budget as spent, held, used and left", () => {
     // reserved 2.0, reclaimed at a cost of 0.30; a 1.0 run still running
     const month = {
       month: "2026-12",
@@ -56,9 +88,12 @@ describe("format", () => {
       month_limit_usd: 30,
       run_limit_usd: 10,
     };
-    expect(monthFigures(month)).toBe(
-      "3.00 USD reserved, 0.30 USD settled; 28.70 USD of 30.00 USD remaining",
-    );
+    expect(monthLines(month)).toEqual([
+      "spent by ended runs: 0.30 USD",
+      "held for runs not ended yet: 1.00 USD",
+      "used: 1.30 USD of the limit of 30.00 USD",
+      "left: 28.70 USD",
+    ]);
   });
 
   it("gives the placement score of an offer out of 10, or none", () => {

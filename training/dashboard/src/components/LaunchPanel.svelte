@@ -213,7 +213,12 @@
     <fieldset>
       <legend>loop</legend>
       {#if defaults}
-        <LoopFields options={defaults.loop_options ?? []} bind:values={loopValues} bind:advanced />
+        <LoopFields
+          form="launch"
+          options={defaults.loop_options ?? []}
+          bind:values={loopValues}
+          bind:advanced
+        />
       {/if}
     </fieldset>
   </div>

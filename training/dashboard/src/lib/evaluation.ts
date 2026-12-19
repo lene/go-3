@@ -168,3 +168,29 @@ export function jobResult(job: TestJob): string {
   const won = played.filter((game) => game.player_won).length;
   return `${won} of ${played.length} played`;
 }
+
+/** The generations a size's table shows at first; the older ones are folded away. */
+export const RECENT_GENERATIONS = 5;
+
+/** A size's generations (oldest first) as the older ones and the latest few. */
+export function recentGenerations(rows: readonly GenerationRow[]): {
+  older: GenerationRow[];
+  recent: GenerationRow[];
+} {
+  const cut = Math.max(0, rows.length - RECENT_GENERATIONS);
+  return { older: rows.slice(0, cut), recent: rows.slice(cut) };
+}
+
+/** Why a size has no generation to play a test match with, and how one gets into the local
+ * store: the page only plays generations of the store (`models/<size>/`), which a local run of
+ * the size fills from the bucket's published ones, and "create generation 0" fills with an
+ * untrained generation 0. */
+export function noLocalGenerationText(size: number, entry: SizeGenerations | undefined): string {
+  const inBucket = entry?.generations.filter((row) => row.bucket && !row.local).length ?? 0;
+  const base = `no generation of size ${size} in the local store, and test matches play only those.`;
+  if (inBucket) {
+    const these = inBucket === 1 ? "The bucket has 1 generation" : `The bucket has ${inBucket}`;
+    return `${base} ${these}: starting a local run of size ${size} (Local panel) copies them.`;
+  }
+  return `${base} "create generation 0" in the Generations panel makes an untrained one.`;
+}

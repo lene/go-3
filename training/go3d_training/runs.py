@@ -119,6 +119,8 @@ class LogSummary:
 
     stage: str | None = None
     progress: Progress | None = None
+    # when the current step began, if its line has a time
+    stage_started: datetime | None = None
     host_end: str | None = None
     loop_end: str | None = None
     end_line: str | None = None
@@ -159,7 +161,8 @@ def summarize(text: str) -> LogSummary:
             _host_line(summary, _time(host.group(1)), host.group(2))
             continue
         timed = TIMED_LINE.fullmatch(line)
-        step = _loop_line(summary, timed.group(2) if timed else line, step)
+        at = _time(timed.group(1)) if timed else None
+        step = _loop_line(summary, timed.group(2) if timed else line, step, at)
     if step is not None:
         description, progress = step
         summary["stage"] = description
@@ -181,9 +184,13 @@ def _host_line(summary: dict[str, Any], at: datetime | None, message: str) -> No
 
 
 def _loop_line(
-    summary: dict[str, Any], line: str, step: tuple[str, StepProgress] | None
+    summary: dict[str, Any],
+    line: str,
+    step: tuple[str, StepProgress] | None,
+    at: datetime | None = None,
 ) -> tuple[str, StepProgress] | None:
-    """Takes one line that is not the host's; returns the step the log is at after it."""
+    """Takes one line that is not the host's, with its time if it has one; returns the step the
+    log is at after it."""
     start = LOOP_START.fullmatch(line)
     if start:
         summary["pid"], summary["started"] = int(start.group(1)), _time(start.group(2))
@@ -196,6 +203,7 @@ def _loop_line(
             return step
     started = LOOP_STEP.fullmatch(line)
     if started:
+        summary["stage_started"] = at
         games = GAMES_OPTION.search(started.group(2))
         return started.group(1), StepProgress(total=int(games.group(1)) if games else None)
     if step is None or LOOP_TOOK.fullmatch(line):
@@ -238,6 +246,8 @@ class Run:
     started: datetime | None
     ended: datetime | None
     elapsed_seconds: float | None
+    # when the current step began, if the log's line for it has a time
+    stage_started: datetime | None = None
     end_line: str | None = None
     match_result: str | None = None
     cost_usd: float | None = None
@@ -403,6 +413,7 @@ def cloud_run(
         outcome=end.outcome,
         stage=summary.stage,
         progress=summary.progress,
+        stage_started=summary.stage_started,
         started=started,
         ended=end.at,
         elapsed_seconds=elapsed,
@@ -447,6 +458,7 @@ def local_run(
         outcome=outcome,
         stage=summary.stage,
         progress=summary.progress,
+        stage_started=summary.stage_started,
         started=started,
         ended=ended,
         elapsed_seconds=max(elapsed, 0.0) if elapsed is not None else None,

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { canCancel, time, usd } from "../lib/format";
+  import { isOpen, remember } from "../lib/folds.svelte";
   import type { Job } from "../lib/types";
   import Help from "./Help.svelte";
 
@@ -33,7 +34,13 @@
       {#if canCancel(job)}
         <button class="danger" onclick={() => job.queue_id && oncancel(job.queue_id)}>cancel</button>
       {/if}
-      <details open={job.state === "queued" || job.state === "running" || job.state === "waiting"}>
+      <details
+        open={isOpen(
+          `job-${job.job_id}`,
+          job.state === "queued" || job.state === "running" || job.state === "waiting",
+        )}
+        ontoggle={remember(`job-${job.job_id}`)}
+      >
         <summary>
           {job.description}: <strong>{job.state}</strong>
           {#if job.run_id}, run {job.run_id}{/if}

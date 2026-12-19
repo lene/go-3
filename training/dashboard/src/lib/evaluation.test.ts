@@ -10,9 +10,11 @@ import {
   jobResult,
   komi,
   offersGenerationZero,
+  noLocalGenerationText,
   opponent,
   promotion,
   rating,
+  recentGenerations,
   rejections,
   strategies,
   testProblem,
@@ -30,7 +32,7 @@ import {
   waitingJob,
 } from "./fixtures";
 import { NONE, isActive } from "./format";
-import type { TestForm } from "./types";
+import type { GenerationRow, TestForm } from "./types";
 
 describe("evaluation", () => {
   it("gives a promotion match and its rejected attempts", () => {
@@ -189,5 +191,41 @@ describe("evaluation", () => {
     expect(generationZeroEnded(done, done)).toBe(false);
     const launch = [waitingJob({ state: "running" })];
     expect(generationZeroEnded(launch, [waitingJob({ state: "done" })])).toBe(false);
+  });
+});
+
+describe("recentGenerations", () => {
+  const rows = (count: number) =>
+    Array.from({ length: count }, (_, generation) => ({ generation }) as GenerationRow);
+
+  it("folds away all but the latest five", () => {
+    const { older, recent } = recentGenerations(rows(8));
+    expect(older.map((row) => row.generation)).toEqual([0, 1, 2]);
+    expect(recent.map((row) => row.generation)).toEqual([3, 4, 5, 6, 7]);
+  });
+
+  it("folds away nothing of five or fewer", () => {
+    expect(recentGenerations(rows(5))).toEqual({ older: [], recent: rows(5) });
+    expect(recentGenerations([])).toEqual({ older: [], recent: [] });
+  });
+});
+
+describe("noLocalGenerationText", () => {
+  it("says how a generation of the bucket gets into the local store", () => {
+    const bucketOnly = (generation: number) =>
+      generationRow({ generation, local: false, bucket: true });
+    const entry = sizeGenerations({ generations: [bucketOnly(0), bucketOnly(1)] });
+    expect(noLocalGenerationText(5, entry)).toBe(
+      "no generation of size 5 in the local store, and test matches play only those. " +
+        "The bucket has 2: starting a local run of size 5 (Local panel) copies them.",
+    );
+    const one = sizeGenerations({ generations: [bucketOnly(0)] });
+    expect(noLocalGenerationText(5, one)).toContain("The bucket has 1 generation:");
+  });
+
+  it("points to generation 0 if the bucket has none either", () => {
+    const text = noLocalGenerationText(5, undefined);
+    expect(text).toContain('"create generation 0" in the Generations panel');
+    expect(noLocalGenerationText(5, sizeGenerations())).toBe(text);
   });
 });

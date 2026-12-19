@@ -107,7 +107,7 @@ describe("shelve", () => {
     ]);
   });
 
-  it("adds the latest successful chain if neither of the two latest is, not stopped ones", () => {
+  it("shows only the two latest chains even if both failed", () => {
     const runs = [
       ended(20, "failed"),
       ended(18, "stopped"),
@@ -115,7 +115,7 @@ describe("shelve", () => {
       ended(14, "done"),
       ended(12, "done"),
     ];
-    expect(ids(shelve(chains(runs), null).shown)).toEqual(["20", "18", "14"]);
+    expect(ids(shelve(chains(runs), null).shown)).toEqual(["20", "18"]);
   });
 
   it("counts each kind and each size on its own", () => {
@@ -159,7 +159,7 @@ describe("shelve", () => {
     expect(ids(shelve(chains(runs), runId(14)).shown)).toEqual(["20", "18", "16"]);
   });
 
-  it("counts a booting or an older running chain as the successful one", () => {
+  it("shows an older running chain beyond the two latest", () => {
     const booting = [
       ended(20, "failed"),
       ended(18, "booting", { running: true }),
