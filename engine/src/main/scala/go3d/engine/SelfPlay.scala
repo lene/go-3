@@ -67,7 +67,13 @@ object SelfPlay:
         ).sequence
         games.map(_ -> batching.meanBatch)
       }.flatten
-    yield SelfPlaySummary(games, options.simulations, System.nanoTime - started, meanBatch)
+    yield SelfPlaySummary(
+      games,
+      options.simulations,
+      System.nanoTime - started,
+      meanBatch,
+      options.parallel
+    )
 
   /** The numbers of the games of `options` to play: those without a record with `resume`, else
     * all of them, or a failure that names the first record that exists already. The ids of a run
@@ -100,6 +106,7 @@ object SelfPlay:
   ): Try[GameSummary] =
     val seed = SelfPlayRecord.gameSeed(options.seed, options.size, options.generation, number)
     val id = SelfPlayRecord.gameId(options.seed, options.size, options.generation, number)
+    val startNanos = System.nanoTime
     for
       played <- SelfPlayGame.play(evaluator, start, options.simulations, seed)
       record = SelfPlayRecord(
@@ -114,23 +121,47 @@ object SelfPlay:
       played.game.moves.length,
       played.game.winner.contains(Black),
       played.searchNanos,
-      played.networkNanos
+      played.networkNanos,
+      startNanos,
+      System.nanoTime
     )
 
-/** What the report needs of one game: its moves, whether Black won, and the time spent in the
-  * search and, of that, in the network.
+/** What the report needs of one game: its moves, whether Black won, the time spent in the
+  * search and, of that, in the network, and when it started and ended (`System.nanoTime`).
   */
-final case class GameSummary(moves: Int, blackWon: Boolean, searchNanos: Long, networkNanos: Long)
+final case class GameSummary(
+    moves: Int,
+    blackWon: Boolean,
+    searchNanos: Long,
+    networkNanos: Long,
+    startNanos: Long,
+    endNanos: Long
+)
 
-/** The games of a run with `simulations` per move, the run's wall-clock time, and the positions
-  * per network call on average.
+/** The games of a run with `simulations` per move, the run's wall-clock time, the positions per
+  * network call on average, and the `slots` (games at the same time) it played in.
   */
 final case class SelfPlaySummary(
     games: Seq[GameSummary],
     simulations: Int,
     wallNanos: Long,
-    meanBatch: Double
+    meanBatch: Double,
+    slots: Int
 ):
+  /** How long the games ran after the last of them started: no game was left to fill a slot. */
+  def tailNanos: Long =
+    if games.isEmpty then 0L else games.map(_.endNanos).max - games.map(_.startNanos).max
+
+  /** The share of the time of the slots in use (no more than there are games), from the first
+    * game's start to the last one's end, in which a slot had no game: 0 when every slot was busy
+    * all the time.
+    */
+  def idleSlotShare: Double =
+    val first = games.map(_.startNanos).minOption.getOrElse(0L)
+    val span = (games.map(_.endNanos).maxOption.getOrElse(0L) - first) *
+      slots.min(games.length).toLong
+    if span <= 0 then 0.0 else 1.0 - games.map(g => g.endNanos - g.startNanos).sum.toDouble / span
+
   def moves: Int = games.map(_.moves).sum
 
   def blackWins: Int = games.count(_.blackWon)
@@ -156,12 +187,15 @@ final case class SelfPlaySummary(
     val rate = SelfPlaySummary.oneDecimal(100.0 * blackWins / games.length.max(1))
     val perHour = SelfPlaySummary.oneDecimal(gamesPerHour)
     val batch = SelfPlaySummary.oneDecimal(meanBatch)
+    val tail = SelfPlaySummary.oneDecimal(tailNanos / 1e9)
+    val idle = SelfPlaySummary.oneDecimal(100.0 * idleSlotShare)
     val run = s"size ${options.size}, generation ${options.generation}, $simulations simulations"
     val time = "time per simulation, summed over the games played at the same time"
     Seq(
       s"$run on ${device.name}: ${games.length} games, $moves moves in $seconds s",
       s"records in ${SelfPlay.recordDir(options)}",
       s"$perHour games per hour, $batch positions per network call on average",
+      s"$slots slots: $idle% of their time idle, the last game started $tail s before the end",
       s"$time: network (waiting for the batch included) $network µs, engine $engine µs",
       s"Black wins $blackWins of ${games.length} games ($rate%)"
     ).mkString("\n")

@@ -308,7 +308,9 @@ The records go to `selfplay/5/0/<game id>.json` (`selfplay/` is git-ignored). Ea
 at the komi of the model. The search adds Dirichlet noise to the root priors (α = 10 / the
 number of actions it offers, ε = 0.25); the first size³ / 8 moves (15 on size 5) are drawn in
 proportion to the root visits, the later ones are the most visited. At the end it prints the
-games and moves played, the games per hour, the positions per network call on average, the time
+games and moves played, the games per hour, the positions per network call on average, the share
+of the slots' time that was idle and how long the games ran after the last one started (a game
+starts as soon as a slot is free, so only that tail leaves slots empty), the time
 per simulation in the network (`Evaluator.evaluate`, waiting for the batch included) and in the
 engine (the rest of the search and the rules), and Black's win rate. The times are summed over
 the games played at the same time, so with `--parallel` they are thread time, not wall time.

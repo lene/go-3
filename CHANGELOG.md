@@ -4,6 +4,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.103] - 2026-12-19
+
+### Added
+
+- The self-play report says how much of the slots' time was idle and how long the games ran
+  after the last one started (story 22, #265), to show what keeps the GPU below full load.
+
 ## [0.7.101] - 2026-12-19
 
 ### Added
@@ -310,6 +317,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.103]: https://github.com/lene/go-3/compare/0.7.101...0.7.103
 [0.7.101]: https://github.com/lene/go-3/compare/0.7.100...0.7.101
 [0.7.100]: https://github.com/lene/go-3/compare/0.7.99...0.7.100
 [0.7.99]: https://github.com/lene/go-3/compare/0.7.98...0.7.99
