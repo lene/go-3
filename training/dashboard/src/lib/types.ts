@@ -133,7 +133,10 @@ export interface Defaults {
 }
 
 export interface LaunchForm {
+  /** A commit hash, which overrides the branch; empty for the branch's head. */
   commit: string;
+  /** The branch whose head runs, as GitHub has it when the run starts; master if left out. */
+  branch?: string;
   size: number;
   hours: number;
   loop_args: string;
@@ -146,8 +149,10 @@ export interface Plan {
   plan_id: string;
   expires: string;
   commit: string;
-  /** Whether the form named the commit; a queued launch without one runs master at its start. */
+  /** Whether the form named the commit; a queued launch without one runs its branch at its start. */
   commit_given: boolean;
+  /** The branch whose head a launch without a commit given runs. */
+  branch: string;
   size: number;
   hours: number;
   loop_args: string[];
@@ -185,6 +190,11 @@ export interface Job {
   queued_at?: string;
   queue_id?: string;
   reserved_usd?: number;
+}
+
+/** GitHub's branches of the repository, master first (GET /api/branches). */
+export interface Branches {
+  branches: string[];
 }
 
 export interface JobsView {

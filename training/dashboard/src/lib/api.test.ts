@@ -72,6 +72,7 @@ describe("api", () => {
     await api.setRelaunches("r", 2);
     await api.startLocal({ size: 5, loop_args: "--promotions 1" });
     await api.cancelQueued("a/b");
+    await api.branches();
     expect(calls.map((call) => `${call.init?.method ?? "GET"} ${call.input}`)).toEqual([
       "GET /api/runs/20261210T080000Z-9-be4b25e",
       "GET /api/prices",
@@ -84,6 +85,7 @@ describe("api", () => {
       "POST /api/runs/r/relaunches",
       "POST /api/local",
       "POST /api/queue/a%2Fb/cancel",
+      "GET /api/branches",
     ]);
     expect(JSON.parse(String(calls[6].init?.body))).toEqual({ plan_id: "p" });
     expect(JSON.parse(String(calls[8].init?.body))).toEqual({ count: 2 });

@@ -4,7 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
-## [0.7.97] - 2026-12-18
+## [0.7.98] - 2026-12-19
 
 ### Added
 
@@ -20,6 +20,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
   like any other. A size that has one is refused, and a local generation 0 that a failed publish
   left is published by the next try without an export. A plan of a size without generation 0
   names the button (#263).
+
+## [0.7.97] - 2026-12-18
+
+### Added
+
+- The dashboard's launch form has a branch select of the repository's branches on GitHub, master
+  first (`GET /api/branches`, asked of GitHub at most every 5 minutes, without a token); a
+  refusal of GitHub, such as a used-up rate limit, shows as a short error instead, and master or a
+  typed hash still launch. A launch of a branch runs its head; queued, the head as GitHub has it
+  when it starts. A typed commit hash overrides the branch and stays pinned.
+- A help block in every panel of the dashboard, one line while closed, which explains the panel
+  and its controls; the explanations that were inline paragraphs moved into it.
+
+### Changed
+
+- The launch form groups its labelled controls, with their units: what (size, branch, commit),
+  how long (hours, relaunches, spot bid) and the loop arguments.
+- The runs list shows one row per relaunch chain, its latest run with "attempt n of m" of the
+  most its relaunches allow, which expands to the earlier runs. A run's label is its start, size
+  and commit (the run id on hover), and the stage text wraps, so the list fits the page.
+- The run log is a table of local time, GPU load and wrapped text: an untimed line has the time
+  of the line before it (the untimed lines at the start that of the first timed line after
+  them), loop and host lines show and raw output is hidden by default, and the kinds and a search
+  narrow it down. Its box is about 20 entries high and keeps to the latest one after each refresh
+  unless scrolled up.
+- The runs list, the run details and the log each collapse to their heading and stay so across
+  the refreshes.
 
 ## [0.7.96] - 2026-12-18
 
@@ -208,6 +235,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.98]: https://github.com/lene/go-3/compare/0.7.97...0.7.98
 [0.7.97]: https://github.com/lene/go-3/compare/0.7.96...0.7.97
 [0.7.96]: https://github.com/lene/go-3/compare/0.7.95...0.7.96
 [0.7.95]: https://github.com/lene/go-3/compare/0.7.94...0.7.95

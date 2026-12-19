@@ -8,6 +8,8 @@ import {
   canStop,
   confirmText,
   planCommit,
+  planSource,
+  plural,
   queuedStartText,
   duration,
   isActive,
@@ -18,7 +20,7 @@ import {
   progress,
   relaunchCountProblem,
   relaunchStatus,
-  relaunches,
+  runLabel,
   score,
   stage,
   time,
@@ -72,11 +74,6 @@ describe("format", () => {
     expect(time("2026-12-10T08:00:00Z")).toBe("2026-12-10 08:00 UTC");
     expect(time("soon")).toBe("soon");
     expect(time(null)).toBe(NONE);
-  });
-
-  it("gives the relaunches of a cloud run only", () => {
-    expect(relaunches(cloudRun())).toBe("1 of 3");
-    expect(relaunches(cloudRun({ kind: "local", relaunch: undefined }))).toBe(NONE);
   });
 
   it("names the stage, or why there is none", () => {
@@ -154,6 +151,22 @@ describe("actions", () => {
     const busy = plan({ queued_behind: "training host i-0123 (run r) is running" });
     expect(planCommit(busy)).toBe("master at its start");
     expect(planCommit({ ...busy, commit_given: true })).toBe(commit);
+    expect(planCommit({ ...busy, branch: "feat/x" })).toBe("feat/x at its start");
+  });
+
+  it("counts with the noun's plural", () => {
+    expect(plural(1, "run")).toBe("1 run");
+    expect(plural(0, "run")).toBe("0 runs");
+    expect(plural(4, "line")).toBe("4 lines");
+  });
+
+  it("names where a plan's commit comes from", () => {
+    const commit = "be4b25ed802f53f3eea454563710d0b0bb6a0efc";
+    expect(planSource(plan())).toBe(`commit ${commit}, the head of master on GitHub now`);
+    expect(planSource(plan({ branch: "feat/x" }))).toBe(
+      `commit ${commit}, the head of feat/x on GitHub now`,
+    );
+    expect(planSource(plan({ commit_given: true }))).toBe(`commit ${commit}, as given`);
   });
 
   it("names the spot bid of a plan, and how a queued one starts with it", () => {
@@ -197,5 +210,14 @@ describe("actions", () => {
     expect(launchProblem(1, 21)).toMatch(/from 0 to 20/);
     expect(relaunchCountProblem(3, 3)).toBeNull();
     expect(relaunchCountProblem(4, 3)).toMatch(/from 0 to 3/);
+  });
+
+  it("labels a run by its start, size and commit", () => {
+    expect(runLabel(cloudRun())).toBe("12-10 08:00 · 9 · be4b25e");
+    expect(runLabel(cloudRun({ kind: "local", commit: null, size: 5 }))).toBe(
+      "12-10 08:00 · 5 · local",
+    );
+    expect(runLabel(cloudRun({ commit: null, size: null }))).toBe("12-10 08:00 · ? · ?");
+    expect(runLabel(cloudRun({ started: null }))).toBe("20261210T080000Z-9-be4b25e");
   });
 });

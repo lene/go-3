@@ -40,6 +40,9 @@ from test_loop import SLEEPER, add_records, make_model
 from go3d_training import dashboard as dashboard_module
 from go3d_training.cloud import BID_REFUSAL, DEFAULT_STACK_REGION, CloudError, RunOptions
 from go3d_training.dashboard import (
+    BRANCHES_SECONDS,
+    GITHUB_BRANCH_PAGES,
+    GITHUB_JSON,
     GITHUB_TIMEOUT_SECONDS,
     RELAUNCH_TRIES,
     REQUEST_HEADER,
@@ -47,6 +50,8 @@ from go3d_training.dashboard import (
     Dashboard,
     DashboardError,
     LocalProcesses,
+    branch_order,
+    github_branches,
     github_commit,
     serve,
 )
@@ -141,9 +146,19 @@ def fake_github(repository: str, ref: str) -> str:
     return pushed[ref]
 
 
+BRANCH = "feat/dashboard-operations-ui"
+BRANCH_HEAD = "0123456789abcdef0123456789abcdef01234567"
+
+
+def fake_branches(repository: str) -> list[str]:
+    return ["master", BRANCH]
+
+
 @pytest.fixture
 def board(config, aws, clock) -> Dashboard:
-    return Dashboard(config, aws, clock, FakeProcesses(), github=fake_github)
+    return Dashboard(
+        config, aws, clock, FakeProcesses(), github=fake_github, branches=fake_branches
+    )
 
 
 def launch_form(**changes: Any) -> dict[str, Any]:
@@ -495,12 +510,20 @@ def test_a_commit_github_lacks_is_refused_before_anything_is_spent(board, aws) -
     assert LEDGER not in aws.objects
 
 
+class GithubAnswer(io.BytesIO):
+    """An answer of GitHub's API: its body and its headers."""
+
+    def __init__(self, body: str, headers: dict[str, str] | None = None) -> None:
+        super().__init__(body.encode())
+        self.headers = headers or {}
+
+
 def test_github_commit_asks_the_commit_api_for_the_bare_hash(monkeypatch) -> None:
     asked = []
 
     def urlopen(request, timeout):
         asked.append((request.full_url, request.get_header("Accept"), timeout))
-        return io.BytesIO(f"{MASTER_HEAD}\n".encode())
+        return GithubAnswer(f"{MASTER_HEAD}\n")
 
     monkeypatch.setattr(dashboard_module.urllib.request, "urlopen", urlopen)
     assert github_commit("https://github.com/lene/go-3.git", "master") == MASTER_HEAD
@@ -529,6 +552,174 @@ def test_github_commit_names_what_went_wrong(monkeypatch, failure, problem) -> N
 def test_github_commit_needs_a_github_repository() -> None:
     with pytest.raises(DashboardError, match="not a GitHub repository"):
         github_commit("https://gitlab.com/go-3/go-3.git", "master")
+
+
+# the branches of the launch form
+
+
+def rate_limited(reset: str = "1765371600") -> urllib.error.HTTPError:
+    headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}
+    return urllib.error.HTTPError("u", 403, "rate limit exceeded", headers, None)  # type: ignore[arg-type]
+
+
+def test_github_commit_names_a_used_up_rate_limit(monkeypatch) -> None:
+    def urlopen(request, timeout):
+        raise rate_limited()
+
+    monkeypatch.setattr(dashboard_module.urllib.request, "urlopen", urlopen)
+    with pytest.raises(DashboardError, match="rate limit .* used up until 13:00 UTC"):
+        github_commit("https://github.com/lene/go-3.git", "master")
+
+
+def test_github_branches_reads_every_page_master_first(monkeypatch) -> None:
+    first = "https://api.github.com/repos/lene/go-3/branches?per_page=100"
+    second = f"{first}&page=2"
+    pages = {
+        first: GithubAnswer(
+            json.dumps([{"name": "zeta"}, {"name": "feat/a"}]),
+            {"Link": f'<{second}>; rel="next", <{second}>; rel="last"'},
+        ),
+        second: GithubAnswer(json.dumps([{"name": "master"}, {"name": "alpha"}])),
+    }
+    asked = []
+
+    def urlopen(request, timeout):
+        asked.append((request.full_url, request.get_header("Accept")))
+        return pages[request.full_url]
+
+    monkeypatch.setattr(dashboard_module.urllib.request, "urlopen", urlopen)
+    branches = github_branches("https://github.com/lene/go-3.git")
+    assert branches == ["master", "alpha", "feat/a", "zeta"]
+    assert asked == [(first, GITHUB_JSON), (second, GITHUB_JSON)]
+
+
+def test_github_branches_reads_at_most_its_page_cap(monkeypatch) -> None:
+    asked = []
+
+    def urlopen(request, timeout):
+        asked.append(request.full_url)
+        following = f"https://api.github.com/repos/lene/go-3/branches?page={len(asked) + 1}"
+        name = json.dumps([{"name": f"b{len(asked)}"}])
+        return GithubAnswer(name, {"Link": f'<{following}>; rel="next"'})
+
+    monkeypatch.setattr(dashboard_module.urllib.request, "urlopen", urlopen)
+    branches = github_branches("https://github.com/lene/go-3.git")
+    assert len(asked) == GITHUB_BRANCH_PAGES
+    assert len(branches) == GITHUB_BRANCH_PAGES
+
+
+def test_github_branches_follows_a_next_page_on_githubs_api_only(monkeypatch) -> None:
+    asked = []
+
+    def urlopen(request, timeout):
+        asked.append(request.full_url)
+        link = '<https://elsewhere.test/branches?page=2>; rel="next"'
+        return GithubAnswer(json.dumps([{"name": "master"}]), {"Link": link})
+
+    monkeypatch.setattr(dashboard_module.urllib.request, "urlopen", urlopen)
+    assert github_branches("https://github.com/lene/go-3.git") == ["master"]
+    assert asked == ["https://api.github.com/repos/lene/go-3/branches?per_page=100"]
+
+
+@pytest.mark.parametrize(
+    ("failure", "problem"),
+    [
+        (rate_limited(), "rate limit for this address is used up until 13:00 UTC"),
+        (rate_limited(reset=""), "rate limit for this address is used up: the branches"),
+        (urllib.error.HTTPError("u", 403, "Forbidden", {}, None), "GitHub answers 403"),  # type: ignore[arg-type]
+        (urllib.error.HTTPError("u", 404, "Not Found", {}, None), "is not on GitHub"),  # type: ignore[arg-type]
+        (urllib.error.URLError("offline"), "GitHub does not answer for the branches"),
+    ],
+)
+def test_github_branches_names_what_went_wrong(monkeypatch, failure, problem) -> None:
+    def urlopen(request, timeout):
+        raise failure
+
+    monkeypatch.setattr(dashboard_module.urllib.request, "urlopen", urlopen)
+    with pytest.raises(DashboardError, match=problem):
+        github_branches("https://github.com/lene/go-3.git")
+
+
+def test_github_branches_refuses_an_answer_that_is_no_list(monkeypatch) -> None:
+    monkeypatch.setattr(
+        dashboard_module.urllib.request, "urlopen", lambda request, timeout: GithubAnswer("{}")
+    )
+    with pytest.raises(DashboardError, match="branch list"):
+        github_branches("https://github.com/lene/go-3.git")
+
+
+def test_the_branches_are_cached_for_five_minutes(config, aws, clock) -> None:
+    asked = []
+
+    def branches(repository: str) -> list[str]:
+        asked.append(repository)
+        return ["master", f"b{len(asked)}"]
+
+    board = Dashboard(config, aws, clock, FakeProcesses(), github=fake_github, branches=branches)
+    assert board.branches() == {"branches": ["master", "b1"]}
+    clock.advance(seconds=BRANCHES_SECONDS - 1)
+    assert board.branches() == {"branches": ["master", "b1"]}
+    clock.advance(seconds=1)
+    assert board.branches() == {"branches": ["master", "b2"]}
+    assert asked == [config.stack.repository] * 2
+
+
+def test_a_refusal_of_the_branches_is_not_cached(config, aws, clock) -> None:
+    answers: list[list[str] | Exception] = [DashboardError("GitHub's rate limit"), ["master"]]
+
+    def branches(repository: str) -> list[str]:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    board = Dashboard(config, aws, clock, FakeProcesses(), github=fake_github, branches=branches)
+    with pytest.raises(DashboardError, match="rate limit"):
+        board.branches()
+    assert board.branches() == {"branches": ["master"]}
+
+
+def test_a_refusal_of_the_branches_still_plans_master_and_a_hash(config, aws, clock) -> None:
+    def branches(repository: str) -> list[str]:
+        raise DashboardError("GitHub does not answer for the branches")
+
+    board = Dashboard(config, aws, clock, FakeProcesses(), github=fake_github, branches=branches)
+    with pytest.raises(DashboardError):
+        board.branches()
+    assert board.plan_launch(launch_form(commit=""))["commit"] == MASTER_HEAD
+    assert board.plan_launch(launch_form(commit=COMMIT[:7]))["commit"] == COMMIT
+
+
+def branch_github(repository: str, ref: str) -> str:
+    return BRANCH_HEAD if ref == BRANCH else fake_github(repository, ref)
+
+
+def test_a_launch_of_a_branch_plans_its_head(config, aws, clock) -> None:
+    board = Dashboard(config, aws, clock, FakeProcesses(), github=branch_github)
+    plan = board.plan_launch(launch_form(commit="", branch=BRANCH))
+    assert (plan["commit"], plan["branch"], plan["commit_given"]) == (BRANCH_HEAD, BRANCH, False)
+
+
+def test_a_commit_given_overrides_the_branch(config, aws, clock) -> None:
+    board = Dashboard(config, aws, clock, FakeProcesses(), github=branch_github)
+    plan = board.plan_launch(launch_form(commit=COMMIT, branch=BRANCH))
+    assert (plan["commit"], plan["commit_given"]) == (COMMIT, True)
+
+
+def test_an_empty_branch_is_master(board) -> None:
+    plan = board.plan_launch(launch_form(commit="", branch=" "))
+    assert (plan["commit"], plan["branch"]) == (MASTER_HEAD, "master")
+
+
+@pytest.mark.parametrize("branch", ["a b", "../master", "feat//x", "-x;y", 7.5])
+def test_a_launch_refuses_what_is_no_branch_name(board, branch) -> None:
+    with pytest.raises(DashboardError, match="is not a branch name"):
+        board.plan_launch(launch_form(commit="", branch=branch))
+
+
+def test_branch_order_puts_master_first_once() -> None:
+    assert branch_order(["b", "master", "a", "b"]) == ["master", "a", "b"]
+    assert branch_order(["b", "a"]) == ["a", "b"]
 
 
 # launching
@@ -1312,6 +1503,7 @@ def test_a_launch_of_a_busy_size_is_queued_behind_its_run(board, aws) -> None:
             "loop_args": ["--size", "9", "--promotions", "1"],
             "commit": COMMIT,
             "commit_given": True,
+            "branch": "master",
             "max_price_usd": None,
             "relaunches": 2,
             "reserved_usd": plan["reservation"]["usd"],
@@ -1462,6 +1654,64 @@ def test_a_queued_launch_without_a_commit_starts_master_as_github_has_it_then(
     assert job["run_id"].endswith("-9-0123456")
     [sent] = sent_requests(aws)
     assert f"COMMIT={moved}\n" in sent["UserData"]
+
+
+def test_a_queued_launch_of_a_branch_starts_its_head_as_github_has_it_then(
+    config, aws, clock
+) -> None:
+    heads = {"master": MASTER_HEAD, BRANCH: COMMIT}
+
+    def github(repository: str, ref: str) -> str:
+        return heads[ref]
+
+    board = Dashboard(config, aws, clock, FakeProcesses(), github=github)
+    nine_busy(aws)
+    entry = queued(board, commit="", branch=BRANCH)
+    assert entry["description"] == f"queued launch of size 9 for 9 h ({BRANCH} at its start)"
+    stored = json.loads(aws.objects[f"s3://{BUCKET}/training/control/queue.json"])
+    assert [e["branch"] for e in stored["entries"]] == [BRANCH]
+    nine_ends(aws, clock)
+    heads[BRANCH] = BRANCH_HEAD
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert job["state"] == "done", job["error"]
+    [sent] = sent_requests(aws)
+    assert f"COMMIT={BRANCH_HEAD}\n" in sent["UserData"]
+
+
+def test_a_queued_launch_with_a_hash_stays_pinned_to_it(config, aws, clock) -> None:
+    heads = {"master": MASTER_HEAD, BRANCH: BRANCH_HEAD, COMMIT: COMMIT}
+
+    def github(repository: str, ref: str) -> str:
+        return heads[ref]
+
+    board = Dashboard(config, aws, clock, FakeProcesses(), github=github)
+    nine_busy(aws)
+    entry = queued(board, commit=COMMIT, branch=BRANCH)
+    assert COMMIT in entry["description"]
+    nine_ends(aws, clock)
+    heads[BRANCH] = MASTER_HEAD
+    board.watch()
+    assert board.work_once(timeout=1)
+    [sent] = sent_requests(aws)
+    assert f"COMMIT={COMMIT}\n" in sent["UserData"]
+
+
+def test_a_queued_entry_without_a_branch_starts_master(board, aws, clock) -> None:
+    nine_busy(aws)
+    queued(board, commit="")
+    key = f"s3://{BUCKET}/training/control/queue.json"
+    stored = json.loads(aws.objects[key])
+    for entry in stored["entries"]:
+        del entry["branch"]
+    aws.objects[key] = json.dumps(stored)
+    assert waiting(board)[0]["description"].endswith("(master at its start)")
+    nine_ends(aws, clock)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [sent] = sent_requests(aws)
+    assert f"COMMIT={MASTER_HEAD}\n" in sent["UserData"]
 
 
 def test_two_dashboards_start_a_queued_launch_once(board, tmp_path, aws, clock) -> None:
@@ -2270,6 +2520,11 @@ def test_an_unbuilt_front_end_says_how_to_build_it(board, config) -> None:
     finally:
         running.shutdown()
         running.server_close()
+
+
+def test_the_api_lists_the_branches(server) -> None:
+    status, _, body = request(server, "GET", "/api/branches")
+    assert (status, json.loads(body)) == (200, {"branches": ["master", BRANCH]})
 
 
 def test_an_error_in_a_route_is_a_server_error(server, board, monkeypatch) -> None:

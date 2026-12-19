@@ -3,7 +3,7 @@
   import { Api, errorText } from "./lib/api";
   import { NO_DEFAULTS, loadDefaults } from "./lib/defaults";
   import { generationZeroEnded } from "./lib/evaluation";
-  import { MAX_RELAUNCHES, isActive } from "./lib/format";
+  import { MAX_RELAUNCHES, POLL_MS, POLL_SECONDS, isActive, plural } from "./lib/format";
   import type {
     Defaults,
     GenerationsView,
@@ -14,6 +14,7 @@
     TestsView,
   } from "./lib/types";
   import GenerationsPanel from "./components/GenerationsPanel.svelte";
+  import Help from "./components/Help.svelte";
   import JobList from "./components/JobList.svelte";
   import LaunchPanel from "./components/LaunchPanel.svelte";
   import LocalPanel from "./components/LocalPanel.svelte";
@@ -24,8 +25,6 @@
   import TestJobList from "./components/TestJobList.svelte";
   import TestMatchPanel from "./components/TestMatchPanel.svelte";
 
-  // the page polls the API this often; the API reads the bucket at most every 30 s
-  const POLL_MS = 30_000;
   // and the jobs this often while one is queued or running
   const JOB_POLL_MS = 5_000;
 
@@ -41,6 +40,8 @@
   let tests = $state<TestsView | null>(null);
   let errors = $state<Record<string, string | null>>({});
   let selected = $state<string | null>(null);
+  // the runs list stays open or closed across the polls
+  let runsOpen = $state(true);
 
   async function load<T>(name: string, call: () => Promise<T>, done: (value: T) => void) {
     try {
@@ -133,18 +134,36 @@
   <h1>Training dashboard</h1>
   <p class="note">
     {view?.note ?? "auto-relaunch and queued launches work only while a dashboard runs"};
-    the page refreshes every 30 s.
+    the page refreshes every {POLL_SECONDS} s.
   </p>
 
   <section>
-    <h2>Runs</h2>
-    {#if errors.runs}<p class="error">{errors.runs}</p>{/if}
-    {#if errors.stop}<p class="error">stop: {errors.stop}</p>{/if}
-    {#if view}
-      <RunTable runs={view.runs} {selected} onselect={(id) => (selected = id)} onstop={stop} />
-    {:else if !errors.runs}
-      <p class="muted">loading…</p>
-    {/if}
+    <details class="fold" bind:open={runsOpen}>
+      <summary>
+        <h2>Runs</h2>
+        {#if view}<span class="muted">{plural(view.runs.length, "run")}</span>{/if}
+        {#if errors.runs || errors.stop}<span class="error">⚠ error</span>{/if}
+      </summary>
+      <Help panel="the runs list">
+        <p>
+          Every cloud run of the ledger and every local run of runs/, newest first. A run that a
+          spot reclaim relaunched shows as one row of its latest run, "attempt n of m" of the most
+          its relaunches allow; "earlier" shows the runs before it. A row's label is its start
+          (UTC), size and commit; hover it for the run id, click it for its details and log.
+        </p>
+        <p>
+          Stop asks once and stops on the second click: a cloud host sees its stop marker within
+          a minute, a local run gets TERM; both go on from there in the next run.
+        </p>
+      </Help>
+      {#if errors.runs}<p class="error">{errors.runs}</p>{/if}
+      {#if errors.stop}<p class="error">stop: {errors.stop}</p>{/if}
+      {#if view}
+        <RunTable runs={view.runs} {selected} onselect={(id) => (selected = id)} onstop={stop} />
+      {:else if !errors.runs}
+        <p class="muted">loading…</p>
+      {/if}
+    </details>
   </section>
 
   {#if selected}

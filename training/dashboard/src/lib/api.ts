@@ -2,6 +2,7 @@
 // dashboard's header, which the server requires of every POST.
 
 import type {
+  Branches,
   Defaults,
   GenerationsView,
   Job,
@@ -92,6 +93,11 @@ export class Api {
 
   defaults(): Promise<Defaults> {
     return this.get("/api/defaults");
+  }
+
+  /** GitHub's branches of the repository, master first; the server asks GitHub every 5 min. */
+  branches(): Promise<Branches> {
+    return this.get("/api/branches");
   }
 
   jobs(): Promise<JobsView> {

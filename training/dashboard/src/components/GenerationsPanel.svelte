@@ -14,6 +14,7 @@
   } from "../lib/evaluation";
   import { time } from "../lib/format";
   import type { GenerationsView, Job } from "../lib/types";
+  import Help from "./Help.svelte";
 
   interface Props {
     api: Api;
@@ -43,11 +44,14 @@
 
 <section>
   <h2>Generations</h2>
-  <p class="muted">
-    Promotion matches from the match logs of the store, the bucket and the cloud state; the
-    rating is a Bradley–Terry fit on the Elo scale over every promotion and test game,
-    generation 0 at 0, made again on every refresh.
-  </p>
+  <Help panel="generations">
+    <p>
+      Each size's generations, of the local store and of the bucket. Promotion matches from the
+      match logs of the store, the bucket and the cloud state; the rating is a Bradley–Terry fit
+      on the Elo scale over every promotion and test game, generation 0 at 0, made again on every
+      refresh.
+    </p>
+  </Help>
   {#if error}<p class="error">{error}</p>{/if}
   {#if view?.bucket_error}<p class="error">bucket: {view.bucket_error}</p>{/if}
   {#if view}

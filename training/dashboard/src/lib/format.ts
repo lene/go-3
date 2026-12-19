@@ -4,6 +4,18 @@ import type { Job, LaunchForm, Month, Plan, Progress, Relaunch, Run, TestJob } f
 
 export const NONE = "—";
 
+/** The branch whose head a launch without a commit or branch runs (launches.DEFAULT_BRANCH). */
+export const DEFAULT_BRANCH = "master";
+
+/** The page polls the API this often; the API reads the bucket at most every 30 s. */
+export const POLL_SECONDS = 30;
+export const POLL_MS = POLL_SECONDS * 1000;
+
+/** A count and its noun, "1 run" or "4 runs". */
+export function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
 /** A duration as hours and minutes, e.g. "6 h 12 m". */
 export function duration(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return NONE;
@@ -45,9 +57,13 @@ export function time(value: string | null | undefined): string {
   return match ? `${match[1]} ${match[2]} UTC` : value;
 }
 
-/** The relaunches of a cloud run, used of allowed. */
-export function relaunches(run: Run): string {
-  return run.relaunch ? `${run.relaunch.used} of ${run.relaunch.allowed}` : NONE;
+/** A run's short label, "12-10 08:00 · 9 · be4b25e": its start (UTC), size and commit, or
+ * "local" for a run of this machine; the run id if it has no start. */
+export function runLabel(run: Run): string {
+  const match = /^\d{4}-(\d\d-\d\d)T(\d\d:\d\d)/.exec(run.started ?? "");
+  if (!match) return run.run_id;
+  const source = run.kind === "local" ? "local" : (run.commit ?? "?").slice(0, 7);
+  return `${match[1]} ${match[2]} · ${run.size ?? "?"} · ${source}`;
 }
 
 /** What the watcher does about a run's relaunch, if anything. */
@@ -93,11 +109,19 @@ export function confirmText(plan: Plan): string {
     : `confirm: queue, to reserve at most ${reserve} at its start`;
 }
 
-/** The commit a plan runs: a queued one without a commit given runs master at its start. */
+/** The commit a plan runs: a queued one without a commit given runs its branch's head at its
+ * start. */
 export function planCommit(plan: Plan): string {
   return plan.queued_behind !== null && !plan.commit_given
-    ? "master at its start"
+    ? `${plan.branch} at its start`
     : `commit ${plan.commit}`;
+}
+
+/** Where a plan's commit comes from: the hash given, or the head of its branch on GitHub now. */
+export function planSource(plan: Plan): string {
+  return plan.commit_given
+    ? `commit ${plan.commit}, as given`
+    : `commit ${plan.commit}, the head of ${plan.branch} on GitHub now`;
 }
 
 /** What a plan's spot bid does; null without one. */
