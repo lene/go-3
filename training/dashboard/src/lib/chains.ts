@@ -97,11 +97,6 @@ export interface Shelved {
   archived: Chain[];
 }
 
-/** Whether a chain is successful: still going (booting or running) or done; stopped is not. */
-function successful(chain: Chain): boolean {
-  return chain.latest.running || chain.latest.outcome === "done";
-}
-
 /** Whether a chain shows whatever its age: it runs, waits for a relaunch or has the selected
  * run. */
 function pinned(chain: Chain, selected: string | null): boolean {
@@ -113,16 +108,12 @@ function pinned(chain: Chain, selected: string | null): boolean {
   );
 }
 
-/** The chains shown: the two latest of each kind and size and, if neither is successful, the
- * latest that is; and every pinned chain. The others are archived. */
+/** The chains shown: the two latest of each kind and size, failed or not, and every pinned chain.
+ * The others are archived. */
 export function shelve(grouped: readonly Chain[], selected: string | null): Shelved {
   const group = (chain: Chain) => `${chain.latest.kind} ${String(chain.latest.size)}`;
-  const recentOf = (key: string) => {
-    const members = grouped.filter((chain) => group(chain) === key);
-    const latest = members.slice(0, RECENT_CHAINS);
-    const success = latest.some(successful) ? [] : members.filter(successful).slice(0, 1);
-    return [...latest, ...success];
-  };
+  const recentOf = (key: string) =>
+    grouped.filter((chain) => group(chain) === key).slice(0, RECENT_CHAINS);
   const kept = new Set([...new Set(grouped.map(group))].flatMap(recentOf));
   const shows = (chain: Chain) => kept.has(chain) || pinned(chain, selected);
   return {

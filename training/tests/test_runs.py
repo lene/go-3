@@ -1,5 +1,6 @@
 import json
 import os
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -115,6 +116,14 @@ def test_the_stage_and_games_of_a_self_play_come_from_the_log():
     assert summary.started == datetime(2026, 12, 10, 8, 5, 1, tzinfo=UTC)
 
 
+def test_the_stage_starts_at_the_time_of_its_line_if_it_has_one():
+    timed = summarize(log(f"2026-12-10T08:30:00Z {SELF_PLAY}", "20 of 200 games played"))
+    assert timed.stage_started == datetime(2026, 12, 10, 8, 30, tzinfo=UTC)
+    later = summarize(log(SELF_PLAY, f"2026-12-10T09:00:00Z {TRAINING}"))
+    assert later.stage_started == datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+    assert summarize(log(SELF_PLAY)).stage_started is None
+
+
 def test_a_resumed_self_play_counts_the_games_recorded_already():
     resumed = "playing 40 of 200 games, 160 recorded already"
     assert summarize(log(SELF_PLAY, resumed)).progress == Progress(160, 200, GAMES)
@@ -170,7 +179,8 @@ def timed(text: str) -> str:
 )
 def test_a_log_with_times_in_front_of_the_loop_lines_reads_as_one_without(lines):
     old = log(*lines)
-    assert summarize(timed(old)) == summarize(old)
+    # only the stage's start differs: the untimed log has no time for it
+    assert replace(summarize(timed(old)), stage_started=None) == summarize(old)
     assert summarize(timed(old)).pid == 4242
 
 

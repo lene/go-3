@@ -56,6 +56,7 @@ import mimetypes
 import re
 import shlex
 import socket
+import subprocess  # nosec B404: the front end's own build, never a page's text
 import sys
 import threading
 import traceback
@@ -111,7 +112,13 @@ PROGRAM = "training-dashboard"
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 TRAINING_DIR = Path(__file__).resolve().parents[1]
-DEFAULT_STATIC = TRAINING_DIR / "dashboard" / "dist"
+# the checkout, whatever directory the dashboard is started in: the paths that follow do not
+# depend on it (sbt in the wrong directory fails with a launcher error)
+REPOSITORY_ROOT = TRAINING_DIR.parent
+FRONT_END_DIR = TRAINING_DIR / "dashboard"
+DEFAULT_STATIC = FRONT_END_DIR / "dist"
+# what a build of the front end is made of; a newer one than the build makes it stale
+FRONT_END_SOURCES = ("src", "index.html", "package.json", "package-lock.json", "vite.config.ts")
 SETTINGS_FILE = "dashboard.json"
 LOCK_FILE = ".dashboard.lock"
 LIMITS_SECONDS = 300
@@ -966,10 +973,15 @@ def _parser() -> argparse.ArgumentParser:
         "--environment", choices=cloud.ENVIRONMENTS, default=cloud.DEFAULT_ENVIRONMENT
     )
     parser.add_argument("--stack-region", default=cloud.DEFAULT_STACK_REGION)
-    parser.add_argument("--repository", type=Path, default=loop.DEFAULT_REPOSITORY)
-    parser.add_argument("--runs", type=Path, default=loop.DEFAULT_RUNS, help="the run logs")
-    parser.add_argument("--models", type=Path, default=loop.DEFAULT_MODELS, help="the store")
-    parser.add_argument("--static", type=Path, default=DEFAULT_STATIC, help="the front end")
+    parser.add_argument("--repository", type=Path, default=REPOSITORY_ROOT)
+    parser.add_argument("--runs", type=Path, default=REPOSITORY_ROOT / "runs", help="the run logs")
+    parser.add_argument("--models", type=Path, default=REPOSITORY_ROOT / "models", help="the store")
+    parser.add_argument(
+        "--static",
+        type=Path,
+        default=DEFAULT_STATIC,
+        help="the front end (default: built from training/dashboard if missing or out of date)",
+    )
     parser.add_argument(
         "--sbt", default=loop.DEFAULT_SBT, help="the sbt command of the test matches"
     )
@@ -1000,11 +1012,55 @@ def single_instance(runs_dir: Path) -> Iterator[None]:
         yield
 
 
+def _newest(path: Path) -> float:
+    """The latest modification time of a file or of the files under a directory; 0 if none."""
+    files = [path] if path.is_file() else [file for file in path.rglob("*") if file.is_file()]
+    return max((file.stat().st_mtime for file in files), default=0.0)
+
+
+def front_end_stale(front_end: Path = FRONT_END_DIR) -> bool:
+    """Whether the front end's build is missing or older than its sources."""
+    built = front_end / "dist" / "index.html"
+    if not built.is_file():
+        return True
+    return any(_newest(front_end / name) > built.stat().st_mtime for name in FRONT_END_SOURCES)
+
+
+def ensure_front_end(
+    front_end: Path = FRONT_END_DIR,
+    run: Callable[[Sequence[str], Path], int] = lambda command, cwd: subprocess.call(
+        command, cwd=cwd
+    ),
+) -> None:
+    """Build the front end (`npm ci` once, then `npm run build`) if it is missing or out of
+    date, so that `uv run training-dashboard` is all it takes. Without npm or after a failed
+    build, the dashboard still starts: its page then says that the front end is not built."""
+    if not front_end_stale(front_end):
+        return
+    steps = [["npm", "run", "build"]]
+    if not (front_end / "node_modules").is_dir():
+        steps.insert(0, ["npm", "ci"])
+    for step in steps:
+        print(f"{PROGRAM}: building the front end: {' '.join(step)}", flush=True)
+        try:
+            code = run(step, front_end)
+        except OSError as error:
+            print(f"{PROGRAM}: cannot build the front end: {error}", flush=True)
+            return
+        if code != 0:
+            print(f"{PROGRAM}: {' '.join(step)} exited with code {code}", flush=True)
+            return
+
+
 def main(
     argv: Sequence[str] | None = None,
     aws_factory: Callable[[str | None], cloud.Aws] = cloud.aws_cli,
 ) -> None:
     args = _parser().parse_args(argv)
+    if not (args.repository / "build.sbt").is_file():
+        raise SystemExit(f"{PROGRAM}: {args.repository} is not the go-3 checkout (no build.sbt)")
+    if args.static == DEFAULT_STATIC:
+        ensure_front_end()
     stack = cloud.RunOptions(
         commit="",
         hours=0,

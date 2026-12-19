@@ -27,11 +27,17 @@ export function usd(value: number | null | undefined): string {
   return value === null || value === undefined ? NONE : `${value.toFixed(2)} USD`;
 }
 
-/** The month's figures: what its runs reserved, what the settled ones cost, and what is left
- * of the limit after the settled costs and the reservations of the other runs. */
-export function monthFigures(month: Month): string {
-  const left = `${usd(month.remaining_usd)} of ${usd(month.month_limit_usd)} remaining`;
-  return `${usd(month.reserved_usd)} reserved, ${usd(month.settled_usd)} settled; ${left}`;
+/** The month's budget as lines that add up: what ended runs cost, what runs not yet ended hold
+ * back (their reservation, the most they may cost), the two together against the limit, and
+ * what is left. */
+export function monthLines(month: Month): string[] {
+  const held = Math.max(0, month.counted_usd - month.settled_usd);
+  return [
+    `spent by ended runs: ${usd(month.settled_usd)}`,
+    `held for runs not ended yet: ${usd(held)}`,
+    `used: ${usd(month.counted_usd)} of the limit of ${usd(month.month_limit_usd)}`,
+    `left: ${usd(month.remaining_usd)}`,
+  ];
 }
 
 export function price(value: number): string {
@@ -85,6 +91,29 @@ export function stage(run: Run): string {
   if (run.stage) return run.stage;
   if (run.outcome === "booting") return "booting";
   return run.running ? "setting up" : NONE;
+}
+
+/** When the run's current step is expected to end, at the pace it has had since it began; null
+ * for an ended run, a step without a start time or progress, and one that has made none yet. */
+export function stageEta(run: Run, now: Date): Date | null {
+  const { progress: done, stage_started: began } = run;
+  if (!run.running || !done || !began || done.done <= 0 || done.done >= done.total) return null;
+  const elapsed = now.getTime() - new Date(began).getTime();
+  if (!Number.isFinite(elapsed) || elapsed <= 0) return null;
+  return new Date(now.getTime() + (elapsed * (done.total - done.done)) / done.done);
+}
+
+/** What a run's row says when the mouse is over it: when the run started and, if it still
+ * runs, since when its step goes and about when that ends. */
+export function runTooltip(run: Run, now: Date): string {
+  const lines = [`started ${time(run.started)}`];
+  if (run.ended) lines.push(`ended ${time(run.ended)}`);
+  if (run.running && run.stage_started) {
+    lines.push(`${stage(run)}: since ${time(run.stage_started)}`);
+  }
+  const eta = stageEta(run, now);
+  if (eta) lines.push(`${stage(run)}: ends about ${time(eta.toISOString())} (an estimate)`);
+  return lines.join("\n");
 }
 
 export function canStop(run: Run): boolean {

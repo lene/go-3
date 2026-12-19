@@ -23,6 +23,7 @@ export function cloudRun(changes: Partial<Run> = {}): Run {
     running: true,
     stage: "match of candidate 2, attempt 1",
     progress: { done: 60, total: 100, unit: "games" },
+    stage_started: "2026-12-10T12:00:00Z",
     started: "2026-12-10T08:00:00Z",
     ended: null,
     elapsed_seconds: 6 * 3600 + 12 * 60,

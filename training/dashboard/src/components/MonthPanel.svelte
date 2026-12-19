@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Api } from "../lib/api";
-  import { monthFigures, usd } from "../lib/format";
+  import { monthLines, usd } from "../lib/format";
   import { saveMonthLimit } from "../lib/month";
   import type { Month } from "../lib/types";
   import Help from "./Help.svelte";
@@ -39,19 +39,25 @@
 </script>
 
 <section>
-  <h2>Month</h2>
+  <h2>Cloud budget this month</h2>
   <Help panel="the month">
     <p>
-      What this month's cloud runs reserved and what the settled ones cost, and what is left of
-      the monthly limit. Set writes the limit, which cloud-run reads too; it must be at least the
-      per-run limit{month ? ` of ${usd(month.run_limit_usd)}` : ""} and what the month counts
-      already. A run counts its full reservation until a dashboard settles it at its cost once it
-      has ended.
+      The spending limit of this calendar month's cloud runs. A launch reserves the most its run
+      may cost (its hours at the highest price); the reservation is held against the limit until
+      the run has ended and a dashboard settles it at the real cost. So the budget is: what ended
+      runs really cost, plus what runs not ended yet hold, which together are what the limit is
+      checked against, and the rest is left for new launches. Set writes the limit, which
+      cloud-run reads too; it must be at least the per-run limit{month
+        ? ` of ${usd(month.run_limit_usd)}`
+        : ""} and what the month counts already.
     </p>
   </Help>
   {#if error}<p class="error">{error}</p>{/if}
   {#if month}
-    <p><strong>{month.month}</strong>: {monthFigures(month)}</p>
+    <p><strong>{month.month}</strong></p>
+    <ul>
+      {#each monthLines(month) as line (line)}<li>{line}</li>{/each}
+    </ul>
     <p>
       <label>
         monthly limit, USD

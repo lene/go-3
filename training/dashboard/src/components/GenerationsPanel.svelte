@@ -8,12 +8,13 @@
     offersGenerationZero,
     promotion,
     rating,
+    recentGenerations,
     rejections,
     testResult,
     where,
   } from "../lib/evaluation";
   import { time } from "../lib/format";
-  import type { GenerationsView, Job } from "../lib/types";
+  import type { GenerationRow, GenerationsView, Job } from "../lib/types";
   import Help from "./Help.svelte";
 
   interface Props {
@@ -42,6 +43,43 @@
   }
 </script>
 
+{#snippet table(rows: GenerationRow[])}
+  <table>
+    <thead>
+      <tr>
+        <th>gen</th>
+        <th>stored</th>
+        <th>promotion</th>
+        <th>rejected</th>
+        <th>final loss</th>
+        <th>records</th>
+        <th>komi</th>
+        <th>rating</th>
+        <th>test matches</th>
+      </tr>
+    </thead>
+    <tbody>
+      {#each rows as row (row.generation)}
+        <tr>
+          <td>{row.generation}</td>
+          <td>{where(row)}</td>
+          <td>{promotion(row.promotion)}</td>
+          <td class="wrap">{rejections(row.rejections)}</td>
+          <td>{finalLoss(row.training)}</td>
+          <td>{count(row.training?.records)}</td>
+          <td>{komi(row.komi)}</td>
+          <td>{rating(row.rating)}</td>
+          <td class="wrap">
+            {#each row.tests as line, index (index)}
+              <div>{testResult(line)}</div>
+            {/each}
+          </td>
+        </tr>
+      {/each}
+    </tbody>
+  </table>
+{/snippet}
+
 <section>
   <h2>Generations</h2>
   <Help panel="generations">
@@ -69,40 +107,14 @@
       {#if size.generations.length === 0}
         <p class="muted">No promoted generation in the store or the bucket.</p>
       {:else}
-        <table>
-          <thead>
-            <tr>
-              <th>gen</th>
-              <th>stored</th>
-              <th>promotion</th>
-              <th>rejected</th>
-              <th>final loss</th>
-              <th>records</th>
-              <th>komi</th>
-              <th>rating</th>
-              <th>test matches</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each size.generations as row (row.generation)}
-              <tr>
-                <td>{row.generation}</td>
-                <td>{where(row)}</td>
-                <td>{promotion(row.promotion)}</td>
-                <td class="wrap">{rejections(row.rejections)}</td>
-                <td>{finalLoss(row.training)}</td>
-                <td>{count(row.training?.records)}</td>
-                <td>{komi(row.komi)}</td>
-                <td>{rating(row.rating)}</td>
-                <td class="wrap">
-                  {#each row.tests as line, index (index)}
-                    <div>{testResult(line)}</div>
-                  {/each}
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
+        {@const { older, recent } = recentGenerations(size.generations)}
+        {#if older.length}
+          <details>
+            <summary>{older.length} older generations</summary>
+            {@render table(older)}
+          </details>
+        {/if}
+        {@render table(recent)}
       {/if}
       {#if size.bots.length}
         <p>

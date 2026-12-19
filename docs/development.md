@@ -749,12 +749,13 @@ local run whose dashboard stopped, otherwise shows as running.
 #### Training dashboard
 
 `training-dashboard` watches and steers the training runs from a page on this machine. It runs
-in `training/` with the operator's AWS profile, like `cloud-run`, and serves on 127.0.0.1 only,
-with no login:
+with the operator's AWS profile, like `cloud-run`, and serves on 127.0.0.1 only, with no login.
+It finds the checkout, its `runs/` and its `models/` itself, so it starts from the root or from
+`training/`, and it builds the page (`npm ci`, `npm run build`) at its start if that is missing
+or older than `training/dashboard/src`:
 
 ```bash
-cd training/dashboard; npm ci; npm run build; cd ..   # once, and after a change of the page
-uv run training-dashboard --profile <profile>          # http://127.0.0.1:8765/
+uv run --project training training-dashboard --profile <profile>   # http://127.0.0.1:8765/
 ```
 
 The page lists every run: the cloud runs of the ledger (every month's) with their host logs and
@@ -948,8 +949,9 @@ dashboard that cannot copy it does not start. One dashboard at a time uses a `--
 second one, even on another port, refuses to start (the lock `runs/.dashboard.lock`), since both
 would start and stop the same local runs and share one name in the relaunch claims. Options:
 `--port` (default 8765; 0 takes a free one), `--profile`, `--environment`, `--stack-region`,
-`--repository` (for the commit, default `..`), `--runs` (default `../runs`), `--models` (default
-`../models`), `--static` (the built page, default `dashboard/dist`), and for the test matches
+`--repository` (where sbt runs and the commit comes from, default the checkout's root), `--runs`
+(default `runs/` of the root), `--models` (default `models/` of the root), `--static` (the built
+page, default `training/dashboard/dist`, built if stale), and for the test matches
 `--sbt` (default `sbt`), `--device` (default `cuda`) and `--parallel` (default 32).
 
 Upgrading from a dashboard that kept its state in `runs/dashboard.json`: stop every older
@@ -971,7 +973,7 @@ npm ci
 npm run lint      # ESLint
 npm run check     # svelte-check: TypeScript and the components
 npm test          # Vitest, with coverage
-npm run build     # dist/, which training-dashboard serves
+npm run build     # dist/, which training-dashboard serves (and builds itself if it is stale)
 npm run dev       # a page with hot reload on Vite's port, the API of a dashboard on 8765
 ```
 

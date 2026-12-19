@@ -5,6 +5,7 @@
     MAX_SIMULATIONS,
     SERVER_MAX_GAMES,
     SIMULATIONS,
+    noLocalGenerationText,
     strategies,
     testProblem,
   } from "../lib/evaluation";
@@ -119,7 +120,9 @@
       </select>
     </label>
     {#if !local.length}
-      <span class="muted">no generation of size {size} in the local store</span>
+      <span class="muted">
+        {noLocalGenerationText(size, generations?.sizes.find((entry) => entry.size === size))}
+      </span>
     {/if}
   </p>
   <p>
