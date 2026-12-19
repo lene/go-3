@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { ALL_CHAINS, filterChains, matches, outcomeChoices } from "./chainfilter";
-import { chains } from "./chains";
+import {
+  ALL_CHAINS,
+  filterChains,
+  filterShelved,
+  matches,
+  outcomeChoices,
+} from "./chainfilter";
+import { chains, shelve } from "./chains";
 import { cloudRun, relaunch } from "./fixtures";
 import type { Run } from "./types";
 
@@ -49,6 +55,18 @@ describe("chain filter", () => {
     ]);
     expect(filterChains(grouped, { size: 7, outcome: "reclaimed" })).toEqual([]);
     expect(matches(grouped[0], { size: 7, outcome: "running" })).toBe(true);
+  });
+
+  it("narrows the shown and the archived chains alike", () => {
+    const grouped = chains(RUNS);
+    const shelved = { shown: grouped.slice(0, 2), archived: grouped.slice(2) };
+    const reclaimed = filterShelved(shelved, { size: null, outcome: "reclaimed" });
+    expect([ids(reclaimed.shown), ids(reclaimed.archived)]).toEqual([
+      ["7-reclaimed"],
+      ["9-reclaimed"],
+    ]);
+    const all = filterShelved(shelve(grouped, null), ALL_CHAINS);
+    expect(all).toEqual(shelve(grouped, null));
   });
 
   it("leaves none of a size that has no run", () => {

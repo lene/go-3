@@ -1,7 +1,7 @@
 // The runs list's size and outcome filter: it narrows relaunch chains (`chains.ts`) by their latest
 // runs, the chains shown and the archived ones alike.
 
-import type { Chain } from "./chains";
+import type { Chain, Shelved } from "./chains";
 import type { Outcome } from "./types";
 
 /** The chains of a size and of an outcome of their latest runs; null for all. */
@@ -26,6 +26,14 @@ export function matches(chain: Chain, filter: ChainFilter): boolean {
 /** The chains of `grouped` that the filter keeps, in their order. */
 export function filterChains(grouped: readonly Chain[], filter: ChainFilter): Chain[] {
   return grouped.filter((chain) => matches(chain, filter));
+}
+
+/** The shown and the archived chains of `shelved` that the filter keeps. */
+export function filterShelved(shelved: Shelved, filter: ChainFilter): Shelved {
+  return {
+    shown: filterChains(shelved.shown, filter),
+    archived: filterChains(shelved.archived, filter),
+  };
 }
 
 /** The outcome select's choices: the outcomes of the chains' latest runs, alphabetically, with

@@ -392,3 +392,12 @@ label {
 fieldset.local-loop {
   margin-bottom: 12px;
 }
+
+/* the runs list's size and outcome filter */
+.list-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 0;
+  margin-bottom: 6px;
+}

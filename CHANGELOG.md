@@ -13,8 +13,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The launch panel's help says that a launch of a size goes on from the size's state in the
   bucket, `training/state/<size>/` (its self-play records, candidates, interrupted matches and
   published generations), as a relaunch does (#288).
-- A size and outcome filter of relaunch chains by their latest runs (`lib/chainfilter.ts`), for
-  the runs list (#288).
+- A size and an outcome select in the runs list, which narrow the shown and the archived chains
+  by their latest runs (`lib/chainfilter.ts`); the choice stays across the 30 s polls until the
+  page is reloaded, and with no chain left the list says "no run matches" (#288).
 
 ### Changed
 

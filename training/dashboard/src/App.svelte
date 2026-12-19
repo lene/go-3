@@ -156,6 +156,10 @@
           details and log.
         </p>
         <p>
+          The size and outcome selects narrow the shown and the archived chains to those whose
+          latest run has them; the choice lasts until the page is reloaded.
+        </p>
+        <p>
           Stop asks once and stops on the second click: a cloud host sees its stop marker within
           a minute, a local run gets TERM; both go on from there in the next run.
         </p>
@@ -163,7 +167,13 @@
       {#if errors.runs}<p class="error">{errors.runs}</p>{/if}
       {#if errors.stop}<p class="error">stop: {errors.stop}</p>{/if}
       {#if view}
-        <RunTable runs={view.runs} {selected} onselect={(id) => (selected = id)} onstop={stop} />
+        <RunTable
+          runs={view.runs}
+          sizes={defaults?.sizes ?? []}
+          {selected}
+          onselect={(id) => (selected = id)}
+          onstop={stop}
+        />
       {:else if !errors.runs}
         <p class="muted">loading…</p>
       {/if}
