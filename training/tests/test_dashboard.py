@@ -38,6 +38,7 @@ from test_cloud import (
 from test_loop import SLEEPER, add_records, make_model
 
 from go3d_training import dashboard as dashboard_module
+from go3d_training import loop
 from go3d_training.cloud import BID_REFUSAL, DEFAULT_STACK_REGION, CloudError, RunOptions
 from go3d_training.dashboard import (
     BRANCHES_SECONDS,
@@ -490,6 +491,47 @@ def test_the_defaults_leave_the_commit_to_github(board) -> None:
     defaults = board.defaults()
     assert "commit" not in defaults
     assert defaults["sizes"] == [5, 7, 9, 11, 13]
+
+
+def test_the_defaults_give_the_loop_options_of_the_forms_from_the_loop(board) -> None:
+    options = {option["name"]: option for option in board.defaults()["loop_options"]}
+    assert list(options) == [
+        "promotions",
+        "max_rejections",
+        "selfplay_games",
+        "match_games",
+        "threshold",
+        "simulations",
+        "parallel",
+    ]
+    assert options["promotions"]["default"] is None
+    assert options["max_rejections"] == {
+        "name": "max_rejections",
+        "option": "--max-rejections",
+        "default": loop.DEFAULT_MAX_REJECTIONS,
+        "help": "stop with an error after this many rejections in a row",
+    }
+    defaults = {name: option["default"] for name, option in options.items()}
+    assert defaults == {
+        "promotions": None,
+        "max_rejections": loop.DEFAULT_MAX_REJECTIONS,
+        "selfplay_games": loop.DEFAULT_SELFPLAY_GAMES,
+        "match_games": loop.DEFAULT_MATCH_GAMES,
+        "threshold": loop.DEFAULT_THRESHOLD,
+        "simulations": loop.DEFAULT_SIMULATIONS,
+        "parallel": loop.DEFAULT_PARALLEL,
+    }
+    assert all(option["help"] for option in options.values())
+
+
+def test_the_loop_options_of_the_fields_are_what_the_loop_parses(board) -> None:
+    args = [
+        arg
+        for option in board.defaults()["loop_options"]
+        for arg in (option["option"], str(option["default"] or 2))
+    ]
+    parsed = loop.parse_loop_options(["--size", "5", *args])
+    assert (parsed.promotions, parsed.threshold) == (2, loop.DEFAULT_THRESHOLD)
 
 
 # the commit of a launch, which the host clones from GitHub

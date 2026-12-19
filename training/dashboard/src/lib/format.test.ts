@@ -7,6 +7,8 @@ import {
   canCancel,
   canStop,
   confirmText,
+  deadlineText,
+  localMinute,
   planCommit,
   planSource,
   plural,
@@ -219,5 +221,30 @@ describe("actions", () => {
     );
     expect(runLabel(cloudRun({ commit: null, size: null }))).toBe("12-10 08:00 · ? · ?");
     expect(runLabel(cloudRun({ started: null }))).toBe("20261210T080000Z-9-be4b25e");
+  });
+});
+
+describe("deadline", () => {
+  const now = new Date("2026-12-19T09:30:00Z");
+
+  it("is the local time the hours after now for a launch confirmed now", () => {
+    expect(deadlineText(plan({ hours: 28 }), now, "UTC")).toBe(
+      "about Sun 12-20 13:30 if confirmed now",
+    );
+    expect(deadlineText(plan({ hours: 28 }), now, "Europe/Berlin")).toBe(
+      "about Sun 12-20 14:30 if confirmed now",
+    );
+    expect(deadlineText(plan({ hours: 0.5 }), now, "UTC")).toBe(
+      "about Sat 12-19 10:00 if confirmed now",
+    );
+  });
+
+  it("is the hours after it starts for a queued launch", () => {
+    const queued = plan({ hours: 28, queued_behind: "20261219T080000Z-9-be4b25e" });
+    expect(deadlineText(queued, now, "UTC")).toBe("28 h after it starts");
+  });
+
+  it("shows a time as the viewer's local weekday, date and minute", () => {
+    expect(localMinute(new Date("2026-12-31T23:59:59Z"), "UTC")).toBe("Thu 12-31 23:59");
   });
 });

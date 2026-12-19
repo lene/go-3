@@ -783,7 +783,17 @@ What the page does, through `cloud.py`:
 
 - Launch: the size, branch, commit, hours, loop arguments, relaunches and an optional spot bid in
   USD/h, `cloud-run`'s `--max-price` (the form sends it as `max_price_usd`, left out when empty; a
-  bid that is no number above 0 is refused). The branch select lists the repository's branches on
+  bid that is no number above 0 is refused). The loop arguments, in the launch and the local
+  form, are a number field for each of `--promotions`, `--max-rejections`, `--selfplay-games`,
+  `--match-games`, `--threshold`, `--simulations` and `--parallel`, which starts at its default,
+  and an "advanced" text for the others: the defaults and help texts come from the loop's parser
+  (`loop_options` in `/api/defaults`), so the page holds no copy. The form sends `--promotions`
+  and the fields that differ from their default, then the advanced text, as `loop_args`; the page
+  refuses promotions that are not 1 or more, and an option that is a field and in the advanced
+  text (an abbreviation of one field counts), and the server checks the rest as before. A launch
+  of a size goes on from the size's state in the bucket, as a relaunch does. The plan shows the
+  deadline next to the reservation: the local time the hours after now if confirmed now (the
+  host's deadline counts from its launch), or the hours after it starts for a queued launch. The branch select lists the repository's branches on
   GitHub, master first (`GET /api/branches`, asked of GitHub without a token at most every
   5 minutes; a refusal such as a used-up rate limit shows instead, and master still launches).
   Without a commit, plan takes the head of the branch on GitHub, and a queued launch the head as

@@ -4,6 +4,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.100] - 2026-12-19
+
+### Added
+
+- The plan of a launch shows its deadline next to the reservation: the local time its hours after
+  now, if confirmed now, or its hours after it starts for a queued launch (#288).
+- The launch panel's help says that a launch of a size goes on from the size's state in the
+  bucket, `training/state/<size>/` (its self-play records, candidates, interrupted matches and
+  published generations), as a relaunch does (#288).
+- A size and outcome filter of relaunch chains by their latest runs (`lib/chainfilter.ts`), for
+  the runs list (#288).
+
+### Changed
+
+- The dashboard's launch and local forms have a number field for each of the loop's options
+  `--promotions`, `--max-rejections`, `--selfplay-games`, `--match-games`, `--threshold`,
+  `--simulations` and `--parallel`, which shows its default, and an "advanced" text for the other
+  options, instead of one text of loop arguments. The defaults and help texts come from the
+  loop's parser (`loop_options` in `/api/defaults`). The form sends `--promotions` and the fields
+  that differ from their default, then the advanced text; promotions that are not 1 or more, and
+  an option that is a field and in the advanced text, are refused on the page (#288).
+
 ## [0.7.98] - 2026-12-19
 
 ### Added
@@ -235,6 +257,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.100]: https://github.com/lene/go-3/compare/0.7.99...0.7.100
 [0.7.98]: https://github.com/lene/go-3/compare/0.7.97...0.7.98
 [0.7.97]: https://github.com/lene/go-3/compare/0.7.96...0.7.97
 [0.7.96]: https://github.com/lene/go-3/compare/0.7.95...0.7.96

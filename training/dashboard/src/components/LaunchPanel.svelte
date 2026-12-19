@@ -7,6 +7,7 @@
     bidProblem,
     bidText,
     confirmText,
+    deadlineText,
     launchForm,
     launchProblem,
     planCommit,
@@ -17,8 +18,10 @@
     usd,
   } from "../lib/format";
   import { missingSizesText } from "../lib/defaults";
+  import { loopArgs, type LoopValues } from "../lib/loopoptions";
   import type { Defaults, Plan } from "../lib/types";
   import Help from "./Help.svelte";
+  import LoopFields from "./LoopFields.svelte";
 
   interface Props {
     api: Api;
@@ -35,17 +38,32 @@
   let branchError = $state<string | null>(null);
   let size = $state(9);
   let hours = $state(18);
-  let loopArgs = $state("--promotions 1");
+  let loopValues = $state<LoopValues>({});
+  let advanced = $state("");
   let relaunchCount = $state(3);
   let bid = $state("");
   let plan = $state<Plan | null>(null);
   let busy = $state(false);
   let error = $state<string | null>(null);
 
+  // the time of a plan's deadline if confirmed now, which goes on each minute while it shows
+  let now = $state(new Date());
+  const MINUTE_MS = 60_000;
+
+  $effect(() => {
+    if (!plan) return;
+    now = new Date();
+    const timer = setInterval(() => (now = new Date()), MINUTE_MS);
+    return () => clearInterval(timer);
+  });
+
   async function makePlan() {
+    const loop = loopArgs(defaults?.loop_options ?? [], loopValues, advanced);
     const problem =
-      launchProblem(hours, relaunchCount, defaults?.max_relaunches) ?? bidProblem(bid);
-    if (problem) {
+      launchProblem(hours, relaunchCount, defaults?.max_relaunches) ??
+      bidProblem(bid) ??
+      loop.problem;
+    if (problem || loop.args === null) {
       error = problem;
       return;
     }
@@ -58,7 +76,7 @@
         branch: branchError ? "" : branch,
         size,
         hours,
-        loop_args: loopArgs,
+        loop_args: loop.args,
         relaunches: relaunchCount,
       };
       plan = await api.plan(launchForm(fields, bid));
@@ -115,6 +133,11 @@
         <strong>Relaunches</strong>: how many times a spot reclaim relaunches the run.
         <strong>Spot bid</strong>: the most a host may cost per hour, its spot max price; without
         one, the max price is the offer's price times the price factor.
+      </li>
+      <li>
+        A launch of a size goes on from the size's state in the bucket,
+        <code>training/state/&lt;size&gt;/</code>: its self-play records, its candidates and
+        interrupted matches, and its published generations, as a relaunch does.
       </li>
       <li>
         One host runs per size: a launch of a busy size is queued. The watcher, which relaunches
@@ -189,10 +212,9 @@
     </fieldset>
     <fieldset>
       <legend>loop</legend>
-      <label class="field">
-        <span>arguments</span>
-        <input class="args" bind:value={loopArgs} />
-      </label>
+      {#if defaults}
+        <LoopFields options={defaults.loop_options} bind:values={loopValues} bind:advanced />
+      {/if}
     </fieldset>
   </div>
   <button onclick={makePlan} disabled={busy || !defaults}>plan</button>
@@ -219,7 +241,8 @@
       </tbody>
     </table>
     <p>
-      Reservation: <strong>{plan.reservation.description}</strong>; this month
+      Reservation: <strong>{plan.reservation.description}</strong>; deadline
+      <strong>{deadlineText(plan, now)}</strong>; this month
       {usd(plan.month.counted_usd)} settled or reserved, {usd(plan.month.after_usd)} of
       {usd(plan.month.limit_usd)} with this run (per-run limit {usd(plan.run_limit_usd)}).
     </p>

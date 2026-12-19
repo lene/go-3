@@ -139,6 +139,32 @@ export function queuedStartText(plan: Plan): string {
     : `on the offers at or below the bid of ${price(plan.max_price_usd)}, if it still fits the limits`;
 }
 
+/** A time as the viewer's local "Sun 12-20 14:05"; `timeZone` stands in for the viewer's. */
+export function localMinute(at: Date, timeZone?: string): string {
+  const parts: Record<string, string> = Object.fromEntries(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      weekday: "short",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    })
+      .formatToParts(at)
+      .map((part) => [part.type, part.value]),
+  );
+  return `${parts.weekday} ${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+}
+
+/** When a plan's run reaches its deadline, its hours after its launch: the local time if it is
+ * confirmed `now`, or the hours after it starts if it is queued. */
+export function deadlineText(plan: Plan, now: Date, timeZone?: string): string {
+  if (plan.queued_behind) return `${plan.hours} h after it starts`;
+  const at = new Date(now.getTime() + plan.hours * 3_600_000);
+  return `about ${localMinute(at, timeZone)} if confirmed now`;
+}
+
 /** The spot bid of a launch form as a number, a decimal comma read as a point; null if empty. */
 function bidValue(bid: string): number | null {
   return bid.trim() === "" ? null : Number(bid.trim().replace(",", "."));
