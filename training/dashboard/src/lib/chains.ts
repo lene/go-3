@@ -87,3 +87,46 @@ export function earlierAttemptText(chain: Chain, index: number): string {
 export function hidingChain(grouped: readonly Chain[], runId: string | null): Chain | undefined {
   return grouped.find((chain) => chain.earlier.some((run) => run.run_id === runId));
 }
+
+/** The chains of each kind and size that the runs list shows; the older ones are archived. */
+const RECENT_CHAINS = 2;
+
+/** The chains a runs list shows and those it folds away as archived, both in the order given. */
+export interface Shelved {
+  shown: Chain[];
+  archived: Chain[];
+}
+
+/** Whether a chain is successful: still going (booting or running) or done; stopped is not. */
+function successful(chain: Chain): boolean {
+  return chain.latest.running || chain.latest.outcome === "done";
+}
+
+/** Whether a chain shows whatever its age: it runs, waits for a relaunch or has the selected
+ * run. */
+function pinned(chain: Chain, selected: string | null): boolean {
+  const { latest } = chain;
+  return (
+    latest.running ||
+    latest.relaunch?.pending === true ||
+    [latest, ...chain.earlier].some((run) => run.run_id === selected)
+  );
+}
+
+/** The chains shown: the two latest of each kind and size and, if neither is successful, the
+ * latest that is; and every pinned chain. The others are archived. */
+export function shelve(grouped: readonly Chain[], selected: string | null): Shelved {
+  const group = (chain: Chain) => `${chain.latest.kind} ${String(chain.latest.size)}`;
+  const recentOf = (key: string) => {
+    const members = grouped.filter((chain) => group(chain) === key);
+    const latest = members.slice(0, RECENT_CHAINS);
+    const success = latest.some(successful) ? [] : members.filter(successful).slice(0, 1);
+    return [...latest, ...success];
+  };
+  const kept = new Set([...new Set(grouped.map(group))].flatMap(recentOf));
+  const shows = (chain: Chain) => kept.has(chain) || pinned(chain, selected);
+  return {
+    shown: grouped.filter(shows),
+    archived: grouped.filter((chain) => !shows(chain)),
+  };
+}

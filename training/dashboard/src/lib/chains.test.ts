@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { attemptText, chains, earlierAttemptText, hidingChain } from "./chains";
+import { attemptText, chains, earlierAttemptText, hidingChain, shelve } from "./chains";
 import { cloudRun, relaunch } from "./fixtures";
 import { NONE } from "./format";
+import type { Run } from "./types";
 
 const FIRST = "20261210T080000Z-9-be4b25e";
 const SECOND = "20261210T120000Z-9-be4b25e";
@@ -79,5 +80,106 @@ describe("chains", () => {
     expect(hidingChain(grouped, SECOND)?.key).toBe(FIRST);
     expect(hidingChain(grouped, THIRD)).toBeUndefined();
     expect(hidingChain(grouped, null)).toBeUndefined();
+  });
+});
+
+describe("shelve", () => {
+  // the id of a run started at `hour` on 2026-12-10, newest first in the lists below
+  const runId = (hour: number) => `20261210T${String(hour).padStart(2, "0")}0000Z-9-be4b25e`;
+  const hour = (run: Run) => run.run_id.slice(9, 11);
+  // an ended run, started at `hour`
+  const ended = (at: number, outcome: Run["outcome"], changes: Partial<Run> = {}) =>
+    cloudRun({
+      run_id: runId(at),
+      outcome,
+      running: false,
+      relaunch: relaunch({ used: 0 }),
+      ...changes,
+    });
+  const ids = (list: { latest: Run }[]) => list.map((chain) => hour(chain.latest));
+
+  it("shows the two latest chains of a size and archives the older ones", () => {
+    const runs = [ended(20, "done"), ended(18, "failed"), ended(16, "done"), ended(14, "failed")];
+    const { shown, archived } = shelve(chains(runs), null);
+    expect([ids(shown), ids(archived)]).toEqual([
+      ["20", "18"],
+      ["16", "14"],
+    ]);
+  });
+
+  it("adds the latest successful chain if neither of the two latest is, not stopped ones", () => {
+    const runs = [
+      ended(20, "failed"),
+      ended(18, "stopped"),
+      ended(16, "reclaimed"),
+      ended(14, "done"),
+      ended(12, "done"),
+    ];
+    expect(ids(shelve(chains(runs), null).shown)).toEqual(["20", "18", "14"]);
+  });
+
+  it("counts each kind and each size on its own", () => {
+    const runs = [
+      ended(20, "done"),
+      ended(19, "done", { kind: "local", relaunch: undefined }),
+      ended(18, "done", { size: 7 }),
+      ended(17, "done"),
+      ended(16, "done", { kind: "local", relaunch: undefined }),
+      ended(15, "done", { size: 7 }),
+      ended(14, "done"),
+      ended(13, "done", { size: null }),
+    ];
+    const { shown, archived } = shelve(chains(runs), null);
+    expect(ids(shown)).toEqual(["20", "19", "18", "17", "16", "15", "13"]);
+    expect(ids(archived)).toEqual(["14"]);
+  });
+
+  it("shows a running, a relaunching and a selected chain whatever its age", () => {
+    const runs = [
+      ended(20, "done"),
+      ended(18, "done"),
+      ended(16, "running", { running: true }),
+      ended(14, "reclaimed", { relaunch: relaunch({ used: 0, pending: true }) }),
+      ended(12, "failed"),
+      ended(10, "failed"),
+    ];
+    const selected = runs[4].run_id;
+    const { shown, archived } = shelve(chains(runs), selected);
+    expect([ids(shown), ids(archived)]).toEqual([["20", "18", "16", "14", "12"], ["10"]]);
+  });
+
+  it("shows an old chain whose earlier run is selected", () => {
+    const runs = [
+      ended(20, "done"),
+      ended(18, "done"),
+      ended(16, "failed", { relaunch: relaunch({ used: 1, parent: runId(14) }) }),
+      ended(14, "reclaimed", { relaunch: relaunch({ used: 0, relaunched_as: runId(16) }) }),
+    ];
+    expect(ids(shelve(chains(runs), null).archived)).toEqual(["16"]);
+    expect(ids(shelve(chains(runs), runId(14)).shown)).toEqual(["20", "18", "16"]);
+  });
+
+  it("counts a booting or an older running chain as the successful one", () => {
+    const booting = [
+      ended(20, "failed"),
+      ended(18, "booting", { running: true }),
+      ended(16, "done"),
+    ];
+    expect(ids(shelve(chains(booting), null).shown)).toEqual(["20", "18"]);
+    const older = [
+      ended(20, "failed"),
+      ended(18, "failed"),
+      ended(16, "running", { running: true }),
+      ended(14, "done"),
+    ];
+    expect(ids(shelve(chains(older), null).shown)).toEqual(["20", "18", "16"]);
+  });
+
+  it("archives nothing of a size with one chain or none", () => {
+    expect(shelve(chains([ended(20, "failed")]), null)).toEqual({
+      shown: chains([ended(20, "failed")]),
+      archived: [],
+    });
+    expect(shelve([], null)).toEqual({ shown: [], archived: [] });
   });
 });
