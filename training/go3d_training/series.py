@@ -22,12 +22,12 @@ from typing import Any
 
 from go3d_training.store import test_log_path
 
-# the bots of the series, weakest first, spread over the ratings that generation 0 of size 5
-# measured for all eight bots (20 games each at 100 simulations, so about 100 points of noise):
-# maximizeDistance -391, closestToStarPoints -202, onStarPoints -159, random -84,
-# closestToCenter -50, maximizeOwnLiberties and minimizeOpponentLiberties +50, prioritiseCapture
-# +202. Generation 28 of size 5 won all 20 games against each of the eight, so a trained
-# generation soon tells no more (`SATURATION`).
+# the bots of the series, weakest first, spread over the ratings that generations 0, 1 and 2 of
+# size 5 measured for all eight bots (20 games each at 100 simulations, so about 100 points of
+# noise): maximizeDistance -355, onStarPoints -179, random -99, maximizeOwnLiberties +4,
+# closestToStarPoints +62, closestToCenter, minimizeOpponentLiberties and prioritiseCapture +96.
+# Generation 28 won all 20 games against each of the eight, so a trained generation soon tells
+# no more (`SATURATION`).
 BOTS = ("maximizeDistance", "random", "prioritiseCapture")
 GAMES = 10
 SIMULATIONS = 100
