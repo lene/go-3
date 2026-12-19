@@ -33,6 +33,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
   included those of settled runs.
 - The loop options other than `--promotions`, and the text for any other option, are folded
   under "advanced options" in the launch and the local form.
+- The folds of the page (help texts, advanced options, older generations, test logs, job logs)
+  keep the state the operator gave them across the 30 s refreshes, which closed them.
 - The Generations panel shows the latest five generations of a size, the older ones folded.
 - The runs list shows the two latest chains of each kind and size, also if both failed; it no
   longer adds the latest successful one.

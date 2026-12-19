@@ -14,6 +14,7 @@
     where,
   } from "../lib/evaluation";
   import { time } from "../lib/format";
+  import { isOpen, remember } from "../lib/folds.svelte";
   import type { GenerationRow, GenerationsView, Job } from "../lib/types";
   import Help from "./Help.svelte";
 
@@ -109,7 +110,10 @@
       {:else}
         {@const { older, recent } = recentGenerations(size.generations)}
         {#if older.length}
-          <details>
+          <details
+            open={isOpen(`older-${size.size}`)}
+            ontoggle={remember(`older-${size.size}`)}
+          >
             <summary>{older.length} older generations</summary>
             {@render table(older)}
           </details>
@@ -126,7 +130,7 @@
         </p>
       {/if}
       {#if size.tests.length}
-        <details>
+        <details open={isOpen(`tests-${size.size}`)} ontoggle={remember(`tests-${size.size}`)}>
           <summary>Test log of size {size.size}: {size.tests.length} test matches</summary>
           <table>
             <thead>

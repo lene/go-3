@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isOpen, remember } from "../lib/folds.svelte";
   import { PROMOTIONS, startValues, type LoopValues } from "../lib/loopoptions";
   import type { LoopOption } from "../lib/types";
   import Help from "./Help.svelte";
@@ -8,9 +9,11 @@
     options: LoopOption[];
     values: LoopValues;
     advanced: string;
+    /** Which form the fields are of, to tell the folds of the two apart. */
+    form: string;
   }
 
-  let { options, values = $bindable(), advanced = $bindable() }: Props = $props();
+  let { options, values = $bindable(), advanced = $bindable(), form }: Props = $props();
 
   // the fields start at their defaults
   $effect.pre(() => {
@@ -55,7 +58,11 @@
     {@render numberField(option)}
   {/each}
 </div>
-<details class="advanced-options">
+<details
+  class="advanced-options"
+  open={isOpen(`advanced-${form}`)}
+  ontoggle={remember(`advanced-${form}`)}
+>
   <summary>advanced options</summary>
   <div class="loop-fields">
     {#each options.filter((option) => option.name !== PROMOTIONS) as option (option.name)}
