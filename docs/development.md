@@ -760,11 +760,15 @@ uv run training-dashboard --profile <profile>          # http://127.0.0.1:8765/
 The page lists every run: the cloud runs of the ledger (every month's) with their host logs and
 hosts, and the local runs of `runs/`, one row per relaunch chain (a run and the runs that
 relaunched it after spot reclaims, linked by the run state's `parent` and `relaunched_as`): the
-chain's latest run, which expands to the earlier ones. A row is labelled with the run's start
-(UTC), size and commit, the run id on hover, and shows its kind, outcome (booting, running, done,
-stopped, reclaimed, failed or deadline), the step it is at (the loop's last step line), the games of
-that step (from `N of M games played` and a resumed self-play's `playing N of M games, K recorded
-already`; the epochs of a training), the elapsed time, the cost so far (elapsed hours times the max
+chain's latest run, which expands to the earlier ones. Of each kind (cloud, local) and size it
+shows the 2 latest chains and, if neither is running or done, the latest running or done one;
+a running or relaunching chain and the selected run's always show. The older chains fold away
+under "archived (n)", closed at first; `/api/runs` still lists every run. A row is labelled with
+the run's start (UTC), size and commit, the run id on hover, and shows its kind, outcome
+(booting, running, done, stopped, reclaimed, failed or deadline), the step it is at (the loop's
+last step line), the games of that step (from `N of M games played` and a resumed self-play's
+`playing N of M games, K recorded already`; the epochs of a training), the elapsed time, the
+cost so far (elapsed hours times the max
 price plus the overhead of the ledger entry, not the spot price at the launch, since AWS bills each
 hour's spot price up to the max price; the settled cost of a settled run) and its attempt, "attempt
 n of m", its place in the chain of the most its relaunches allow. A cloud run without a log is
