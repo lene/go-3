@@ -3,6 +3,9 @@
 
 import type { LoopOption } from "./types";
 
+/** The option a form always sends, which the loop requires. */
+export const PROMOTIONS = "promotions";
+
 /** The value of a required field that a form starts with: one promotion. */
 export const FIRST_VALUE = 1;
 
@@ -44,7 +47,8 @@ function givenTwice(options: readonly LoopOption[], advanced: string): LoopOptio
     .find((option) => option !== undefined);
 }
 
-/** The loop arguments of a form: the required options, the fields that differ from their
+/** The loop arguments of a form: refused without the promotions among the options, as an older
+ * dashboard process gives them; the required options, the fields that differ from their
  * defaults, then the advanced text; refused if a required field is not 1 or more or an option
  * is a field and in the advanced text. The server checks the rest. */
 export function loopArgs(
@@ -52,6 +56,9 @@ export function loopArgs(
   values: LoopValues,
   advanced: string,
 ): LoopArgs {
+  if (!options.some((option) => option.name === PROMOTIONS)) {
+    return refused("the dashboard gives no loop options: restart it");
+  }
   const missing = options.find((option) => required(option) && !isCount(values[option.name]));
   if (missing) return refused(`${missing.option} must be a whole number of 1 or more`);
   const twice = givenTwice(options, advanced);

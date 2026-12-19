@@ -135,9 +135,9 @@
         one, the max price is the offer's price times the price factor.
       </li>
       <li>
-        A launch of a size goes on from the size's state in the bucket,
-        <code>training/state/&lt;size&gt;/</code>: its self-play records, its candidates and
-        interrupted matches, and its published generations, as a relaunch does.
+        A launch of a size goes on from its state (<code>training/state/&lt;size&gt;/</code>)
+        and its published generations (<code>&lt;size&gt;/</code>) in the bucket, as a relaunch
+        does.
       </li>
       <li>
         One host runs per size: a launch of a busy size is queued. The watcher, which relaunches
@@ -213,7 +213,7 @@
     <fieldset>
       <legend>loop</legend>
       {#if defaults}
-        <LoopFields options={defaults.loop_options} bind:values={loopValues} bind:advanced />
+        <LoopFields options={defaults.loop_options ?? []} bind:values={loopValues} bind:advanced />
       {/if}
     </fieldset>
   </div>

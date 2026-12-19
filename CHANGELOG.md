@@ -8,14 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 
 ### Added
 
-- The plan of a launch shows its deadline next to the reservation: the local time its hours after
-  now, if confirmed now, or its hours after it starts for a queued launch (#288).
-- The launch panel's help says that a launch of a size goes on from the size's state in the
-  bucket, `training/state/<size>/` (its self-play records, candidates, interrupted matches and
-  published generations), as a relaunch does (#288).
+- The plan of a launch shows its deadline next to the reservation: the local time `hours` from
+  now if confirmed now, or `hours` after it starts if queued (#288).
 - A size and an outcome select in the runs list, which narrow the shown and the archived chains
-  by their latest runs (`lib/chainfilter.ts`); the choice stays across the 30 s polls until the
-  page is reloaded, and with no chain left the list says "no run matches" (#288).
+  by their latest runs, the chains that always show too (`lib/chainfilter.ts`); the choice stays
+  across the 30 s polls until the page is reloaded. With no chain left the list says "no run
+  matches", and with only archived ones left, how many are archived (#288).
 
 ### Changed
 
@@ -26,6 +24,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
   loop's parser (`loop_options` in `/api/defaults`). The form sends `--promotions` and the fields
   that differ from their default, then the advanced text; promotions that are not 1 or more, and
   an option that is a field and in the advanced text, are refused on the page (#288).
+- The launch panel's help says that a launch of a size goes on from its state
+  (`training/state/<size>/`) and its published generations (`<size>/`), as a relaunch does
+  (#288).
 
 ## [0.7.99] - 2026-12-19
 

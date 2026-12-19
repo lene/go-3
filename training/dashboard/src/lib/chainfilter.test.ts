@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   ALL_CHAINS,
   filterChains,
-  filterShelved,
+  archivedHint,
   matches,
   outcomeChoices,
+  visibleChains,
 } from "./chainfilter";
 import { chains, shelve } from "./chains";
 import { cloudRun, relaunch } from "./fixtures";
@@ -57,16 +58,39 @@ describe("chain filter", () => {
     expect(matches(grouped[0], { size: 7, outcome: "running" })).toBe(true);
   });
 
-  it("narrows the shown and the archived chains alike", () => {
-    const grouped = chains(RUNS);
-    const shelved = { shown: grouped.slice(0, 2), archived: grouped.slice(2) };
-    const reclaimed = filterShelved(shelved, { size: null, outcome: "reclaimed" });
-    expect([ids(reclaimed.shown), ids(reclaimed.archived)]).toEqual([
-      ["7-reclaimed"],
-      ["9-reclaimed"],
+  it("shelves the chains first, then narrows the shown and the archived ones", () => {
+    // one kind and size, newest first: A done and B reclaimed show, C reclaimed is archived
+    const grouped = chains([
+      run("A", { size: 7, outcome: "done", running: false }),
+      run("B", { size: 7, outcome: "reclaimed", running: false }),
+      run("C", { size: 7, outcome: "reclaimed", running: false }),
     ]);
-    const all = filterShelved(shelve(grouped, null), ALL_CHAINS);
-    expect(all).toEqual(shelve(grouped, null));
+    const reclaimed = visibleChains(grouped, null, { size: null, outcome: "reclaimed" });
+    expect([ids(reclaimed.shown), ids(reclaimed.archived)]).toEqual([["B"], ["C"]]);
+    expect(visibleChains(grouped, null, ALL_CHAINS)).toEqual(shelve(grouped, null));
+  });
+
+  it("narrows the chains that always show too", () => {
+    const visible = visibleChains(chains(RUNS), null, { size: 7, outcome: null });
+    expect(ids(visible.shown)).toEqual(["7-reclaimed", "7-done"]);
+  });
+
+  it("hints at the matching chains that are all archived", () => {
+    const grouped = chains([
+      run("A", { size: 7, outcome: "done", running: false }),
+      run("B", { size: 7, outcome: "done", running: false }),
+      run("C", { size: 7, outcome: "reclaimed", running: false }),
+      run("D", { size: 7, outcome: "reclaimed", running: false }),
+    ]);
+    const reclaimed = { size: null, outcome: "reclaimed" } as const;
+    const visible = visibleChains(grouped, null, reclaimed);
+    expect(archivedHint(visible, reclaimed)).toBe("2 matching chains are archived");
+    const one = { shown: [], archived: visible.archived.slice(0, 1) };
+    expect(archivedHint(one, reclaimed)).toBe("1 matching chain is archived");
+    expect(archivedHint(visibleChains(grouped, null, ALL_CHAINS), ALL_CHAINS)).toBeNull();
+    const done = { size: null, outcome: "done" } as const;
+    expect(archivedHint(visibleChains(grouped, null, done), done)).toBeNull();
+    expect(archivedHint({ shown: [], archived: [] }, reclaimed)).toBeNull();
   });
 
   it("leaves none of a size that has no run", () => {

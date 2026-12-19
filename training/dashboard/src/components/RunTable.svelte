@@ -1,7 +1,13 @@
 <script lang="ts">
-  import { ALL_CHAINS, NO_MATCH, filterShelved, outcomeChoices } from "../lib/chainfilter";
+  import {
+    ALL_CHAINS,
+    NO_MATCH,
+    archivedHint,
+    outcomeChoices,
+    visibleChains,
+  } from "../lib/chainfilter";
   import type { ChainFilter } from "../lib/chainfilter";
-  import { attemptText, chains, earlierAttemptText, hidingChain, shelve } from "../lib/chains";
+  import { attemptText, chains, earlierAttemptText, hidingChain } from "../lib/chains";
   import { canStop, duration, progress, runLabel, stage, usd } from "../lib/format";
   import type { Chain } from "../lib/chains";
   import type { Run } from "../lib/types";
@@ -19,7 +25,8 @@
   const grouped = $derived(chains(runs));
   // the size and outcome filter stays across the polls, until the page is reloaded
   let filter = $state<ChainFilter>({ ...ALL_CHAINS });
-  const shelved = $derived(filterShelved(shelve(grouped, selected), filter));
+  const shelved = $derived(visibleChains(grouped, selected, filter));
+  const hint = $derived(archivedHint(shelved, filter));
   // the archived chains stay folded or open across the polls; folded at first
   let archivedOpen = $state(false);
   // a stop is asked for once and done on the second click
@@ -144,6 +151,7 @@
   {#if shelved.shown.length === 0 && shelved.archived.length === 0}
     <p class="muted">{NO_MATCH}</p>
   {:else}
+    {#if hint}<p class="muted">{hint}</p>{/if}
     <!-- one table, so that the archived rows line up with the shown ones -->
     <table class="runs">
       <thead>

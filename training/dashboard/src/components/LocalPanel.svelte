@@ -65,7 +65,7 @@
   {#if defaults}
     <fieldset class="local-loop">
       <legend>loop</legend>
-      <LoopFields options={defaults.loop_options} bind:values={loopValues} bind:advanced />
+      <LoopFields options={defaults.loop_options ?? []} bind:values={loopValues} bind:advanced />
     </fieldset>
   {/if}
   <button onclick={start} disabled={!defaults}>start</button>

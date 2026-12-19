@@ -65,6 +65,12 @@ describe("loop options", () => {
     );
   });
 
+  it("refuses the options of an older dashboard, which gives none", () => {
+    const refused = { args: null, problem: "the dashboard gives no loop options: restart it" };
+    expect(loopArgs([], {}, "--promotions 1")).toEqual(refused);
+    expect(loopArgs(OPTIONS.slice(1), START, "")).toEqual(refused);
+  });
+
   it("refuses no promotions, 0 or a part of one", () => {
     const problem = "--promotions must be a whole number of 1 or more";
     for (const promotions of [undefined, null, Number.NaN, 0, -1, 1.5]) {

@@ -525,13 +525,16 @@ def test_the_defaults_give_the_loop_options_of_the_forms_from_the_loop(board) ->
 
 
 def test_the_loop_options_of_the_fields_are_what_the_loop_parses(board) -> None:
-    args = [
-        arg
-        for option in board.defaults()["loop_options"]
-        for arg in (option["option"], str(option["default"] or 2))
-    ]
+    promotions = 3
+    options = board.defaults()["loop_options"]
+    values = {
+        option["name"]: promotions if option["default"] is None else option["default"]
+        for option in options
+    }
+    args = [arg for option in options for arg in (option["option"], str(values[option["name"]]))]
     parsed = loop.parse_loop_options(["--size", "5", *args])
-    assert (parsed.promotions, parsed.threshold) == (2, loop.DEFAULT_THRESHOLD)
+    assert {name: getattr(parsed, name) for name in values} == values
+    assert values["promotions"] == promotions
 
 
 # the commit of a launch, which the host clones from GitHub
