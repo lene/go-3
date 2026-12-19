@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { attemptText, chains, earlierAttemptText, hidingChain } from "../lib/chains";
+  import { attemptText, chains, earlierAttemptText, hidingChain, shelve } from "../lib/chains";
   import { canStop, duration, progress, runLabel, stage, usd } from "../lib/format";
   import type { Chain } from "../lib/chains";
   import type { Run } from "../lib/types";
@@ -13,6 +13,9 @@
 
   let { runs, selected, onselect, onstop }: Props = $props();
   const grouped = $derived(chains(runs));
+  const shelved = $derived(shelve(grouped, selected));
+  // the archived chains stay folded or open across the polls; folded at first
+  let archivedOpen = $state(false);
   // a stop is asked for once and done on the second click
   let confirming = $state<string | null>(null);
   // the chains whose earlier runs show, by their first run, which a relaunch does not change
@@ -98,9 +101,21 @@
   </tr>
 {/snippet}
 
+{#snippet chainRows(list: Chain[])}
+  {#each list as chain (chain.key)}
+    {@render row(chain.latest, attemptText(chain), chain)}
+    {#if expanded[chain.key]}
+      {#each chain.earlier as run, index (run.run_id)}
+        {@render row(run, earlierAttemptText(chain, index), null)}
+      {/each}
+    {/if}
+  {/each}
+{/snippet}
+
 {#if runs.length === 0}
   <p class="muted">No run in the ledger or in runs/ yet.</p>
 {:else}
+  <!-- one table, so that the archived rows line up with the shown ones -->
   <table class="runs">
     <thead>
       <tr>
@@ -116,14 +131,26 @@
       </tr>
     </thead>
     <tbody>
-      {#each grouped as chain (chain.key)}
-        {@render row(chain.latest, attemptText(chain), chain)}
-        {#if expanded[chain.key]}
-          {#each chain.earlier as run, index (run.run_id)}
-            {@render row(run, earlierAttemptText(chain, index), null)}
-          {/each}
-        {/if}
-      {/each}
+      {@render chainRows(shelved.shown)}
     </tbody>
+    {#if shelved.archived.length}
+      <tbody class="archived">
+        <tr class="archive-toggle">
+          <td colspan="9">
+            <button
+              class="link"
+              aria-expanded={archivedOpen}
+              title="the older chains of each kind and size"
+              onclick={() => (archivedOpen = !archivedOpen)}
+            >
+              {archivedOpen ? "▾" : "▸"} archived ({shelved.archived.length})
+            </button>
+          </td>
+        </tr>
+        {#if archivedOpen}
+          {@render chainRows(shelved.archived)}
+        {/if}
+      </tbody>
+    {/if}
   </table>
 {/if}

@@ -146,10 +146,14 @@
       </summary>
       <Help panel="the runs list">
         <p>
-          Every cloud run of the ledger and every local run of runs/, newest first. A run that a
+          The cloud runs of the ledger and the local runs of runs/, newest first. A run that a
           spot reclaim relaunched shows as one row of its latest run, "attempt n of m" of the most
-          its relaunches allow; "earlier" shows the runs before it. A row's label is its start
-          (UTC), size and commit; hover it for the run id, click it for its details and log.
+          its relaunches allow; "earlier" shows the runs before it. Of each kind and size, the two
+          latest such chains show, and the latest running or done one if neither of them is; a
+          running or relaunching chain and the selected run always show. "archived" holds the
+          older ones; the ledger and runs/ keep every run, and /api/runs lists them all. A row's
+          label is its start (UTC), size and commit; hover it for the run id, click it for its
+          details and log.
         </p>
         <p>
           Stop asks once and stops on the second click: a cloud host sees its stop marker within

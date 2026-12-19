@@ -4,6 +4,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.99] - 2026-12-19
+
+### Changed
+
+- The dashboard's runs list shows, of each kind and size, the 2 latest relaunch chains and, if
+  neither is running or done, the latest running or done one; a running or relaunching chain and
+  the selected run's always show. The older chains fold away under "archived (n)", closed at
+  first, as rows of the same table.
+
 ## [0.7.98] - 2026-12-19
 
 ### Added
@@ -235,6 +244,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.99]: https://github.com/lene/go-3/compare/0.7.98...0.7.99
 [0.7.98]: https://github.com/lene/go-3/compare/0.7.97...0.7.98
 [0.7.97]: https://github.com/lene/go-3/compare/0.7.96...0.7.97
 [0.7.96]: https://github.com/lene/go-3/compare/0.7.95...0.7.96
