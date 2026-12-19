@@ -69,7 +69,8 @@ HOST_LOOKUP_MARGIN = TERMINATE_GRACE + timedelta(minutes=10)
 LOOP_START = re.compile(rf"{PROGRAM}: pid (\d+) started at (\S+): (.*)")
 LOOP_STEP = re.compile(
     rf"{PROGRAM}: (self-play of generation \d+, batch \d+|training of candidate \d+"
-    r"|match of candidate \d+, attempt \d+|publish of generation \d+ to \S+): (.*)"
+    r"|match of candidate \d+, attempt \d+|publish of generation \d+ to \S+"
+    r"|bot series of generation \d+ against \S+): (.*)"
 )
 LOOP_TOOK = re.compile(rf"{PROGRAM}: (.+) took \d+ s")
 LOOP_ENDS = (

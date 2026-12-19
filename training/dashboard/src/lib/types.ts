@@ -290,7 +290,28 @@ export interface GenerationRow {
   training: TrainingSummary | null;
   komi: number | null;
   rating: number | null;
+  /** the share of its games against bots that the generation won; null: it played none */
+  bot_win_rate: number | null;
   tests: TestLine[];
+}
+
+/** A size's bot series (go3d_training/series.py). */
+export interface SeriesView {
+  bots: string[];
+  games: number;
+  simulations: number;
+  /** the share of its games against every bot from which on the series is not offered */
+  saturation: number;
+  saturated: boolean;
+  /** the generation the series is offered for; null: none */
+  offer: number | null;
+}
+
+/** The test jobs that a series start queued. */
+export interface SeriesStarted {
+  size: number;
+  generation: number;
+  jobs: Job[];
 }
 
 export interface BotRating {
@@ -310,6 +331,7 @@ export interface SizeGenerations {
   generations: GenerationRow[];
   bots: BotRating[];
   tests: TestLine[];
+  series: SeriesView;
   generation_zero: GenerationZero;
 }
 
