@@ -129,6 +129,16 @@ MAX_BODY = 64 * 1024
 # the kind of the job that exports and publishes a size's generation 0
 GENERATION_ZERO_JOB = "generation 0"
 AUTO_RELAUNCH_NOTE = "auto-relaunch and queued launches work only while a dashboard runs"
+# the loop options that the launch and local forms show as fields, by their LoopOptions names
+LOOP_FIELDS = (
+    "promotions",
+    "max_rejections",
+    "selfplay_games",
+    "match_games",
+    "threshold",
+    "simulations",
+    "parallel",
+)
 GITHUB_REPOSITORY = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?")
 GITHUB_COMMITS = "https://api.github.com/repos/{repository}/commits/{ref}"
 GITHUB_BRANCHES = "https://api.github.com/repos/{repository}/branches?per_page=100"
@@ -547,6 +557,7 @@ class Dashboard:
             "server_max_games": SERVER_MAX_GAMES,
             "max_simulations": MAX_SIMULATIONS,
             "simulations": loop.DEFAULT_SIMULATIONS,
+            "loop_options": loop_options(),
         }
 
     def _launch_options(self, form: dict[str, Any]) -> tuple[cloud.RunOptions, int, bool, str]:
@@ -671,6 +682,21 @@ def dashboard_id(runs_dir: Path) -> str:
     one dashboard uses at a time (`single_instance`), so that a dashboard restarted on them goes
     on with the relaunches it claimed."""
     return f"{socket.gethostname()}:{runs_dir.resolve()}"
+
+
+def loop_options() -> list[dict[str, Any]]:
+    """The loop options of the forms' fields, from the loop's own parser: each one's name, option,
+    default (None for --promotions, which has none) and help."""
+    actions = {action.dest: action for action in loop.option_parser()._actions}
+    return [
+        {
+            "name": name,
+            "option": actions[name].option_strings[0],
+            "default": actions[name].default,
+            "help": actions[name].help or "",
+        }
+        for name in LOOP_FIELDS
+    ]
 
 
 def _number(value: Any, name: str) -> float:

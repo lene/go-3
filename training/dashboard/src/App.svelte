@@ -150,10 +150,15 @@
           spot reclaim relaunched shows as one row of its latest run, "attempt n of m" of the most
           its relaunches allow; "earlier" shows the runs before it. Of each kind and size, the two
           latest such chains show, and the latest running or done one if neither of them is; a
-          running or relaunching chain and the selected run always show. "archived" holds the
-          older ones; the ledger and runs/ keep every run, and /api/runs lists them all. A row's
-          label is its start (UTC), size and commit; hover it for the run id, click it for its
-          details and log.
+          running or relaunching chain and the selected run always show, unless a filter leaves
+          them out. "archived" holds the older ones; the ledger and runs/ keep every run, and
+          /api/runs lists them all. A row's label is its start (UTC), size and commit; hover it for
+          the run id, click it for its details and log.
+        </p>
+        <p>
+          The size and outcome selects narrow the shown and the archived chains to those whose
+          latest run has them, the chains that always show too; the choice lasts until the page
+          is reloaded.
         </p>
         <p>
           Stop asks once and stops on the second click: a cloud host sees its stop marker within
@@ -163,7 +168,13 @@
       {#if errors.runs}<p class="error">{errors.runs}</p>{/if}
       {#if errors.stop}<p class="error">stop: {errors.stop}</p>{/if}
       {#if view}
-        <RunTable runs={view.runs} {selected} onselect={(id) => (selected = id)} onstop={stop} />
+        <RunTable
+          runs={view.runs}
+          sizes={defaults?.sizes ?? []}
+          {selected}
+          onselect={(id) => (selected = id)}
+          onstop={stop}
+        />
       {:else if !errors.runs}
         <p class="muted">loading…</p>
       {/if}

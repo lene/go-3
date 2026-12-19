@@ -377,3 +377,27 @@ label {
 .outcome-stopped {
   color: var(--warn);
 }
+
+/* the loop options of the launch and local forms: a grid of number fields */
+.loop-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9em, 1fr));
+  gap: 0 12px;
+}
+
+.loop-fields label.field {
+  margin-right: 0;
+}
+
+fieldset.local-loop {
+  margin-bottom: 12px;
+}
+
+/* the runs list's size and outcome filter */
+.list-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 0;
+  margin-bottom: 6px;
+}

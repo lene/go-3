@@ -3,6 +3,7 @@
 import type {
   GenerationRow,
   Job,
+  LoopOption,
   SizeGenerations,
   MatchSummary,
   Plan,
@@ -218,4 +219,31 @@ export function testJob(changes: Partial<TestJob> = {}): TestJob {
     games: [],
     ...changes,
   };
+}
+
+/** The loop options of the defaults, as the dashboard gives them (`dashboard.loop_options`). */
+export function loopOptions(): LoopOption[] {
+  const option = (name: string, value: number | null, help: string): LoopOption => ({
+    name,
+    option: `--${name.replaceAll("_", "-")}`,
+    default: value,
+    help,
+  });
+  return [
+    option("promotions", null, "1 or more"),
+    option("max_rejections", 3, "stop with an error after this many rejections in a row"),
+    option("selfplay_games", 200, "games of a self-play batch; keep it the same across runs"),
+    option(
+      "match_games",
+      100,
+      "games of a promotion match, even: each side is Black in half of them",
+    ),
+    option("threshold", 55, "a candidate is promoted with more wins than this"),
+    option("simulations", 200, "search simulations per move, in self-play and in matches"),
+    option(
+      "parallel",
+      32,
+      "games at the same time in the JVM; 1 to reproduce a run on the CPU",
+    ),
+  ];
 }

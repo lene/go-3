@@ -13,6 +13,7 @@ const DEFAULTS: Defaults = {
   server_max_games: 10,
   max_simulations: 10_000,
   simulations: 200,
+  loop_options: [],
 };
 
 describe("defaults", () => {

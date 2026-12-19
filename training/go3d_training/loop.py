@@ -488,14 +488,24 @@ def option_parser(
         default=DEFAULT_SELFPLAY_GAMES,
         help="games of a self-play batch; keep it the same across runs",
     )
-    parser.add_argument("--match-games", type=positive_int, default=DEFAULT_MATCH_GAMES)
+    parser.add_argument(
+        "--match-games",
+        type=positive_int,
+        default=DEFAULT_MATCH_GAMES,
+        help="games of a promotion match, even: each side is Black in half of them",
+    )
     parser.add_argument(
         "--threshold",
         type=int,
         default=DEFAULT_THRESHOLD,
         help="a candidate is promoted with more wins than this",
     )
-    parser.add_argument("--simulations", type=positive_int, default=DEFAULT_SIMULATIONS)
+    parser.add_argument(
+        "--simulations",
+        type=positive_int,
+        default=DEFAULT_SIMULATIONS,
+        help="search simulations per move, in self-play and in matches",
+    )
     parser.add_argument(
         "--parallel",
         type=positive_int,

@@ -130,6 +130,18 @@ export interface Defaults {
   server_max_games: number;
   max_simulations: number;
   simulations: number;
+  /** The loop options of the launch and local forms' fields, --promotions first; missing from
+   * a dashboard process older than its page, which the forms take as none. */
+  loop_options?: LoopOption[];
+}
+
+/** A loop option of the forms (promotion-loop's parser): its LoopOptions name, its command-line
+ * option, its default (null for --promotions, which has none) and its help. */
+export interface LoopOption {
+  name: string;
+  option: string;
+  default: number | null;
+  help: string;
 }
 
 export interface LaunchForm {

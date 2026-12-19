@@ -762,9 +762,14 @@ hosts, and the local runs of `runs/`, one row per relaunch chain (a run and the 
 relaunched it after spot reclaims, linked by the run state's `parent` and `relaunched_as`): the
 chain's latest run, which expands to the earlier ones. Of each kind (cloud, local) and size it
 shows the 2 latest chains and, if neither is running or done, the latest running or done one;
-a running or relaunching chain and the selected run's always show. The older chains fold away
-under "archived (n)", closed at first; `/api/runs` still lists every run. A row is labelled with
-the run's start (UTC), size and commit, the run id on hover, and shows its kind, outcome
+a running or relaunching chain and the selected run's always show, unless a filter leaves them
+out. The older chains fold away under "archived (n)", closed at first; `/api/runs` still lists
+every run. A size select (all, or each training size of the defaults) and an outcome select (all,
+or each outcome of the chains' latest runs) narrow the shown and the archived chains alike by
+their latest runs, the chains that always show too, after the archive is chosen; the choice stays
+across the polls until the page is reloaded. With no chain left the list says "no run matches",
+and with only archived ones left, how many are archived. A row is labelled with the run's start
+(UTC), size and commit, the run id on hover, and shows its kind, outcome
 (booting, running, done, stopped, reclaimed, failed or deadline), the step it is at (the loop's
 last step line), the games of that step (from `N of M games played` and a resumed self-play's
 `playing N of M games, K recorded already`; the epochs of a training), the elapsed time, the
@@ -787,9 +792,20 @@ What the page does, through `cloud.py`:
 
 - Launch: the size, branch, commit, hours, loop arguments, relaunches and an optional spot bid in
   USD/h, `cloud-run`'s `--max-price` (the form sends it as `max_price_usd`, left out when empty; a
-  bid that is no number above 0 is refused). The branch select lists the repository's branches on
-  GitHub, master first (`GET /api/branches`, asked of GitHub without a token at most every
-  5 minutes; a refusal such as a used-up rate limit shows instead, and master still launches).
+  bid that is no number above 0 is refused). The loop arguments, in the launch and the local
+  form, are a number field for each of `--promotions`, `--max-rejections`, `--selfplay-games`,
+  `--match-games`, `--threshold`, `--simulations` and `--parallel`, which starts at its default,
+  and an "advanced" text for the others: the defaults and help texts come from the loop's parser
+  (`loop_options` in `/api/defaults`), so the page holds no copy. The form sends `--promotions`
+  and the fields that differ from their default, then the advanced text, as `loop_args`; the page
+  refuses promotions that are not 1 or more, and an option that is a field and in the advanced
+  text (an abbreviation of one field counts), and the server checks the rest as before. A launch
+  of a size goes on from its state (`training/state/<size>/`) and its published generations
+  (`<size>/`), as a relaunch does. The plan shows the deadline next to the reservation: the local
+  time `hours` from now if confirmed now (the host's deadline counts from its launch), or `hours`
+  after it starts if queued. The branch select lists the repository's branches on GitHub, master
+  first (`GET /api/branches`, asked of GitHub without a token at most every 5 minutes; a refusal
+  such as a used-up rate limit shows instead, and master still launches).
   Without a commit, plan takes the head of the branch on GitHub, and a queued launch the head as
   it is when it starts; a commit given overrides the branch, stays pinned, and must be on GitHub,
   which plan asks before
