@@ -202,13 +202,12 @@ describe("actions", () => {
   });
 
   it("refuses a launch form that is not valid", () => {
-    expect(launchProblem(9, 18, 3)).toBeNull();
-    expect(launchProblem(6, 18, 3)).toMatch(/size/);
-    expect(launchProblem(9, 0, 3)).toMatch(/hours/);
-    expect(launchProblem(9, Number.NaN, 3)).toMatch(/hours/);
-    expect(launchProblem(9, 1, 1.5)).toMatch(/relaunches/);
-    expect(launchProblem(9, 1, -1)).toMatch(/relaunches/);
-    expect(launchProblem(9, 1, 21)).toMatch(/from 0 to 20/);
+    expect(launchProblem(18, 3)).toBeNull();
+    expect(launchProblem(0, 3)).toMatch(/hours/);
+    expect(launchProblem(Number.NaN, 3)).toMatch(/hours/);
+    expect(launchProblem(1, 1.5)).toMatch(/relaunches/);
+    expect(launchProblem(1, -1)).toMatch(/relaunches/);
+    expect(launchProblem(1, 21)).toMatch(/from 0 to 20/);
     expect(relaunchCountProblem(3, 3)).toBeNull();
     expect(relaunchCountProblem(4, 3)).toMatch(/from 0 to 3/);
   });

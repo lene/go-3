@@ -5,8 +5,11 @@ import {
   SERVER_MAX_GAMES,
   count,
   finalLoss,
+  generationZeroEnded,
+  generationZeroText,
   jobResult,
   komi,
+  offersGenerationZero,
   opponent,
   promotion,
   rating,
@@ -16,7 +19,16 @@ import {
   testResult,
   where,
 } from "./evaluation";
-import { generationRow, matchSummary, testJob, testLine, trainingSummary } from "./fixtures";
+import {
+  generationRow,
+  generationZeroJob,
+  matchSummary,
+  sizeGenerations,
+  testJob,
+  testLine,
+  trainingSummary,
+  waitingJob,
+} from "./fixtures";
 import { NONE, isActive } from "./format";
 import type { TestForm } from "./types";
 
@@ -137,5 +149,45 @@ describe("evaluation", () => {
       { number: 2, game_id: "C", player_is_black: true, player_won: null, replay: "r" },
     ];
     expect(jobResult(testJob({ games }))).toBe("1 of 2 played");
+  });
+
+  it("offers to create generation 0 only for a size without one in the bucket", () => {
+    expect(offersGenerationZero(sizeGenerations(), [])).toBe(true);
+    const there = { local: false, bucket: true };
+    expect(offersGenerationZero(sizeGenerations({ generation_zero: there }), [])).toBe(false);
+    // a bucket that could not be read may have one
+    const unknown = { local: false, bucket: null };
+    expect(offersGenerationZero(sizeGenerations({ generation_zero: unknown }), [])).toBe(false);
+    // one exported but not published yet is published by the next try
+    const local = { local: true, bucket: false };
+    expect(offersGenerationZero(sizeGenerations({ generation_zero: local }), [])).toBe(true);
+  });
+
+  it("does not offer it again while a job of the size creates it", () => {
+    const size = sizeGenerations();
+    expect(offersGenerationZero(size, [generationZeroJob()])).toBe(false);
+    expect(offersGenerationZero(size, [generationZeroJob({ state: "queued" })])).toBe(false);
+    expect(offersGenerationZero(size, [generationZeroJob({ size: 13 })])).toBe(true);
+    // a failed one leaves the size to try again
+    expect(offersGenerationZero(size, [generationZeroJob({ state: "failed" })])).toBe(true);
+    expect(offersGenerationZero(size, [waitingJob({ size: 11 })])).toBe(true);
+  });
+
+  it("says what creating generation 0 does", () => {
+    expect(generationZeroText(sizeGenerations())).toMatch(/exports it untrained .*komi 4\.5/);
+    const local = sizeGenerations({ size: 13, generation_zero: { local: true, bucket: false } });
+    expect(generationZeroText(local)).toMatch(/size 13 is in the local store only/);
+  });
+
+  it("notices a generation 0 job that has ended", () => {
+    const running = [generationZeroJob()];
+    expect(generationZeroEnded(running, [generationZeroJob({ state: "done" })])).toBe(true);
+    expect(generationZeroEnded(running, [generationZeroJob({ state: "failed" })])).toBe(true);
+    expect(generationZeroEnded(running, running)).toBe(false);
+    // one that was over already, or a launch that ended, is not news
+    const done = [generationZeroJob({ state: "done" })];
+    expect(generationZeroEnded(done, done)).toBe(false);
+    const launch = [waitingJob({ state: "running" })];
+    expect(generationZeroEnded(launch, [waitingJob({ state: "done" })])).toBe(false);
   });
 });

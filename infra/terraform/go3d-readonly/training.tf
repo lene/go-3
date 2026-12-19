@@ -14,7 +14,10 @@ locals {
   training_state_prefix = "training/state/*"
   # the host writes the promoted generations of the training sizes, its log and the loop's state,
   # never the ledger
-  training_put_prefixes = ["5/*", "7/*", "9/*", "training/logs/*", local.training_state_prefix]
+  training_put_prefixes = concat(
+    [for size in var.training_sizes : "${size}/*"],
+    ["training/logs/*", local.training_state_prefix],
+  )
 }
 
 data "aws_iam_policy_document" "training_assume_role" {

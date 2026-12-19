@@ -11,7 +11,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; connect-src 'self'; script-src 'sha256-/WgdveN9hqo+2XbibqnI8d2X2YSgAc4McVZ3myQBZwM='; style-src 'sha256-x9HeMVwrzm6NJeC0HEbDzbm1TWeb/RRi1/MWrPN4W6o='"
+      content="default-src 'none'; connect-src 'self'; script-src 'sha256-LrlsCNvoHzbxr7E3tLgVCeOqKG72nLLm42AGGuX4njQ='; style-src 'sha256-x9HeMVwrzm6NJeC0HEbDzbm1TWeb/RRi1/MWrPN4W6o='"
     />
     <title>go-3 training status</title>
     <style>
@@ -111,15 +111,18 @@
         AlphaZero training of 3D Go, one card per board size: the run of the size and its latest
         generation. Loaded again every minute.
       </p>
-      <section id="sizes" class="cards" aria-live="polite"></section>
+      <section
+        id="sizes"
+        class="cards"
+        aria-live="polite"
+        data-sizes="${training_sizes}"
+      ></section>
       <section id="month" class="cards" aria-live="polite"></section>
     </main>
     <script>
       (function (root) {
         "use strict";
 
-        // the training sizes, as TRAINING_SIZES in training/go3d_training/train.py
-        const SIZES = [5, 7, 9];
         const RELOAD_MILLISECONDS = 60000;
         // twice REFRESH_SECONDS of training/go3d_training/status.py: a status that its writer
         // left this long is that of a run nobody watches any more, whatever its state says
@@ -243,15 +246,28 @@
             });
         }
 
+        // the training sizes, a JSON list in the data-sizes of the sizes' element: Terraform fills
+        // in its variable training_sizes (status.tf), which follows TRAINING_SIZES in
+        // training/go3d_training/common.py. Outside the script, whose hash the policy allows.
+        function sizesOf(element) {
+          try {
+            const sizes = JSON.parse(element.dataset.sizes);
+            return Array.isArray(sizes) ? sizes : [];
+          } catch {
+            return [];
+          }
+        }
+
         function render(fetcher, sizesElement, monthElement, now) {
           const at = typeof now === "number" ? now : Date.now();
+          const trained = sizesOf(sizesElement);
           const sizes = Promise.all(
-            SIZES.map(function (size) {
+            trained.map(function (size) {
               return load(fetcher, size + ".json");
             }),
           );
           return Promise.all([sizes, load(fetcher, "month.json")]).then(function (loaded) {
-            sizesElement.innerHTML = SIZES.map(function (size, index) {
+            sizesElement.innerHTML = trained.map(function (size, index) {
               return sizeCard(size, loaded[0][index], at);
             }).join("");
             monthElement.innerHTML = monthCard(loaded[1]);
@@ -259,7 +275,7 @@
         }
 
         root.go3dStatus = {
-          SIZES: SIZES,
+          sizesOf: sizesOf,
           STALE_SECONDS: STALE_SECONDS,
           sizeCard: sizeCard,
           monthCard: monthCard,

@@ -64,10 +64,10 @@ class TestSelfPlayOptions:
     Assertions.assertTrue(message.contains("size"), message)
 
   @Test def testUsageNamesTheSizes(): Unit =
-    Assertions.assertTrue(SelfPlayOptions.Usage.contains("--size 5|7|9         board size"))
+    Assertions.assertTrue(SelfPlayOptions.Usage.contains("--size 5|7|9|11|13   board size"))
 
-  @Test def testSizesSevenAndNine(): Unit =
-    Seq(7, 9).foreach { size =>
+  @Test def testSizesSevenToThirteen(): Unit =
+    Seq(7, 9, 11, 13).foreach { size =>
       Assertions.assertEquals(
         Right(size),
         SelfPlayOptions.parse(Seq("--size", size.toString, "--generation", "0", "--games", "1"))
@@ -76,8 +76,8 @@ class TestSelfPlayOptions:
     }
 
   @Test def testSizeThatSelfPlayDoesNotPlayNamesTheSizesItPlays(): Unit =
-    val message = failure(Seq("--size", "11", "--generation", "0", "--games", "1"))
-    Assertions.assertTrue(message.contains("size must be one of 5, 7, 9"), message)
+    val message = failure(Seq("--size", "15", "--generation", "0", "--games", "1"))
+    Assertions.assertTrue(message.contains("size must be one of 5, 7, 9, 11, 13"), message)
 
   @Test def testNoGeneration(): Unit =
     val message = failure(Seq("--size", "5", "--games", "1"))

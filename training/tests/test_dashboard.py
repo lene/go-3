@@ -55,6 +55,7 @@ from go3d_training.dashboard import (
     github_commit,
     serve,
 )
+from go3d_training.gpu import FIELD
 from go3d_training.launches import QUEUE_START_GUARD
 from go3d_training.loop import LoopOptions
 from go3d_training.runs import ledger_entries
@@ -488,7 +489,7 @@ def test_a_failed_survey_keeps_the_last_good_list(board, aws) -> None:
 def test_the_defaults_leave_the_commit_to_github(board) -> None:
     defaults = board.defaults()
     assert "commit" not in defaults
-    assert defaults["sizes"] == [5, 7, 9]
+    assert defaults["sizes"] == [5, 7, 9, 11, 13]
 
 
 # the commit of a launch, which the host clones from GitHub
@@ -771,7 +772,8 @@ def test_a_refused_plan_launches_nothing(board, aws) -> None:
         (launch_form(commit="main"), "not a commit hash"),
         (launch_form(hours=0), "more than 0"),
         (launch_form(hours="x"), "must be a number"),
-        (launch_form(size=6), "must be one of 5, 7, 9"),
+        (launch_form(size=6), "must be one of 5, 7, 9, 11, 13"),
+        (launch_form(size=15), "must be one of 5, 7, 9, 11, 13"),
         (launch_form(loop_args="--size 9 --promotions 1"), "its own field"),
         (launch_form(loop_args="--promotions"), "expected one argument"),
         (launch_form(loop_args="--promotions 1 --bucket go3d-x"), "adds --bucket"),
@@ -2123,7 +2125,9 @@ def test_a_real_local_loop_shows_its_stage_and_stops(tmp_path, aws) -> None:
     started = board.start_local({"size": 5, "loop_args": f"--promotions 1 {stores} {fake}"})
     log = config.runs / f"{started['run_id']}.log"
     deadline = time.monotonic() + 60
-    while "Z step " not in (log.read_text() if log.is_file() else ""):
+    # the step's line: its time, on a machine with a GPU the load (gpu.FIELD), then the text
+    step_line = re.compile(rf"Z (?:{FIELD.pattern} )?step ")
+    while not step_line.search(log.read_text() if log.is_file() else ""):
         assert time.monotonic() < deadline, "the step did not start"
         time.sleep(0.1)
     [run] = board.runs_view()["runs"]

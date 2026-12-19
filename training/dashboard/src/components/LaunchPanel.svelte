@@ -16,16 +16,18 @@
     score,
     usd,
   } from "../lib/format";
+  import { missingSizesText } from "../lib/defaults";
   import type { Defaults, Plan } from "../lib/types";
   import Help from "./Help.svelte";
 
   interface Props {
     api: Api;
     defaults: Defaults | null;
+    defaultsError: string | null;
     onqueued: () => void;
   }
 
-  let { api, defaults, onqueued }: Props = $props();
+  let { api, defaults, defaultsError, onqueued }: Props = $props();
   let commit = $state("");
   let branch = $state(DEFAULT_BRANCH);
   // GitHub's branches, master first; null until they have come
@@ -42,7 +44,7 @@
 
   async function makePlan() {
     const problem =
-      launchProblem(size, hours, relaunchCount, defaults?.max_relaunches) ?? bidProblem(bid);
+      launchProblem(hours, relaunchCount, defaults?.max_relaunches) ?? bidProblem(bid);
     if (problem) {
       error = problem;
       return;
@@ -125,11 +127,15 @@
       <legend>what</legend>
       <label class="field">
         <span>size</span>
-        <select bind:value={size}>
-          {#each defaults?.sizes ?? [5, 7, 9] as option (option)}
-            <option value={option}>{option}</option>
-          {/each}
-        </select>
+        {#if defaults}
+          <select bind:value={size}>
+            {#each defaults.sizes as option (option)}
+              <option value={option}>{option}</option>
+            {/each}
+          </select>
+        {:else}
+          <span class={defaultsError ? "error" : "muted"}>{missingSizesText(defaultsError)}</span>
+        {/if}
       </label>
       {#if branchError}
         <div class="field">
@@ -189,7 +195,7 @@
       </label>
     </fieldset>
   </div>
-  <button onclick={makePlan} disabled={busy}>plan</button>
+  <button onclick={makePlan} disabled={busy || !defaults}>plan</button>
   {#if busy}<span class="muted">asking AWS…</span>{/if}
   {#if error}<p class="error">{error}</p>{/if}
 

@@ -8,17 +8,19 @@
     strategies,
     testProblem,
   } from "../lib/evaluation";
+  import { missingSizesText } from "../lib/defaults";
   import type { Defaults, GenerationsView, Played, TestForm } from "../lib/types";
   import Help from "./Help.svelte";
 
   interface Props {
     api: Api;
     defaults: Defaults | null;
+    defaultsError: string | null;
     generations: GenerationsView | null;
     onstarted: () => void;
   }
 
-  let { api, defaults, generations, onstarted }: Props = $props();
+  let { api, defaults, defaultsError, generations, onstarted }: Props = $props();
   let size = $state(5);
   let generation = $state(0);
   let against = $state<"bot" | "generation">("bot");
@@ -98,11 +100,15 @@
   <p>
     <label>
       size
-      <select bind:value={size}>
-        {#each defaults?.sizes ?? [5, 7, 9] as option (option)}
-          <option value={option}>{option}</option>
-        {/each}
-      </select>
+      {#if defaults}
+        <select bind:value={size}>
+          {#each defaults.sizes as option (option)}
+            <option value={option}>{option}</option>
+          {/each}
+        </select>
+      {:else}
+        <span class={defaultsError ? "error" : "muted"}>{missingSizesText(defaultsError)}</span>
+      {/if}
     </label>
     <label>
       generation
@@ -150,7 +156,7 @@
       </select>
     </label>
   </p>
-  <button onclick={start}>start</button>
+  <button onclick={start} disabled={!defaults}>start</button>
   {#if error}<p class="error">{error}</p>{/if}
   {#if started}<p>queued: {started}</p>{/if}
 </section>

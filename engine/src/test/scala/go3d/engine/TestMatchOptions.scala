@@ -56,10 +56,10 @@ class TestMatchOptions:
     Assertions.assertTrue(failure(required ++ Seq("--games", "10")).contains("threshold"))
 
   @Test def testUsageNamesTheSizes(): Unit =
-    Assertions.assertTrue(MatchOptions.Usage.contains("--size 5|7|9         board size"))
+    Assertions.assertTrue(MatchOptions.Usage.contains("--size 5|7|9|11|13   board size"))
 
-  @Test def testSizesSevenAndNine(): Unit =
-    Seq(7, 9).foreach { size =>
+  @Test def testSizesSevenToThirteen(): Unit =
+    Seq(7, 9, 11, 13).foreach { size =>
       Assertions.assertEquals(
         Right(size),
         MatchOptions.parse(Seq("--size", size.toString, "--generation", "1")).map(_.size)
@@ -67,8 +67,8 @@ class TestMatchOptions:
     }
 
   @Test def testSizeThatTheMatchDoesNotPlayNamesTheSizesItPlays(): Unit =
-    val message = failure(Seq("--size", "11", "--generation", "1"))
-    Assertions.assertTrue(message.contains("size must be one of 5, 7, 9"), message)
+    val message = failure(Seq("--size", "15", "--generation", "1"))
+    Assertions.assertTrue(message.contains("size must be one of 5, 7, 9, 11, 13"), message)
 
   @Test def testNoSimulationsOrParallelGames(): Unit =
     Assertions.assertTrue(failure(required ++ Seq("--simulations", "0")).contains("simulations"))

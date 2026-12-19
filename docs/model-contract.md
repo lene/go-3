@@ -32,7 +32,7 @@ The komi and the scoring rule are not inputs: they are fixed per model (see the 
 
 ## Actions
 
-`s³ + 1` actions: 126 on size 5, 344 on size 7, 730 on size 9.
+`s³ + 1` actions: 126 on size 5, 344 on size 7, 730 on size 9, 1332 on size 11, 2198 on size 13.
 
 - A stone at `(x, y, z)` is action `((x - 1) * s + (y - 1)) * s + (z - 1)`.
 - A pass is action `s³`.
@@ -82,7 +82,10 @@ git-ignored), whose promoted part is mirrored to an S3 bucket with the same keys
 bucket below). Generation 0 is written
 by `uv run export-generation --size 5 --generation 0 --out ../models` in `training/`
 (`docs/development.md`), which does not overwrite an existing generation; `--seed` (default 0)
-makes it reproducible.
+makes it reproducible. Every training size (`TRAINING_SIZES`: 5, 7, 9, 11 and 13) starts from
+these defaults, with no shape, komi or seed of its own: 6 blocks of 64 channels, komi 4.5, seed
+0. The training dashboard's "create generation 0" writes and publishes it for a size that has
+none in the bucket.
 
 Next to `model.onnx`, `model.pt` is the PyTorch checkpoint that training goes on from: a dict
 with `config` (`size`, `blocks`, `channels`) and `state_dict`, the weights and batch-norm

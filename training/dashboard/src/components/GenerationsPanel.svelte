@@ -1,8 +1,11 @@
 <script lang="ts">
+  import { Api, errorText } from "../lib/api";
   import {
     count,
     finalLoss,
+    generationZeroText,
     komi,
+    offersGenerationZero,
     promotion,
     rating,
     rejections,
@@ -10,15 +13,33 @@
     where,
   } from "../lib/evaluation";
   import { time } from "../lib/format";
-  import type { GenerationsView } from "../lib/types";
+  import type { GenerationsView, Job } from "../lib/types";
   import Help from "./Help.svelte";
 
   interface Props {
+    api: Api;
     view: GenerationsView | null;
     error: string | null;
+    jobs: Job[];
+    onqueued: () => void;
   }
 
-  let { view, error }: Props = $props();
+  let { api, view, error, jobs, onqueued }: Props = $props();
+  let creating = $state<number | null>(null);
+  let zeroErrors = $state<Record<number, string | null>>({});
+
+  async function createZero(size: number) {
+    creating = size;
+    try {
+      await api.createGenerationZero(size);
+      zeroErrors[size] = null;
+      onqueued();
+    } catch (failure) {
+      zeroErrors[size] = errorText(failure);
+    } finally {
+      creating = null;
+    }
+  }
 </script>
 
 <section>
@@ -36,6 +57,15 @@
   {#if view}
     {#each view.sizes as size (size.size)}
       <h3>Size {size.size}</h3>
+      {#if offersGenerationZero(size, jobs)}
+        <p>
+          <button onclick={() => createZero(size.size)} disabled={creating !== null}>
+            create generation 0
+          </button>
+          <span class="muted">{generationZeroText(size)}</span>
+        </p>
+      {/if}
+      {#if zeroErrors[size.size]}<p class="error">{zeroErrors[size.size]}</p>{/if}
       {#if size.generations.length === 0}
         <p class="muted">No promoted generation in the store or the bucket.</p>
       {:else}

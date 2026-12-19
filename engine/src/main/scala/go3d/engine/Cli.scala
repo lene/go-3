@@ -8,8 +8,10 @@ import scala.util.{Failure, Success, Try}
   * the exit codes, `--help`, the option checks and usage lines, and the report or error of a run.
   */
 object Cli:
-  /** The board sizes of the engine, one network per size. */
-  val Sizes: List[Int] = List(5, 7, 9)
+  /** The board sizes of the engine, one network per size: `TRAINING_SIZES` in
+    * `training/go3d_training/common.py`, which a test of the training pins this list to.
+    */
+  val Sizes: List[Int] = List(5, 7, 9, 11, 13)
 
   val FailureExitCode: Int = 1
   val BadOptionsExitCode: Int = 2
@@ -71,7 +73,7 @@ object Cli:
     Device.named(name).toRight(s"device $name is not one of cuda and cpu")
 
   /** The usage lines of the options that the commands share. */
-  val SizeUsage: String = s"  --size ${Sizes.mkString("|")}         board size"
+  val SizeUsage: String = s"  --size ${Sizes.mkString("|")}   board size"
   val ModelStoreUsage: String =
     "  --model-store DIR    directory of the model generations (default models)"
 

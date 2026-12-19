@@ -132,6 +132,11 @@ export class Api {
     return this.get("/api/generations");
   }
 
+  /** Queues the export and publish of a size's generation 0, which the job list shows. */
+  createGenerationZero(size: number): Promise<Job> {
+    return this.post(`/api/generations/${encodeURIComponent(size)}/zero`);
+  }
+
   tests(): Promise<TestsView> {
     return this.get("/api/tests");
   }

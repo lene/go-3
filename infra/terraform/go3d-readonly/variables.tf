@@ -223,6 +223,22 @@ variable "training_run_limit_usd" {
   }
 }
 
+variable "training_sizes" {
+  description = "The board sizes that the training runs on: the host role's model prefixes and the status page's cards. TRAINING_SIZES in training/go3d_training/common.py, which a test of the training pins this default to."
+  type        = list(number)
+  default     = [5, 7, 9, 11, 13]
+
+  validation {
+    condition     = length(var.training_sizes) > 0 && length(distinct(var.training_sizes)) == length(var.training_sizes)
+    error_message = "training_sizes must name at least one size, each once."
+  }
+
+  validation {
+    condition     = alltrue([for size in var.training_sizes : contains([5, 7, 9, 11, 13], size)])
+    error_message = "training_sizes must be training sizes: 5, 7, 9, 11 or 13."
+  }
+}
+
 variable "training_month_limit_usd" {
   description = "First value of the monthly limit, the most that the cloud-run training runs of one calendar month (UTC) may cost together, in USD; the training dashboard edits it from then on, and Terraform ignores later changes."
   type        = number

@@ -16,11 +16,12 @@
 
 {#if jobs.length || error || queueError || cancelError}
   <section>
-    <h2>Launches</h2>
+    <h2>Launches and generation 0</h2>
     <Help panel="launches">
       <p>
         The launches and relaunches of this dashboard, newest first, with the lines cloud.py
-        reported, and the launches that wait in the bucket's queue for their size's host to end.
+        reported, the jobs that create a size's generation 0, and the launches that wait in the
+        bucket's queue for their size's host to end.
         Every dashboard shows the queue and can cancel a waiting launch; its watcher starts the
         oldest one of a size once the size is free.
       </p>

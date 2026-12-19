@@ -1,13 +1,36 @@
 import { describe, expect, it } from "vitest";
 // the public status page, which Terraform uploads to the status bucket (status.tf)
-import page from "../../../../infra/terraform/go3d-readonly/status/index.html?raw";
+import template from "../../../../infra/terraform/go3d-readonly/status/index.html?raw";
+// the stack's variables, whose training_sizes default the page is uploaded with
+import variables from "../../../../infra/terraform/go3d-readonly/variables.tf?raw";
+
+// the template's placeholder of the training sizes, which status.tf fills in with jsonencode
+const SIZES_PLACEHOLDER = "$" + "{training_sizes}";
+/** The default of the variable training_sizes, which test_training_sizes.py pins to the list. */
+function defaultSizes(): number[] {
+  const found = /variable "training_sizes" \{[\s\S]*?default\s*=\s*(\[[^\]]*\])/.exec(variables);
+  if (found === null) throw new Error("variables.tf has no default of training_sizes");
+  return JSON.parse(found[1]) as number[];
+}
+
+const SIZES = defaultSizes();
+// the page as Terraform uploads it with the default of its variable training_sizes
+const page = template.replace(SIZES_PLACEHOLDER, JSON.stringify(SIZES));
+
+/** The element of the size cards, with the data-sizes that the page has. */
+function sizesElement(): Element {
+  const found = /data-sizes="([^"]*)"/.exec(page);
+  if (found === null) throw new Error("the page has no data-sizes");
+  return { innerHTML: "", dataset: { sizes: found[1] } };
+}
 
 interface Element {
   innerHTML: string;
+  dataset?: Record<string, string>;
 }
 
 interface StatusPage {
-  SIZES: number[];
+  sizesOf(element: Element): number[];
   STALE_SECONDS: number;
   sizeCard(size: number, status: unknown, now: number): string;
   monthCard(month: unknown): string;
@@ -56,6 +79,16 @@ const NOW = Date.parse("2026-12-18T17:01:00Z");
 const MONTH = { month: "2026-12", counted_usd: 12.5, limit_usd: 30, as_of: "2026-12-18T17:01:00Z" };
 
 describe("the status page", () => {
+  it("takes its sizes from Terraform's template variable, outside its script", () => {
+    expect(template).toContain(`data-sizes="${SIZES_PLACEHOLDER}"`);
+    expect(inline("script")).not.toContain(SIZES_PLACEHOLDER);
+    expect(statusPage().sizesOf(sizesElement())).toEqual(SIZES);
+    expect(SIZES.length).toBeGreaterThan(0);
+    // a page whose sizes are not a JSON list shows no size
+    expect(statusPage().sizesOf({ innerHTML: "", dataset: { sizes: "5, 7" } })).toEqual([]);
+    expect(statusPage().sizesOf({ innerHTML: "", dataset: { sizes: "{}" } })).toEqual([]);
+  });
+
   it("loads no external script, style or font", () => {
     expect(page).not.toMatch(/<script[^>]*\ssrc=/);
     expect(page).not.toMatch(/<link[^>]*stylesheet/);
@@ -133,15 +166,14 @@ describe("the status page", () => {
         ? new Response(JSON.stringify(files[name]))
         : new Response("<Error>NoSuchKey</Error>", { status: 403 });
     };
-    const sizes = { innerHTML: "" };
+    const sizes = sizesElement();
     const month = { innerHTML: "" };
     await status.render(fetcher, sizes, month, NOW);
-    expect(asked.sort()).toEqual(["5.json", "7.json", "9.json", "month.json"]);
+    expect(asked.sort()).toEqual([...SIZES.map((size) => `${size}.json`), "month.json"].sort());
     const cards = sizes.innerHTML.split("</article>").filter((card) => card);
-    expect(cards).toHaveLength(3);
+    expect(cards).toHaveLength(SIZES.length);
     expect(cards[0]).toContain("self-play of generation 3, batch 2");
-    expect(cards[1]).toContain("no data");
-    expect(cards[2]).toContain("no data");
+    for (const card of cards.slice(1)) expect(card).toContain("no data");
     expect(month.innerHTML).toContain("12.50 USD");
 
     await status.render(async () => Promise.reject(new Error("offline")), sizes, month);

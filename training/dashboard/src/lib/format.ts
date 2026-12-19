@@ -168,14 +168,9 @@ export function relaunchCountProblem(count: number, most: number): string | null
   return null;
 }
 
-/** The size and the hours of a launch form, refused with the reason if they are not valid. */
-export function launchProblem(
-  size: number,
-  hours: number,
-  relaunches: number,
-  most = MAX_RELAUNCHES,
-): string | null {
-  if (![5, 7, 9].includes(size)) return "the size must be 5, 7 or 9";
+/** The hours and the relaunches of a launch form, refused with the reason if they are not valid;
+ * the size is one of the defaults' sizes, which the server checks again. */
+export function launchProblem(hours: number, relaunches: number, most = MAX_RELAUNCHES): string | null {
   if (!(hours > 0) || !Number.isFinite(hours)) return "the hours must be more than 0";
   return relaunchCountProblem(relaunches, most);
 }

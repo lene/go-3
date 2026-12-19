@@ -9,7 +9,10 @@
 
 locals {
   status_prefix = "status"
-  status_page   = "${path.module}/status/index.html"
+  # the page's template, with the training sizes filled in
+  status_page = templatefile("${path.module}/status/index.html", {
+    training_sizes = jsonencode(var.training_sizes)
+  })
 }
 
 resource "random_id" "status_bucket" {
@@ -97,8 +100,8 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "status" {
 resource "aws_s3_object" "status_page" {
   bucket        = aws_s3_bucket.status.id
   key           = "${local.status_prefix}/index.html"
-  source        = local.status_page
-  etag          = filemd5(local.status_page)
+  content       = local.status_page
+  etag          = md5(local.status_page)
   content_type  = "text/html; charset=utf-8"
   cache_control = "no-cache"
 

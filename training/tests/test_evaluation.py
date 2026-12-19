@@ -238,6 +238,30 @@ def test_the_local_store_and_the_bucket_give_the_generations(models: Path) -> No
     assert [row["generation"] for row in sizes[7]["generations"]] == [0]
 
 
+def test_every_training_size_is_listed_with_where_its_generation_zero_is(models: Path) -> None:
+    fake_model(models, 0, size=11)
+    sizes = {
+        size["size"]: size
+        for size in Generations(models, lambda: bucket_of(BucketAws())).view()["sizes"]
+    }
+    assert list(sizes) == [5, 7, 9, 11, 13]
+    # the fake AWS's bucket has generation 0 of size 7 only
+    assert sizes[7]["generation_zero"] == {"local": False, "bucket": True}
+    assert sizes[11]["generation_zero"] == {"local": True, "bucket": False}
+    assert sizes[13]["generation_zero"] == {"local": False, "bucket": False}
+    # a size without any generation has an empty panel, no error
+    assert (sizes[13]["generations"], sizes[13]["bots"], sizes[13]["tests"]) == ([], [], [])
+
+
+def test_without_the_bucket_it_is_not_known_whether_it_has_generation_zero(models: Path) -> None:
+    def unreadable() -> Bucket:
+        raise CloudError("no credentials")
+
+    view = Generations(models, unreadable).view()
+    assert view["bucket_error"] == "no credentials"
+    assert {size["generation_zero"]["bucket"] for size in view["sizes"]} == {None}
+
+
 def test_the_bucket_is_listed_once_per_prefix_not_per_generation(models: Path) -> None:
     # every AWS CLI call takes about a second: a listing per generation made the panel take
     # 15 to 40 s on the real bucket
