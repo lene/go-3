@@ -59,5 +59,6 @@ export function archivedHint(visible: Shelved, filter: ChainFilter): string | nu
  * `chosen` among them, so that a choice stays when no chain has it any more. */
 export function outcomeChoices(grouped: readonly Chain[], chosen: Outcome | null): Outcome[] {
   const all = grouped.map((chain) => chain.latest.outcome);
-  return [...new Set(chosen === null ? all : [...all, chosen])].sort();
+  const outcomes = new Set(chosen === null ? all : [...all, chosen]);
+  return [...outcomes].sort((a, b) => a.localeCompare(b));
 }
