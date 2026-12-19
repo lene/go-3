@@ -115,7 +115,7 @@ object OnnxModel extends LazyLogging:
     if !Files.isRegularFile(path) then Failure(MoveEngineError(s"no model at $path"))
     else
       val environment = OrtEnvironment.getEnvironment()
-      session(environment, path, device)
+      session(environment, path, size, device)
         .recoverWith(error => Failure(MoveEngineError(s"model $path: ${error.getMessage}", error)))
         .flatMap { (session, used) =>
           Try(session.getMetadata.getCustomMetadata.asScala.toMap)
@@ -127,10 +127,21 @@ object OnnxModel extends LazyLogging:
             }
         }
 
+  /** One run of `session` on an empty board of `size`. */
+  private def probe(environment: OrtEnvironment, session: OrtSession, size: Int): Try[Unit] =
+    Using.Manager { use =>
+      val shape = Array[Long](1, Encoding.InputPlanes, size, size, size)
+      val board = FloatBuffer.wrap(Array.fill(shape.product.toInt)(0f))
+      val input = use(OnnxTensor.createTensor(environment, board, shape))
+      use(session.run(java.util.Map.of(InputName, input)))
+      ()
+    }
+
   /** A session of the model at `path` on `device`, or on the CPU if the CUDA provider fails. */
   private def session(
       environment: OrtEnvironment,
       path: Path,
+      size: Int,
       device: Device
   ): Try[(OrtSession, Device)] =
     def cpu = Try(environment.createSession(path.toString)).map(_ -> Device.Cpu)
@@ -139,7 +150,13 @@ object OnnxModel extends LazyLogging:
       case Device.Cuda =>
         Using(OrtSession.SessionOptions()) { options =>
           options.addCUDA()
-          environment.createSession(path.toString, options) -> Device.Cuda
+          environment.createSession(path.toString, options)
+        }.flatMap { cuda =>
+          // the provider loads cuDNN only when it runs a convolution: probe it here, not in a game
+          probe(environment, cuda, size).map(_ => cuda -> Device.Cuda).recoverWith { error =>
+            cuda.close()
+            Failure(error)
+          }
         }.recoverWith { error =>
           val reason = error.getMessage
           logger.warn(s"the CUDA provider does not load, the model runs on the CPU: $reason")

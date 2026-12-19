@@ -19,6 +19,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
   local store: a local run of the size copies the bucket's, "create generation 0" makes an
   untrained one.
 
+### Fixed
+
+- `OnnxModel.load` on `Device.Cuda` runs the model once on an empty board and falls back to
+  the CPU if that fails. The CUDA provider loads cuDNN only when it runs a convolution, so a
+  machine without `libcudnn` got a session that failed in its first game
+  (`TestSelfPlay.testCudaRunNamesTheDeviceOfTheModel`) instead of the documented fallback.
+
 ### Changed
 
 - The dashboard's defaults for `--repository`, `--runs` and `--models` are the checkout's root,
