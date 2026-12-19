@@ -1,6 +1,6 @@
 package go3d.engine
 
-import ai.onnxruntime.OrtException
+import ai.onnxruntime.{OrtEnvironment, OrtException}
 import go3d.{Black, Game, Pass}
 import go3d.client.MoveEngineError
 import org.junit.jupiter.api.{Assertions, Test}
@@ -26,6 +26,19 @@ class TestOnnxModel:
       Assertions.assertEquals(4.5, model.komi)
       Assertions.assertEquals(5, model.size)
     }
+
+  @Test def testProbedSessionRunsOnAnEmptyBoard(): Unit =
+    val environment = OrtEnvironment.getEnvironment()
+    val session = environment.createSession(fixtureModelPath.toString)
+    Using.resource(OnnxModel.probed(environment, session, 5).success.value) { probed =>
+      Assertions.assertSame(session, probed)
+    }
+
+  @Test def testProbedSessionThatFailsIsClosedAndReportsTheFailure(): Unit =
+    val environment = OrtEnvironment.getEnvironment()
+    // a board of another size than the model's: any failure of a run is the same to the probe
+    val session = environment.createSession(fixtureModelPath.toString)
+    Assertions.assertTrue(OnnxModel.probed(environment, session, 7).isFailure)
 
   @Test def testModelOnTheCpuSaysSo(): Unit =
     Using.resource(OnnxModel.load(fixtureModelPath, 5, Device.Cpu).success.value) { model =>
