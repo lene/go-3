@@ -11,6 +11,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The training dashboard is built with Svelte 5.61.1 and Vite 8.4.4, and checked with svelte-check
   4.8.1 and typescript-eslint 8.76.0.
 
+## [0.7.109] - 2026-12-20
+
+### Changed
+
+- mypy 2.5.0 checks the types of the training code.
+
 ## [0.7.108] - 2026-12-20
 
 ### Fixed
@@ -385,6 +391,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
 [0.7.110]: https://github.com/lene/go-3/compare/0.7.109...0.7.110
+[0.7.109]: https://github.com/lene/go-3/compare/0.7.108...0.7.109
 [0.7.108]: https://github.com/lene/go-3/compare/0.7.107...0.7.108
 [0.7.107]: https://github.com/lene/go-3/compare/0.7.106...0.7.107
 [0.7.106]: https://github.com/lene/go-3/compare/0.7.105...0.7.106
