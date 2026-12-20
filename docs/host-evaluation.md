@@ -13,7 +13,7 @@ without tax, and change; the sources are at the end.
 | Provider | Stay on AWS spot. Only Vast.ai has similar prices, on machines that should not get our AWS access |
 | WandB | No. The dashboard already shows what it would, and it adds an account and a secret key on every host |
 | Own machine image | No. It saves about 2.5 minutes per start, 0.15 USD in this month so far, and can cost up to 3.75 USD a month to store |
-| Quota | Ask AWS for more spot vCPUs in Paris (free): four hosts use all 16 |
+| Quota | 24 spot vCPUs in Paris instead of 16, which four hosts use up (free; requested on 2026-12-20) |
 
 ## What we pay today
 
@@ -31,6 +31,17 @@ price at the launch, so the bill is lower.
 
 Promotions are too few and too uneven to compare hosts by. The cost per 1000 self-play games of
 one size, with the same simulations, compares them as well and needs one batch instead of days.
+
+For size 7 on the T4 (200 games, 200 simulations, `--parallel 32`), before and after the change of
+0.7.103, which starts a new game as soon as one ends:
+
+| Code | Batch | Games per hour | GPU load | USD per 1000 games |
+|---|---|---|---|---|
+| before, mean of 8 batches | 5490 s | 131 | 47% | 0.60 |
+| since 0.7.103, 1 batch | 4622 s | 156 | 68% | 0.51 |
+
+That is 1.19 times the speed, less than the 1.9 times measured on a laptop. The 156 games per hour
+are what another host is compared with.
 
 Two facts matter for every alternative:
 
@@ -144,12 +155,12 @@ image.
 
 Each needs the user's decision; the tests cost money.
 
-1. **Quota:** raise "All G and VT Spot Instance Requests" in eu-west-3 from 16 to 24 vCPUs.
-   Without it a test host has to wait for one of four running hosts to end.
+1. **Quota:** "All G and VT Spot Instance Requests" in eu-west-3 from 16 to 24 vCPUs, requested on
+   2026-12-20. Without it a test host has to wait for one of four running hosts to end.
 2. **L4 test:** `cloud-run` takes the cheapest offer, so it first needs an option to name the
    instance type. Then one self-play batch of size 7 on a g6.xlarge, as a normal run, so that its
-   games count. Two hours reserve about 0.30 USD. The L4 wins if it plays more than 1.5 times the
-   games per hour of the T4 with the same code.
+   games count. Two hours reserve about 0.30 USD. The L4 wins if it plays more than 234 games per
+   hour, 1.5 times the T4's 156.
 3. **Games at a time:** `--parallel` 32 against 64 on the T4, and on the L4 if it wins. This can
    be a normal run as well, with one batch each.
 4. **Look again** when the T4 in Paris costs more than 0.12 USD/h for a week, since other regions
