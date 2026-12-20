@@ -648,6 +648,10 @@ class Dashboard:
             raise DashboardError("the dashboard gives the run log: leave --log out")
         if parsed.bucket is not None:
             raise DashboardError("the dashboard gives the model bucket: leave --bucket out")
+        if parsed.bot_series:
+            raise DashboardError(
+                "a local run plays no bot series by itself: start it from the Generations panel"
+            )
         # the lock and the started pid cover a loop that has not written its pid line yet
         with self.local_lock:
             started = self.local_pid
@@ -810,6 +814,7 @@ POST_ROUTES: list[tuple[re.Pattern[str], Route]] = [
     (re.compile(r"/api/runs/([^/]+)/relaunches"), lambda d, m, f: d.set_relaunches(m.group(1), f)),
     (re.compile(r"/api/local"), lambda d, m, f: d.start_local(f)),
     (re.compile(r"/api/tests"), lambda d, m, f: d.tests.start(f)),
+    (re.compile(r"/api/series/([^/]+)"), lambda d, m, f: d.tests.start_series(m[1])),
     (re.compile(r"/api/tests/([^/]+)/stop"), lambda d, m, f: d.tests.stop(m.group(1))),
     (re.compile(r"/api/generations/([^/]+)/zero"), lambda d, m, f: d.create_generation_zero(m[1])),
 ]

@@ -933,6 +933,21 @@ the rating then show:
   repository root and run `sbt "runMain go3d.client.GDXClient --server localhost --port 6030
   --game-id <id> --replay"`.
 
+The bot series measures how strong a promoted generation is: a test match against each bot of a
+fixed set (`go3d_training/series.py`, `BOTS`: 10 games each at 100 simulations, on the engine),
+whose lines the rating fit takes in like any test match. The Generations panel offers it for the
+newest local generation after generation 0 that has not played every bot, as the button "play bot
+series", and queues one test match per missing bot when you press it (`POST /api/series/<size>`);
+nothing plays by itself on this machine, since the games load it. Once the newest generation that
+played the whole series won 90% of its games against every bot (`SATURATION`), the series tells
+no more and is not offered for later generations; a test match can still be started by hand. The
+panel charts, per size, the rating (Elo: 400 points apart is 10 to 1 odds, generation 0 at 0), the
+final loss (policy plus value loss on held-out games after the last epoch) and the win rate
+against the bots, over the generations. A cloud host plays the series after each promotion with
+`promotion-loop --bot-series`, which a launch passes in its other options; its lines stay in the
+host's test log, and the dashboard does not read them from the bucket. A local run started from
+the dashboard refuses `--bot-series`.
+
 Test matches run one at a time, in a worker of their own, with the output of their processes in
 `runs/tests/<job id>.log`, whose last lines the page shows. A stop sends TERM to the process group
 of each of the match's processes (KILL after 20 s), and the match logs nothing; a failed one shows

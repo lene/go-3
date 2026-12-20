@@ -42,7 +42,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from go3d_training import cloud, loop, processes, ratings
+from go3d_training import cloud, loop, processes, ratings, series
 from go3d_training.export import model_komi
 from go3d_training.launches import (
     ACTIVE,
@@ -259,7 +259,13 @@ def size_view(
         for generation in sorted(set(local) | set(remote))
     ]
     newest = sorted(tests, key=lambda line: str(line.get("finished")), reverse=True)
-    return {"size": size, "generations": rows, "bots": _bots(tests, fitted), "tests": newest}
+    return {
+        "size": size,
+        "generations": rows,
+        "bots": _bots(tests, fitted),
+        "tests": newest,
+        "series": series.view(tests, sorted(local)),
+    }
 
 
 def _generation_row(
@@ -289,6 +295,7 @@ def _generation_row(
         "training": training_summary(metrics),
         "komi": komi,
         "rating": fitted.get(generation_player(generation)),
+        "bot_win_rate": series.bot_win_rate(tests, generation),
         "tests": [line for line in tests if line.get("player") == generation],
     }
 
@@ -598,6 +605,36 @@ class TestMatches:
             self.queue.append(job)
             self.ready.notify()
         return self.job_json(job)
+
+    def start_series(self, size_text: Any) -> dict[str, Any]:
+        """Queue the bot series (`series.py`) of the generation that the panel offers it for: one
+        test match per bot that the generation has not played and that is not queued or running
+        for it. Only the user starts it, since the games load the machine."""
+        size = _whole(size_text, "size", min(TRAINING_SIZES), max(TRAINING_SIZES))
+        tests = jsonl(_read(test_log_path(self.models, size)))
+        generation = series.offer(tests, promoted_generations(self.models, size))
+        if generation is None:
+            raise DashboardError(f"no bot series is offered for size {size}")
+        under_way = {
+            job.request.opponent.get("strategy")
+            for job in self.jobs.copy()
+            if job.state in ACTIVE and (job.request.size, job.request.player) == (size, generation)
+        }
+        bots = [bot for bot in series.missing(tests, generation) if bot not in under_way]
+        jobs = [
+            self.start(
+                {
+                    "size": size,
+                    "generation": generation,
+                    "opponent": {"strategy": bot},
+                    "games": series.GAMES,
+                    "simulations": series.SIMULATIONS,
+                    "played": ENGINE,
+                }
+            )
+            for bot in bots
+        ]
+        return {"size": size, "generation": generation, "jobs": jobs}
 
     def stop(self, job_id: str) -> dict[str, Any]:
         """Stop a queued or running test match: TERM to each of its processes' groups."""

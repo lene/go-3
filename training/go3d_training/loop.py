@@ -47,7 +47,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any, NoReturn, TextIO
 
-from go3d_training import state
+from go3d_training import series, state
 from go3d_training.common import (
     CPU,
     CUDA,
@@ -131,6 +131,8 @@ class LoopOptions:
     aws: str = DEFAULT_AWS
     # a cloud host pulls and pushes the state itself (cloud_bootstrap.sh): the loop does not
     host_syncs_state: bool = False
+    # a bot series (`series.py`) after each promotion: a cloud host's, which the launch asks for
+    bot_series: bool = False
     log: Path | None = None
 
 
@@ -242,7 +244,19 @@ class PublishStep:
         return f"publish of generation {self.generation} to s3://{self.bucket}"
 
 
-Step = SelfPlayStep | TrainStep | MatchStep | PublishStep
+@dataclass(frozen=True)
+class BotSeriesStep:
+    """The test match of the promoted generation `generation` against the bot `bot`, a part of
+    its bot series (`series.py`)."""
+
+    generation: int
+    bot: str
+
+    def describe(self) -> str:
+        return f"bot series of generation {self.generation} against {self.bot}"
+
+
+Step = SelfPlayStep | TrainStep | MatchStep | PublishStep | BotSeriesStep
 
 
 @dataclass(frozen=True)
@@ -305,6 +319,10 @@ def next_step(options: LoopOptions) -> Step:
         directory = options.models / str(options.size)
         raise LoopError(f"no promoted generation in {directory}: export generation 0 first")
     parent = promoted[-1]
+    if options.bot_series and parent > 0:
+        pending = series.missing(series.test_lines(options.models, options.size), parent)
+        if pending:
+            return BotSeriesStep(parent, pending[0])
     generation = parent + 1
     attempt = max(rejected_attempts(options.models, options.size, generation), default=0) + 1
     if candidate_dir(options.models, options.size, generation).is_dir():
@@ -336,6 +354,11 @@ def command(step: Step, options: LoopOptions) -> Command:
             games = ["--games", str(options.match_games), "--threshold", str(options.threshold)]
             match_seed = ["--seed", str(attempt)]
             return _engine(step, options, "Match", [*common, *games, *match_seed, *engine])
+        case BotSeriesStep(bot=bot):
+            games = ["--opponent", bot, "--games", str(series.GAMES)]
+            sims = ["--simulations", str(series.SIMULATIONS), "--parallel", str(options.parallel)]
+            store = ["--model-store", models, "--device", options.device]
+            return _engine(step, options, "Versus", [*common, *games, *sims, *store])
         case PublishStep(bucket=bucket):
             publish = ["--model-store", models, "--bucket", bucket, "--size", str(options.size)]
             return _engine(step, options, "PublishModels", publish)
@@ -392,7 +415,8 @@ def run_loop(
     out = LoopOutput() if output is None else output
     done = after_step or (lambda: None)
     promotions = rejections = 0
-    while promotions < options.promotions:
+    # the bot series of the last promotion plays after it, and of an interrupted run on its restart
+    while promotions < options.promotions or isinstance(next_step(options), BotSeriesStep):
         step = next_step(options)
         _run(command(step, options), runner, out)
         done()
@@ -536,6 +560,12 @@ def option_parser(
         action="store_true",
         help="the cloud host pulls and pushes the size's state itself: the loop with --bucket "
         "only publishes",
+    )
+    parser.add_argument(
+        "--bot-series",
+        action="store_true",
+        help="after each promotion, play the promoted generation against the bots of the bot "
+        "series (go3d_training/series.py) and log the results to the test log",
     )
     parser.add_argument(
         "--log",
