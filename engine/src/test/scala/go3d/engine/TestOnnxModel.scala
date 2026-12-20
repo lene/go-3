@@ -80,6 +80,37 @@ class TestOnnxModel:
       }
     }
 
+  @Test def testPaddedBatchGivesTheEvaluationsOfTheGamesOnly(): Unit =
+    Using.resource(OnnxModel.load(fixtureModelPath, 5).success.value) { model =>
+      val games = Seq(Game.start(5).success.value, workedExample, workedExample)
+      val plain = model.evaluateIn(games, games.length).success.value
+      val padded = model.evaluateIn(games, 8).success.value
+      Assertions.assertEquals(games.length, padded.length)
+      plain.zip(padded).foreach { (one, other) =>
+        Assertions.assertEquals(one.value, other.value, batchTolerance)
+        Assertions.assertEquals(one.logits.length, other.logits.length)
+        one.logits.zip(other.logits).foreach((a, b) =>
+          Assertions.assertEquals(a, b, batchTolerance.toFloat)
+        )
+      }
+    }
+
+  @Test def testPaddedBatchStillRefusesAGameOfAnotherSize(): Unit =
+    Using.resource(OnnxModel.load(fixtureModelPath, 5).success.value) { model =>
+      Assertions.assertTrue(model.evaluateIn(Seq(Game.start(7).success.value), 4).isFailure)
+    }
+
+  @Test def testGpuBatchesComeInFewSizes(): Unit =
+    val sizes = (1 to 128).map(OnnxModel.gpuBatch)
+    Assertions.assertEquals(
+      Seq(1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128),
+      sizes.distinct
+    )
+    // never smaller than the games, and never more than half as large again
+    (1 to 128).zip(sizes).foreach { (games, size) =>
+      Assertions.assertTrue(size >= games && size < games * 1.5, s"$games games in $size")
+    }
+
   @Test def testEmptyBatchNeedsNoNetwork(): Unit =
     Using.resource(OnnxModel.load(fixtureModelPath, 5).success.value) { model =>
       Assertions.assertEquals(Seq(), model.evaluateAll(Seq()).success.value)

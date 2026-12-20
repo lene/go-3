@@ -7,6 +7,7 @@ import go3d.client.MoveEngineError
 
 import java.nio.FloatBuffer
 import java.nio.file.{Files, Path}
+import java.util.Arrays
 import scala.collection.immutable.ArraySeq
 import scala.jdk.CollectionConverters.*
 import scala.jdk.OptionConverters.*
@@ -41,20 +42,30 @@ final class OnnxModel private (
   def evaluate(game: Game): Try[Evaluation] = evaluateAll(Seq(game)).map(_.head)
 
   /** The evaluations of `games` in one session run, of a `[n, 5, s, s, s]` tensor for n games
-    * (`docs/model-contract.md`). A failure names the model.
+    * (`docs/model-contract.md`), on the GPU filled up to a batch of [[OnnxModel.gpuBatch]]. A
+    * failure names the model.
     */
   override def evaluateAll(games: Seq[Game]): Try[Seq[Evaluation]] =
+    device match
+      case Device.Cpu => evaluateIn(games, games.length)
+      case Device.Cuda => evaluateIn(games, OnnxModel.gpuBatch(games.length))
+
+  /** The evaluations of `games` in a batch of `slots`, at least as many as there are games: the
+    * slots left over hold zeros, and what the network makes of them is dropped.
+    */
+  private[engine] def evaluateIn(games: Seq[Game], slots: Int): Try[Seq[Evaluation]] =
     if games.isEmpty then Success(Seq())
     else
       Using.Manager { use =>
         val count = games.length
-        val board = FloatBuffer.wrap(Array.concat(games.map(Encoding.encode)*))
-        val shape = Array[Long](count, Encoding.InputPlanes, size, size, size)
+        val planes = Array.concat(games.map(Encoding.encode)*)
+        val board = FloatBuffer.wrap(Arrays.copyOf(planes, planes.length / count * slots))
+        val shape = Array[Long](slots, Encoding.InputPlanes, size, size, size)
         val input = use(OnnxTensor.createTensor(environment, board, shape))
         val result = use(session.run(java.util.Map.of(OnnxModel.InputName, input)))
         for
-          policy <- output(result, OnnxModel.PolicyOutput, count * actions)
-          value <- output(result, OnnxModel.ValueOutput, count)
+          policy <- output(result, OnnxModel.PolicyOutput, slots * actions)
+          value <- output(result, OnnxModel.ValueOutput, slots)
         yield (0 until count).map { n =>
           val logits = policy.slice(n * actions, (n + 1) * actions)
           Evaluation(ArraySeq.unsafeWrapArray(logits), value(n).toDouble)
@@ -81,6 +92,15 @@ object OnnxModel extends LazyLogging:
   val FileName: String = "model.onnx"
 
   val CandidatesDirName: String = "candidates"
+
+  /** The batch in which `games` positions, at least one, go to the GPU: the next power of two, or
+    * three quarters of it if that is enough. A CUDA convolution is several times slower when the
+    * batch sizes keep changing among many than among a few (`docs/development.md`).
+    */
+  private[engine] def gpuBatch(games: Int): Int =
+    val power = if games <= 1 then 1 else Integer.highestOneBit(games - 1) * 2
+    val threeQuarters = power / 4 * 3
+    if threeQuarters >= games then threeQuarters else power
 
   /** The directory of the promoted generation `generation` of size `size` in the model store
     * `store` (`docs/model-contract.md`, Storage).
