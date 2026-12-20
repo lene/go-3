@@ -6,6 +6,7 @@ Run from `training/`, `export-generation --size 5 --generation 0 --out ../models
 """
 
 import argparse
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -43,6 +44,18 @@ UNTRAINED_GENERATION = 0
 EXAMPLE_BATCH = 2
 ERROR_EXIT_CODE = 2
 PROGRAM = "export-generation"
+
+
+def _is_no_torchvision_notice(record: logging.LogRecord) -> bool:
+    return not record.getMessage().startswith("torchvision is not installed. Skipping ")
+
+
+# On every export PyTorch warns of each torchvision operator that it cannot translate without
+# that package. The network has none of them: an operator that it has and that cannot be
+# translated fails the export. Every other warning of the exporter is still logged.
+logging.getLogger("torch.onnx._internal.exporter._registration").addFilter(
+    _is_no_torchvision_notice
+)
 
 
 class ExportError(Exception):
