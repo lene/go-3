@@ -1474,6 +1474,8 @@ STUBS = {
     ' exit "${FAKE_STATUS_WRITER_EXIT:-0}"; fi;'
     ' if [ "$1" = run ]; then if [ -n "${FAKE_LOOP_DEAF:-}" ]; then trap "" TERM;'
     " else trap 'kill \"$s\"; exit 143' TERM; fi;"
+    # FAKE_LOOP_LATE: the loop starts the process under it only after a second
+    ' [ -z "${FAKE_LOOP_LATE:-}" ] || sleep 1;'
     ' sleep "${FAKE_LOOP_SECONDS:-0}" & s=$!; wait "$s"; exit "${FAKE_LOOP_EXIT:-0}"; fi',
     "ldconfig": 'if [ -z "${FAKE_NO_CUDNN:-}" ]; then echo libcudnn.so.9; fi',
     "dpkg": 'exit "${FAKE_DPKG_EXIT:-0}"',
@@ -1892,10 +1894,17 @@ def test_bootstrap_ends_when_the_state_cannot_be_pulled(host: Path) -> None:
     assert calls[-1] == "poweroff"
 
 
+# late: the process under the loop starts after the interruption
+@pytest.mark.parametrize("late", ["", "1"])
 @pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
-def test_bootstrap_kills_a_loop_that_ignores_the_interruption(host: Path) -> None:
+def test_bootstrap_kills_a_loop_that_ignores_the_interruption(host: Path, late: str) -> None:
     process = start_bootstrap(
-        host, in_an_hour(), FAKE_LOOP_SECONDS="113", FAKE_LOOP_DEAF="1", GO3D_STOP_SECONDS="2"
+        host,
+        in_an_hour(),
+        FAKE_LOOP_SECONDS="113",
+        FAKE_LOOP_DEAF="1",
+        FAKE_LOOP_LATE=late,
+        GO3D_STOP_SECONDS="2",
     )
     wait_for_the_loop(host)
     process.send_signal(signal.SIGTERM)

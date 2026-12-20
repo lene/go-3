@@ -176,7 +176,7 @@ running() {
 }
 
 # stop <pid>: TERM to the process and everything under it, then KILL to those that still run
-# after STOP_SECONDS
+# after STOP_SECONDS, and to what they started since the TERM
 stop() {
   local pids waited=0 pid
   mapfile -t pids < <(echo "$1"; descendants "$1")
@@ -184,6 +184,9 @@ stop() {
   while running "${pids[@]}" && [ "$waited" -lt "$STOP_SECONDS" ]; do
     sleep 1
     waited=$((waited + 1))
+  done
+  for pid in "${pids[@]}"; do
+    mapfile -t -O "${#pids[@]}" pids < <(descendants "$pid")
   done
   for pid in "${pids[@]}"; do
     if running "$pid"; then kill -KILL "$pid" 2>/dev/null; fi

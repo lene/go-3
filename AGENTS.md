@@ -27,7 +27,7 @@
 ## Running and verifying
 
 - Run single suites while iterating (`sbt "testOnly go3d.TestGoban"`); `sbt test` before every push.
-- CI runs coverage with `sbt "set Test / parallelExecution := false" clean coverage test`: the suites share global state, so never enable parallel test execution.
+- `build.sbt` sets `Test / parallelExecution := false`: the suites share global state, so never enable parallel test execution.
 - The DynamoDB Local and S3Mock suites skip without `DYNAMODB_TEST_ENDPOINT`/`S3_TEST_ENDPOINT` and only run in CI.
 - Run anything that loads a model through the engine project: `sbt "engine/runMain go3d.client.BotClient … --strategy model:<g>"`, `sbt "engine/runMain go3d.engine.SelfPlay …"`; a root `runMain` has no engine on the classpath.
 - Python: `cd training` and use `uv run …` (`pytest`, `ruff check`, `ruff format --check`, `mypy`), never bare `pytest`, in the repo checkout (the tests read `engine/src/test/resources/selfplay`). Without CUDA, `uv sync --extra cpu` and then `uv run --no-sync …`, since plain `uv run` re-syncs the CUDA build of PyTorch.

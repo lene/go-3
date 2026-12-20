@@ -14,7 +14,7 @@ ThisBuild / scapegoatDisabledInspections := Seq("OptionGet")
 
 /** The settings of every project: version, compiler options, WartRemover and the test libraries. */
 lazy val commonSettings = Seq(
-    version := "0.7.107",
+    version := "0.7.108",
     scalaVersion := scala3Version,
 
     scalacOptions ++= Seq("-deprecation", "-explain", "-feature", "-Wunused:all"),
@@ -36,6 +36,8 @@ lazy val commonSettings = Seq(
     // ScalaTest
     libraryDependencies += "org.scalatest" %% "scalatest" % "3.2.20" % "test",
     Test / logBuffered := false,
+    // the suites share global state: TestGames expires the games of every other suite
+    Test / parallelExecution := false,
     // the packages (the server's, the engine's stage) need the jars, not their API documentation
     Compile / packageDoc / publishArtifact := false,
 )
