@@ -2,18 +2,18 @@
 
 Written on 2026-12-20 for story 22 (#265). It answers four questions: is there a better GPU for
 the training on AWS, a better provider than AWS, a reason to use WandB, and a reason to build our
-own machine image? It only recommends; nothing was switched. Prices are those of that day in USD,
-without tax, and change; the sources are at the end.
+own machine image? Prices are those of that day in USD, without tax, and change; the sources are
+at the end. The L4 was tested the same day, and sizes up to 9 prefer it since 0.7.111.
 
 ## Recommendations
 
 | Question | Recommendation |
 |---|---|
-| GPU | Stay on the g4dn.xlarge (T4) in Paris. Test the g6.xlarge (L4) next: it pays off from 1.5 times the T4's speed, and published figures are 2 to 2.8 times |
+| GPU | Up to size 9 the L4 (g6) in Paris, with the T4 (g4dn) when none is free: it plays 2.9 times as fast for 1.5 times the price. Larger sizes stay on the T4 until a game survives a reclaim |
 | Provider | Stay on AWS spot. Only Vast.ai has similar prices, on machines that should not get our AWS access |
 | WandB | No. The dashboard already shows what it would, and it adds an account and a secret key on every host |
 | Own machine image | No. It saves about 2.5 minutes per start, 0.15 USD in this month so far, and can cost up to 3.75 USD a month to store |
-| Quota | 24 spot vCPUs in Paris instead of 16, which four hosts use up (free; requested on 2026-12-20) |
+| Quota | 24 spot vCPUs in Paris instead of 16, which four hosts use up (free; approved on 2026-12-20) |
 
 ## What we pay today
 
@@ -77,8 +77,42 @@ as fast as the T4 a host must play to cost the same per game.
   to 20%, against under 5% for the T4. Its spot placement score was 1 of 10, against 9 for the
   offers that our launches choose from. Our own reclaims show that the T4's 5% is optimistic.
 
-None of these figures is for our network, whose convolutions are three-dimensional, so the L4
-needs a test of its own.
+### The L4 test
+
+None of these figures is for our network, whose convolutions are three-dimensional, so size 7 ran
+on a g6.xlarge in Paris on 2026-12-20, with the settings of the T4 above:
+
+| Host | Batch | Games per hour | GPU load | USD per 1000 games |
+|---|---|---|---|---|
+| T4, 1 batch | 4622 s | 156 | 68% | 0.51 |
+| L4, 1 batch | 1585 s | 455 | 49% | 0.26 |
+
+AWS reclaimed the host after 63 minutes, in which it had promoted two generations. It is one host,
+so how long an L4 lasts is not known yet. What a reclaim costs:
+
+- **The start** of the next host, about 6 minutes.
+- **The games being played.** They start together and take about as long as each other, so a
+  reclaim loses up to one game's time. Finished games, and those of a match, are kept.
+
+| Size | A game on the T4 | On the L4, at 2.9 times the speed |
+|---|---|---|
+| 7 | 12 min | 4 min (measured) |
+| 9 | 55 min | 19 min |
+| 11 | 2 h 41 min | 55 min |
+| 13 | 7 h 25 min | 2 h 33 min |
+
+For size 7 the L4 is cheaper as long as more than half of its time goes into games that end,
+which takes a life of about 17 minutes. The 63 minutes of the test were used to 87%. For sizes 11
+and 13 a host that lasts an hour or so would finish few games or none, and even on the T4 size 13
+lost 5.6 hours of play to one reclaim.
+
+**A higher bid does not help.** AWS ended every spot host of that day with
+`instance-terminated-no-capacity`, none because of the price, which rose by 2% at most in three
+days. What helps:
+
+- more kinds of L4 host, since each has its own capacity: the g6.2xlarge (0.126 USD/h) and
+  g6.4xlarge (0.174) are still cheaper per game than the T4, and are tried after the g6.xlarge;
+- saving games that are being played, see the next steps.
 
 ## Other providers
 
@@ -155,14 +189,12 @@ image.
 
 Each needs the user's decision; the tests cost money.
 
-1. **Quota:** "All G and VT Spot Instance Requests" in eu-west-3 from 16 to 24 vCPUs, requested on
-   2026-12-20. Without it a test host has to wait for one of four running hosts to end.
-2. **L4 test:** one self-play batch of size 7 on a g6.xlarge (`cloud-run --instance-type
-   g6.xlarge`), as a normal run, so that its games count. Only one host runs per size, so it takes
-   over from the size's T4 host between two batches. Two hours reserve about 0.30 USD. The L4 wins
-   if it plays more than 234 games per hour, 1.5 times the T4's 156.
-3. **Games at a time:** `--parallel` 32 against 64 on the T4, and on the L4 if it wins. This can
-   be a normal run as well, with one batch each.
+1. **Resume games:** write the moves and visit counts of each game as it is played, a few KB, and
+   go on from them on the next host. A move takes seconds (12 at size 13 on the T4) instead
+   of the hours of a game, so that sizes 11 and 13 would lose little and could use the L4 too.
+2. **Shorter start:** keep the built engine of a commit in the bucket, 107 seconds per start.
+3. **Games at a time:** `--parallel` 32 against 64 on the L4, whose GPU was idle half of the time.
+   This can be a normal run, with one batch each.
 4. **Look again** when the T4 in Paris costs more than 0.12 USD/h for a week, since other regions
    are then as cheap.
 

@@ -594,8 +594,13 @@ Before it launches, `cloud-run`
   vCPUs and 16 GiB or more, a G family that the Deep Learning Base OSS Nvidia Driver GPU AMI
   (Ubuntu 24.04) supports (`AMI_FAMILIES`), a region with a default VPC and a spot G quota
   (`L-3819A6DF`) of at least the type's vCPUs, and an availability zone with a default subnet.
-  The region must also have the AMI. It prints the five cheapest, and how many regions an AWS
-  error excluded, and takes the cheapest current spot price over all (region, zone, type).
+  The region must also have the AMI. It prints the ten cheapest (`LAUNCH_OFFERS`), and how many
+  regions an AWS error excluded, and tries them in order over all (region, zone, type). For
+  sizes up to 9 (`MAX_SPEED_SIZE`) the cheapest is the one with the lowest cost per game: the
+  price with the disk and the IP address, over the measured speed of the GPU (`SPEEDS`: the L4
+  plays 2.9 times as fast as the T4, and a GPU that was not measured counts as a T4). For larger
+  sizes it is the lowest price per hour, since the L4 is reclaimed too often for their long
+  games (`docs/host-evaluation.md`). An offer that the limits below refuse is left out.
   Offers of one price go by AWS's spot placement score of their zone (1 to 10), the best first,
   since spot reclaims follow capacity, not price: one `ec2 get-spot-placement-scores` call per
   plan, for one host in one zone (`--single-availability-zone`, target capacity 1), over the
