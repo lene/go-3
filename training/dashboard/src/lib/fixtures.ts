@@ -2,6 +2,7 @@
 
 import type {
   GenerationRow,
+  SeriesView,
   Job,
   LoopOption,
   SizeGenerations,
@@ -129,7 +130,20 @@ export function generationRow(changes: Partial<GenerationRow> = {}): GenerationR
     training: trainingSummary(),
     komi: 5.5,
     rating: 120,
+    bot_win_rate: 0.7,
     tests: [testLine()],
+    ...changes,
+  };
+}
+
+export function seriesView(changes: Partial<SeriesView> = {}): SeriesView {
+  return {
+    bots: ["closestToCenter", "onStarPoints", "prioritiseCapture"],
+    games: 10,
+    simulations: 100,
+    saturation: 0.9,
+    saturated: false,
+    offer: null,
     ...changes,
   };
 }
@@ -140,6 +154,7 @@ export function sizeGenerations(changes: Partial<SizeGenerations> = {}): SizeGen
     generations: [],
     bots: [],
     tests: [],
+    series: seriesView(),
     generation_zero: { local: false, bucket: false },
     ...changes,
   };
@@ -195,7 +210,9 @@ export function waitingJob(changes: Partial<Job> = {}): Job {
     kind: "launch",
     description: "queued launch of size 9 for 18 h (master at its start)",
     state: "waiting",
-    lines: ["when queued, it waited for training host i-0123 (g4dn.xlarge in eu-west-3, run r) is running"],
+    lines: [
+      "when queued, it waited for training host i-0123 (g4dn.xlarge in eu-west-3, run r) is running",
+    ],
     run_id: null,
     error: null,
     size: 9,
@@ -241,10 +258,6 @@ export function loopOptions(): LoopOption[] {
     ),
     option("threshold", 55, "a candidate is promoted with more wins than this"),
     option("simulations", 200, "search simulations per move, in self-play and in matches"),
-    option(
-      "parallel",
-      32,
-      "games at the same time in the JVM; 1 to reproduce a run on the CPU",
-    ),
+    option("parallel", 32, "games at the same time in the JVM; 1 to reproduce a run on the CPU"),
   ];
 }

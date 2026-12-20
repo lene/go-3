@@ -4,7 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
-## [0.7.103] - 2026-12-19
+## [0.7.103] - 2026-12-20
 
 ### Added
 
@@ -17,6 +17,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
   32, ...), since ONNX Runtime's CUDA convolutions are several times slower when the batch size
   keeps changing among many. Self-play on size 7 took 86 s instead of 163 s on an RTX 4060 with
   four CPU cores; self-play, the promotion matches and the test matches all use it.
+
+## [0.7.102] - 2026-12-19
+
+### Added
+
+- The Generations panel draws per-size charts of the rating, the final loss and the win rate
+  against the bots over the generations, and explains the rating scale (Elo, generation 0 at 0)
+  and the loss on the page.
+- The bot series (`go3d_training/series.py`, story 21): a short test match of a promoted
+  generation against each of a fixed set of `SetStrategy` bots, logged to the test log so that
+  the rating fit takes it in. The panel offers it for the newest local generation that has not
+  played it, and plays it only when the user starts it (`POST /api/series/<size>`), since the
+  games load the machine; once the newest generation that played it won 90% of its games against
+  every bot, it is not offered any more.
+- `promotion-loop --bot-series` plays the series after each promotion, for a cloud host (the
+  launch form's other options); a local run started from the dashboard refuses it.
 
 ## [0.7.101] - 2026-12-19
 
@@ -324,7 +340,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
-[0.7.103]: https://github.com/lene/go-3/compare/0.7.101...0.7.103
+[0.7.103]: https://github.com/lene/go-3/compare/0.7.102...0.7.103
+[0.7.102]: https://github.com/lene/go-3/compare/0.7.101...0.7.102
 [0.7.101]: https://github.com/lene/go-3/compare/0.7.100...0.7.101
 [0.7.100]: https://github.com/lene/go-3/compare/0.7.99...0.7.100
 [0.7.99]: https://github.com/lene/go-3/compare/0.7.98...0.7.99

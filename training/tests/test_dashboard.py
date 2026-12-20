@@ -38,7 +38,7 @@ from test_cloud import (
 from test_loop import SLEEPER, add_records, make_model
 
 from go3d_training import dashboard as dashboard_module
-from go3d_training import loop
+from go3d_training import loop, series
 from go3d_training.cloud import BID_REFUSAL, DEFAULT_STACK_REGION, CloudError, RunOptions
 from go3d_training.dashboard import (
     BRANCHES_SECONDS,
@@ -2223,6 +2223,12 @@ def test_a_local_start_with_the_bucket_in_its_arguments_is_refused(board) -> Non
     assert board.processes.commands == []
 
 
+def test_a_local_start_with_the_bot_series_in_its_arguments_is_refused(board) -> None:
+    with pytest.raises(DashboardError, match="plays no bot series by itself"):
+        board.start_local({"size": 5, "loop_args": "--promotions 1 --bot-series"})
+    assert board.processes.commands == []
+
+
 def test_a_local_run_gets_the_profile_of_the_dashboard(config, aws, clock) -> None:
     profiled = replace(config, stack=replace(config.stack, profile="go3d-admin"))
     board = Dashboard(profiled, aws, clock, FakeProcesses(), github=fake_github)
@@ -2506,6 +2512,24 @@ def test_the_generations_and_test_matches_are_served(server, config) -> None:
     view = json.loads(body)
     assert [listed["job_id"] for listed in view["jobs"]] == [job["job_id"]]
     assert view["replay_server"] == 'sbt "runMain go3d.server.GoServer --save-dir runs/test-games"'
+
+
+def test_the_bot_series_of_a_size_is_started_through_the_api(server, config) -> None:
+    make_model(generation_dir(config.models, 5, 0))
+    status, _, body = request(server, "POST", "/api/series/5", {}, POST)
+    assert (status, json.loads(body)) == (
+        400,
+        {"error": "no bot series is offered for size 5"},
+    )
+    make_model(generation_dir(config.models, 5, 1))
+    status, _, body = request(server, "POST", "/api/series/5", {}, POST)
+    assert status == 200
+    started = json.loads(body)
+    assert started["generation"] == 1
+    assert len(started["jobs"]) == len(series.BOTS)
+    status, _, body = request(server, "GET", "/api/generations")
+    sizes = {size["size"]: size for size in json.loads(body)["sizes"]}
+    assert sizes[5]["series"]["offer"] == 1
 
 
 def test_the_defaults_name_the_strategies_of_a_test_match(board) -> None:
