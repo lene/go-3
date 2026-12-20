@@ -4,6 +4,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.107] - 2026-12-20
+
+### Added
+
+- `cloud-run --instance-type` launches on that instance type only, to compare GPUs.
+
 ## [0.7.106] - 2026-12-20
 
 ### Added
@@ -363,6 +369,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.107]: https://github.com/lene/go-3/compare/0.7.106...0.7.107
 [0.7.106]: https://github.com/lene/go-3/compare/0.7.105...0.7.106
 [0.7.105]: https://github.com/lene/go-3/compare/0.7.104...0.7.105
 [0.7.104]: https://github.com/lene/go-3/compare/0.7.103...0.7.104

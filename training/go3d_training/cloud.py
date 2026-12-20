@@ -183,6 +183,8 @@ class RunOptions:
     price_factor: float = DEFAULT_PRICE_FACTOR
     # the spot bid in USD/h: the max price of every offer, and none dearer is tried
     max_price: float | None = None
+    # the only instance type whose offers are tried, every usable one without it
+    instance_type: str | None = None
     profile: str | None = None
     dry_run: bool = False
 
@@ -513,6 +515,18 @@ def under_bid(offers: Sequence[Offer], bid: float | None) -> list[Offer]:
     if not kept:
         cheapest = f"the cheapest is {min(o.price for o in offers):.4f} USD/h"
         raise CloudError(f"no spot offer at or below the bid of {bid:.4f} USD/h; {cheapest}")
+    return kept
+
+
+def only_type(surveys: Sequence[Survey], name: str) -> list[Survey]:
+    """The surveys with their offers of the instance type `name` only; a refusal if none is."""
+    kept = [
+        replace(survey, offers=tuple(o for o in survey.offers if o.spec.name == name))
+        for survey in surveys
+    ]
+    if not any(survey.offers for survey in kept):
+        usable = ", ".join(sorted({o.spec.name for survey in surveys for o in survey.offers}))
+        raise CloudError(f"no usable spot offer of {name}; the usable types are {usable}")
     return kept
 
 
@@ -1039,6 +1053,8 @@ def plan_run(
     if not any(survey.offers for survey in surveys):
         excluded = sorted({reason for survey in surveys for reason in survey.exclusions})
         raise CloudError("no usable spot offer; excluded:\n  " + "\n  ".join(excluded))
+    if options.instance_type is not None:
+        surveys = only_type(surveys, options.instance_type)
     scores, no_scores = scores_or_reason(aws, surveys)
     if no_scores is not None:
         out(f"{PROGRAM}: {no_scores}")
@@ -1441,6 +1457,9 @@ def _parser() -> argparse.ArgumentParser:
         "--max-price",
         type=_spot_bid,
         help="the spot bid in USD/h, instead of --price-factor: no dearer offer is tried",
+    )
+    parser.add_argument(
+        "--instance-type", help="the only instance type to try (default: the cheapest usable one)"
     )
     parser.add_argument("--profile", help="the AWS CLI profile (default: the default chain)")
     parser.add_argument(
