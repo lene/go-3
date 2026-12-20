@@ -1,6 +1,16 @@
 // What the page shows of the API's values.
 
-import type { Job, LaunchForm, Month, Plan, Progress, Relaunch, Run, TestJob } from "./types";
+import type {
+  Job,
+  LaunchForm,
+  Month,
+  Plan,
+  Prices,
+  Progress,
+  Relaunch,
+  Run,
+  TestJob,
+} from "./types";
 
 export const NONE = "—";
 
@@ -160,6 +170,13 @@ export function bidText(plan: Plan): string | null {
   if (plan.max_price_usd === null) return null;
   const bid = price(plan.max_price_usd);
   return `Spot bid ${bid}: only the offers at or below it, each reserved at the bid. A relaunch after a spot reclaim keeps it.`;
+}
+
+/** A GPU of the launch form with its cheapest price and best placement score of the last spot
+ * survey, or the GPU alone if the survey has no offer of it. */
+export function gpuLabel(gpu: string, prices: Prices | null): string {
+  const offer = prices?.gpus?.[gpu];
+  return offer ? `${gpu}, from ${price(offer.price_usd)}, score ${score(offer.score)}` : gpu;
 }
 
 /** What a plan's choice of GPU does; null without one. */

@@ -531,6 +531,7 @@ class Dashboard:
         now = self.clock()
         kept = last or {
             "offers": [],
+            "gpus": {},
             "excluded_by_errors": [],
             "no_scores": None,
             "surveyed_at": None,
@@ -548,6 +549,7 @@ class Dashboard:
         offers = cloud.ranked(surveys, scores)
         return {
             "offers": [offer_json(offer) for offer in offers[: cloud.TOP_OFFERS]],
+            "gpus": gpu_summary(offers),
             "excluded_by_errors": failed,
             "no_scores": no_scores,
             "surveyed_at": iso(now),
@@ -1032,6 +1034,18 @@ def _newest(path: Path) -> float:
     """The latest modification time of a file or of the files under a directory; 0 if none."""
     files = [path] if path.is_file() else [file for file in path.rglob("*") if file.is_file()]
     return max((file.stat().st_mtime for file in files), default=0.0)
+
+
+def gpu_summary(offers: Sequence[cloud.Offer]) -> dict[str, dict[str, Any]]:
+    """Each GPU's cheapest price and best placement score over the offers, for the launch
+    form's choice of GPU; the score is None if no offer of the GPU has one."""
+    summary: dict[str, dict[str, Any]] = {}
+    for offer in offers:
+        known = summary.setdefault(offer.spec.gpu, {"price_usd": offer.price, "score": None})
+        known["price_usd"] = min(known["price_usd"], offer.price)
+        if offer.score is not None:
+            known["score"] = max(known["score"] or 0, offer.score)
+    return summary
 
 
 def front_end_stale(front_end: Path = FRONT_END_DIR) -> bool:
