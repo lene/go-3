@@ -308,7 +308,9 @@ The records go to `selfplay/5/0/<game id>.json` (`selfplay/` is git-ignored). Ea
 at the komi of the model. The search adds Dirichlet noise to the root priors (α = 10 / the
 number of actions it offers, ε = 0.25); the first size³ / 8 moves (15 on size 5) are drawn in
 proportion to the root visits, the later ones are the most visited. At the end it prints the
-games and moves played, the games per hour, the positions per network call on average, the time
+games and moves played, the games per hour, the positions per network call on average, the share
+of the slots' time that was idle and how long the games ran after the last one started (a game
+starts as soon as a slot is free, so only that tail leaves slots empty), the time
 per simulation in the network (`Evaluator.evaluate`, waiting for the batch included) and in the
 engine (the rest of the search and the rules), and Black's win rate. The times are summed over
 the games played at the same time, so with `--parallel` they are thread time, not wall time.
@@ -342,6 +344,22 @@ games at a time were not faster (618 games/h, on games of another seed), and wai
 batch was slower. Runs on the shared machine vary by about 15%: four runs at `--parallel 32` gave
 782 to 893 games/h. The default was measured on CUDA self-play only; it applies, unmeasured, to
 `Match` and to runs on the CPU.
+
+On the GPU a batch is filled up with empty boards to 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, ... positions
+(`OnnxModel.gpuBatch`), whose evaluations are dropped. ONNX Runtime's CUDA convolutions are slow
+when the batch size keeps changing among many (one call, RTX 4060, every size run before):
+
+| batch sizes | size 5 | size 7 |
+|---|---|---|
+| always 32 | 1.9 ms | 3.8 ms |
+| any of 10 to 32 | 8.0 ms | 8.1 to 10.6 ms |
+| those, filled up to 12, 16, 20, 24, 28 or 32 | 1.4 ms | 3.1 ms |
+
+The session options for the memory pattern, the convolution workspace and the arena made no
+difference. With it, 32 games of size 7 (40 simulations, `--parallel 32`, four CPU cores) took
+86 s instead of 163 s, at a GPU load of 70% instead of 33%. The table above and the g4dn.xlarge
+logs up to 0.7.102 are from before. On those hosts the search took 0.3 to 0.7 of a core, so more
+CPU cores would not have helped.
 
 Options: `--simulations N` (default 200 per move), `--seed N` (default 1), `--parallel N` games at
 the same time sharing the model's batches (default 32, the best measured above), `--model-store DIR`
