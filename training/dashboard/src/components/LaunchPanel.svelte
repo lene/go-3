@@ -8,6 +8,7 @@
     bidText,
     confirmText,
     deadlineText,
+    gpuLabel,
     hostText,
     launchForm,
     launchProblem,
@@ -20,7 +21,7 @@
   } from "../lib/format";
   import { missingSizesText } from "../lib/defaults";
   import { loopArgs, type LoopValues } from "../lib/loopoptions";
-  import type { Defaults, Plan } from "../lib/types";
+  import type { Defaults, Plan, Prices } from "../lib/types";
   import Help from "./Help.svelte";
   import LoopFields from "./LoopFields.svelte";
 
@@ -45,6 +46,9 @@
   let bid = $state("");
   // a GPU such as L4, empty for the cheapest host
   let host = $state("");
+  // the last spot survey, for the price and placement score of each GPU; null until it has come
+  // ponytail: read on mount only, a refresh of the spot prices panel does not reach it
+  let prices = $state<Prices | null>(null);
   let plan = $state<Plan | null>(null);
   let busy = $state(false);
   let error = $state<string | null>(null);
@@ -102,6 +106,11 @@
 
   onMount(() => {
     loadBranches();
+    // without the survey the choices show without price and score
+    api.prices().then(
+      (value) => (prices = value),
+      () => {},
+    );
   });
 
   async function confirm() {
@@ -139,7 +148,8 @@
         <strong>Spot bid</strong>: the most a host may cost per hour, its spot max price; without
         one, the max price is the offer's price times the price factor.
         <strong>GPU</strong>: only hosts with this GPU, for the launch and its relaunches;
-        without one, the cheapest host per game up to size 9 and per hour above.
+        without one, the cheapest host per game up to size 9 and per hour above. Each GPU shows
+        its cheapest price and best placement score of the last spot survey.
       </li>
       <li>
         A launch of a size goes on from its state (<code>training/state/&lt;size&gt;/</code>)
@@ -221,7 +231,7 @@
         <select bind:value={host}>
           <option value="">cheapest</option>
           {#each defaults?.host_choices ?? [] as option (option)}
-            <option value={option}>{option}</option>
+            <option value={option}>{gpuLabel(option, prices)}</option>
           {/each}
         </select>
       </label>

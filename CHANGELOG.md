@@ -4,6 +4,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.114] - 2026-12-20
+
+### Added
+
+- The launch form's GPU choices show each GPU's cheapest spot price and best placement score of
+  the dashboard's last spot survey.
+
 ## [0.7.113] - 2026-12-20
 
 ### Added
@@ -415,6 +422,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.114]: https://github.com/lene/go-3/compare/0.7.113...0.7.114
 [0.7.113]: https://github.com/lene/go-3/compare/0.7.112...0.7.113
 [0.7.112]: https://github.com/lene/go-3/compare/0.7.111...0.7.112
 [0.7.111]: https://github.com/lene/go-3/compare/0.7.110...0.7.111

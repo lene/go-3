@@ -102,6 +102,9 @@ export interface Offer {
 
 export interface Prices {
   offers: Offer[];
+  /** Each GPU's cheapest price and best placement score over all offers of the survey; missing
+   * from an older dashboard process. */
+  gpus?: Record<string, { price_usd: number; score: number | null }>;
   excluded_by_errors: string[];
   // why the offers have no placement scores, if they have none
   no_scores: string | null;

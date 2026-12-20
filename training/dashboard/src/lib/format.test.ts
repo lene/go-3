@@ -4,6 +4,7 @@ import {
   NONE,
   bidProblem,
   bidText,
+  gpuLabel,
   hostText,
   canCancel,
   canStop,
@@ -223,6 +224,22 @@ describe("actions", () => {
     expect(queuedStartText(bid)).toBe(
       "on the offers at or below the bid of 0.6500 USD/h, if it still fits the limits",
     );
+  });
+
+  it("labels a GPU with its cheapest price and best placement score", () => {
+    const survey = {
+      offers: [],
+      gpus: { L4: { price_usd: 0.1034, score: 2 }, T4: { price_usd: 0.0634, score: null } },
+      excluded_by_errors: [],
+      no_scores: null,
+      surveyed_at: null,
+      error: null,
+    };
+    expect(gpuLabel("L4", survey)).toBe("L4, from 0.1034 USD/h, score 2 of 10");
+    expect(gpuLabel("T4", survey)).toBe("T4, from 0.0634 USD/h, score —");
+    expect(gpuLabel("A10G", survey)).toBe("A10G");
+    expect(gpuLabel("L4", null)).toBe("L4");
+    expect(gpuLabel("L4", { ...survey, gpus: undefined })).toBe("L4");
   });
 
   it("names the GPU of a plan that chose one", () => {

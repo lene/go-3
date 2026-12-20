@@ -460,6 +460,10 @@ def test_the_spot_prices_are_the_five_cheapest_offers(board, aws) -> None:
         ("eu-central-1", "eu-central-1b", "g4dn.xlarge", 0.7),
     ]
     assert [o["score"] for o in prices["offers"]] == [5, 5, 5, 5]
+    assert prices["gpus"] == {
+        "L4": {"price_usd": 0.55, "score": 5},
+        "T4": {"price_usd": 0.56, "score": 5},
+    }
     assert prices["no_scores"] is None
     assert prices["error"] is None
     calls = len(aws.calls)
@@ -471,6 +475,7 @@ def test_the_spot_prices_without_placement_scores_say_why(board, aws) -> None:
     aws.failing.add(("get-spot-placement-scores", "us-east-1"))
     prices = board.prices()
     assert [o["score"] for o in prices["offers"]] == [None] * 4
+    assert prices["gpus"]["L4"] == {"price_usd": 0.55, "score": None}
     assert prices["no_scores"].startswith("no placement scores: aws get-spot-placement-scores")
     assert prices["error"] is None
 

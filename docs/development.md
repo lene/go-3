@@ -826,11 +826,13 @@ What the page does, through `cloud.py`:
 - Launch: the size, branch, commit, hours, loop arguments, relaunches and an optional spot bid in
   USD/h, `cloud-run`'s `--max-price` (the form sends it as `max_price_usd`, left out when empty; a
   bid that is no number above 0 is refused), and an optional GPU, L4 or T4 (`host_choice`,
-  `--instance-type`), for the launch and its relaunches. The loop arguments, in the launch and
-  the local form, are a number field for each of `--promotions`, `--max-rejections`, `--selfplay-games`,
-  `--match-games`, `--threshold`, `--simulations` and `--parallel`, which starts at its default,
-  and an "advanced" text for the others: the defaults and help texts come from the loop's parser
-  (`loop_options` in `/api/defaults`), so the page holds no copy. The form sends `--promotions`
+  `--instance-type`), for the launch and its relaunches; each shows its cheapest price and best
+  placement score of the last spot survey (`/api/prices`, `gpus`). The loop arguments, in the
+  launch and the local form, are a number field for each of `--promotions`, `--max-rejections`,
+  `--selfplay-games`, `--match-games`, `--threshold`, `--simulations` and `--parallel`, which
+  starts at its default, and an "advanced" text for the others: the defaults and help texts come
+  from the loop's parser (`loop_options` in `/api/defaults`), so the page holds no copy. The form
+  sends `--promotions`
   and the fields that differ from their default, then the advanced text, as `loop_args`; the page
   refuses promotions that are not 1 or more, and an option that is a field and in the advanced
   text (an abbreviation of one field counts), and the server checks the rest as before. A launch
