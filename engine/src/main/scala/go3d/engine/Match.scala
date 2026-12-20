@@ -25,7 +25,7 @@ import scala.util.{Failure, Success, Try, Using}
   * promoted generation `g`, a missing candidate or generation `g - 1`, a model that does not load,
   * a progress file without `--resume` or of another match, or a game that fails exit with
   * [[Cli.FailureExitCode]] and log and rename nothing, keeping the games that finished in the
-  * progress file.
+  * progress file and the moves of the others, from which `--resume` goes on ([[UnfinishedGame]]).
   */
 object Match:
   val RejectedDirName: String = "rejected"
@@ -109,7 +109,8 @@ object Match:
 
   /** The games `numbers` of `options` from `start`, in their order, `parallel` at a time, with
     * each model behind a [[BatchingEvaluator]] of its own, and the positions per network call of
-    * each. Each game is recorded in `progress` when it finishes.
+    * each. Each game is recorded in `progress` when it finishes, and its moves are saved until
+    * then ([[UnfinishedGame]]).
     */
   private def playGames(
       options: MatchOptions,
@@ -119,16 +120,23 @@ object Match:
       numbers: Seq[Int],
       progress: MatchProgress
   ): Try[(Seq[GameResult], MeanBatches)] =
+    UnfinishedGame.announce(numbers.map(progress.gamePath))
     Using.Manager { use =>
       val candidates = use(BatchingEvaluator(candidate, options.parallel))
       val opponents = use(BatchingEvaluator(opponent, options.parallel))
       val games = Parallel.games(numbers, options.parallel) { number =>
+        val path = progress.gamePath(number)
         val seed = gameSeed(options, number)
         val candidate = SearchPlayer(candidates, options.simulations)
         val opponent = SearchPlayer(opponents, options.simulations)
-        MatchGame.playAlternating(number, candidate, opponent, start, seed).flatTap(
-          progress.append(number, _)
-        )
+        for
+          saved <- UnfinishedGame.open(path, start, options.simulations, seed)
+          save = saved.save(_, Vector())
+          result <- MatchGame
+            .playAlternating(number, candidate, opponent, saved.game, saved.seed, save)
+          _ <- progress.append(number, result)
+          _ <- saved.delete()
+        yield result
       }.sequence
       games.map(_ -> MeanBatches(candidates.meanBatch, opponents.meanBatch))
     }.flatten

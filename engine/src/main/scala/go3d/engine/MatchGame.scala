@@ -1,6 +1,6 @@
 package go3d.engine
 
-import go3d.{Black, Game, White}
+import go3d.{Black, Game, Move, Pass, White}
 
 import scala.annotation.tailrec
 import scala.util.{Failure, Random, Success, Try}
@@ -33,10 +33,23 @@ object MatchGame:
       start: Game,
       seed: Long
   ): Try[GameResult] =
+    playAlternating(number, player, opponent, start, seed, _ => Success(()))
+
+  /** [[playAlternating]], where `save` gets each move that was played: a move that it fails to
+    * save fails the game.
+    */
+  def playAlternating(
+      number: Int,
+      player: Player,
+      opponent: Player,
+      start: Game,
+      seed: Long,
+      save: (Move | Pass) => Try[Unit]
+  ): Try[GameResult] =
     val playerIsBlack = number % 2 == 0
     val (black, white) = if playerIsBlack then (player, opponent) else (opponent, player)
     val playerColor = if playerIsBlack then Black else White
-    play(black, white, start, seed).map(game =>
+    play(black, white, start, seed, save).map(game =>
       GameResult(playerIsBlack, game.winner.contains(playerColor))
     )
 
@@ -44,6 +57,15 @@ object MatchGame:
     * both drawing from one random generator of `seed`.
     */
   def play(black: Player, white: Player, start: Game, seed: Long): Try[Game] =
+    play(black, white, start, seed, _ => Success(()))
+
+  private def play(
+      black: Player,
+      white: Player,
+      start: Game,
+      seed: Long,
+      save: (Move | Pass) => Try[Unit]
+  ): Try[Game] =
     val random = Random(seed)
 
     @tailrec
@@ -51,7 +73,9 @@ object MatchGame:
       if game.isOver then Success(game)
       else
         val player = if game.moveColor == Black then black else white
-        player.move(game, random).flatMap(game.makeMove) match
+        player.move(game, random).flatMap(move =>
+          game.makeMove(move).flatMap(next => save(move).map(_ => next))
+        ) match
           case Success(next) => playOut(next)
           case Failure(error) => Failure(error)
 

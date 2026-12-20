@@ -92,6 +92,28 @@ version 1, and one written as version 2 takes 383,518 bytes. The committed fixtu
 `engine/src/test/resources/selfplay-v1/5/0/` keeps the fixture game as a version-1 record for the
 training tests.
 
+## Unfinished games
+
+While a game is played, its moves are in `<out>/<size>/<generation>/<game id>.moves.jsonl`, which is
+deleted once the record is written. `SelfPlay --resume` goes on from the last saved move, so a
+host that AWS reclaims loses the move it was searching, not the game. Training reads only the
+`.json` files. The games of a promotion match have the same file
+([model-contract.md](model-contract.md), Storage).
+
+The first line holds the settings of the game, `size`, `komi`, `simulations` and `seed`; each
+further line is a move:
+
+| Key | Value |
+|---|---|
+| `action` | the action played, in the action order of the model contract |
+| `visits` | the root visits of its search, as in [`visits`](#visits); empty in a match |
+
+A last line without its line end is dropped. If the file has other settings than the run or does not
+replay, the game starts again, and the run prints why. The state of the random generator is not
+saved: the moves after an interruption draw from a generator seeded with the game's seed and the
+number of moves played, so such a game is not move for move the one that a single run would have
+played. Its record looks like any other.
+
 ## How the games are played
 
 Both sides are the same generation, from an empty board at the komi of its metadata. Each move

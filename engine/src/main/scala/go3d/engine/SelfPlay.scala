@@ -50,16 +50,14 @@ object SelfPlay:
     * time, and writes a record when each game ends. The games share one [[BatchingEvaluator]], so
     * their positions reach `evaluator` in batches of up to `parallel`. A run whose records would
     * overwrite one that exists fails before it plays; with `resume` it plays only the games that
-    * have no record, and says how many those are.
+    * have no record, and says how many those are. Each move is saved when it is played, so that
+    * `resume` also goes on in the middle of a game ([[UnfinishedGame]]).
     */
   def run(options: SelfPlayOptions, evaluator: Evaluator, komi: Double): Try[SelfPlaySummary] =
     val started = System.nanoTime
     for
       start <- Game.start(options.size, komi)
       numbers <- gamesToPlay(options)
-      recorded = options.games - numbers.length
-      _ = if options.resume then
-        println(s"playing ${numbers.length} of ${options.games} games, $recorded recorded already")
       dir <- Try(Files.createDirectories(recordDir(options)))
       (games, meanBatch) <- Using(BatchingEvaluator(evaluator, options.parallel)) { batching =>
         val games = Parallel.games(numbers, options.parallel)(
@@ -75,20 +73,28 @@ object SelfPlay:
       options.parallel
     )
 
+  /** The id of game `number` of `options`: it depends only on their seed, size and generation. */
+  private def gameId(options: SelfPlayOptions, number: Int): String =
+    SelfPlayRecord.gameId(options.seed, options.size, options.generation, number)
+
   /** The numbers of the games of `options` to play: those without a record with `resume`, else
-    * all of them, or a failure that names the first record that exists already. The ids of a run
-    * depend only on its seed, size and generation.
+    * all of them, or a failure that names the first record, or file of an unfinished game, that
+    * exists already.
     */
   private def gamesToPlay(options: SelfPlayOptions): Try[Seq[Int]] =
     Try(recordDir(options)).flatMap { dir =>
       val numbers = 0 until options.games
-      def recordPath(number: Int): Path = SelfPlayRecord.path(
-        dir,
-        SelfPlayRecord.gameId(options.seed, options.size, options.generation, number)
-      )
-      if options.resume then Success(numbers.filterNot(number => Files.exists(recordPath(number))))
+      def recordPath(number: Int): Path = SelfPlayRecord.path(dir, gameId(options, number))
+      def movesPath(number: Int): Path = SelfPlayRecord.movesPath(dir, gameId(options, number))
+      if options.resume then
+        val missing = numbers.filterNot(number => Files.exists(recordPath(number)))
+        val recorded = options.games - missing.length
+        println(s"playing ${missing.length} of ${options.games} games, $recorded recorded already")
+        UnfinishedGame.announce(missing.map(movesPath))
+        Success(missing)
       else
-        numbers.iterator.map(recordPath).find(Files.exists(_)).fold[Try[Seq[Int]]](
+        val paths = numbers.iterator.flatMap(number => Seq(recordPath(number), movesPath(number)))
+        paths.find(Files.exists(_)).fold[Try[Seq[Int]]](
           Success(numbers)
         ) { path =>
           Failure(
@@ -105,10 +111,14 @@ object SelfPlay:
       number: Int
   ): Try[GameSummary] =
     val seed = SelfPlayRecord.gameSeed(options.seed, options.size, options.generation, number)
-    val id = SelfPlayRecord.gameId(options.seed, options.size, options.generation, number)
+    val id = gameId(options, number)
+    val simulations = options.simulations
     val startNanos = System.nanoTime
     for
-      played <- SelfPlayGame.play(evaluator, start, options.simulations, seed)
+      saved <- UnfinishedGame.open(SelfPlayRecord.movesPath(dir, id), start, simulations, seed)
+      save = (choice: SelfPlayMove) => saved.save(choice.move, choice.visits)
+      played <- SelfPlayGame
+        .play(evaluator, saved.game, saved.visits, simulations, saved.seed, save)
       record = SelfPlayRecord(
         options.generation,
         options.simulations,
@@ -117,8 +127,9 @@ object SelfPlay:
         played.visits
       )
       _ <- SelfPlayRecord.write(dir, id, record)
+      _ <- saved.delete()
     yield GameSummary(
-      played.game.moves.length,
+      played.game.moves.length - saved.game.moves.length,
       played.game.winner.contains(Black),
       played.searchNanos,
       played.networkNanos,
@@ -126,8 +137,9 @@ object SelfPlay:
       System.nanoTime
     )
 
-/** What the report needs of one game: its moves, whether Black won, the time spent in the
-  * search and, of that, in the network, and when it started and ended (`System.nanoTime`).
+/** What the report needs of one game: the moves that this run played, whether Black won, the time
+  * spent in the search and, of that, in the network, and when it started and ended
+  * (`System.nanoTime`).
   */
 final case class GameSummary(
     moves: Int,

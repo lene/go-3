@@ -91,8 +91,8 @@ AWS reclaimed the host after 63 minutes, in which it had promoted two generation
 so how long an L4 lasts is not known yet. What a reclaim costs:
 
 - **The start** of the next host, about 6 minutes.
-- **The games being played.** They start together and take about as long as each other, so a
-  reclaim loses up to one game's time. Finished games, and those of a match, are kept.
+- **The games being played**, before 0.7.112. They start together and take about as long as each
+  other, so a reclaim lost up to one game's time. Finished games were kept.
 
 | Size | A game on the T4 | On the L4, at 2.9 times the speed |
 |---|---|---|
@@ -112,7 +112,9 @@ days. What helps:
 
 - more kinds of L4 host, since each has its own capacity: the g6.2xlarge (0.126 USD/h) and
   g6.4xlarge (0.174) are still cheaper per game than the T4, and are tried after the g6.xlarge;
-- saving games that are being played, see the next steps.
+- saving the moves of the games that are being played, since 0.7.112: the next host goes on from
+  them, so that a reclaim costs the start and the move being searched, 12 seconds at size 13 on
+  the T4, instead of up to a whole game.
 
 ## Other providers
 
@@ -189,9 +191,9 @@ image.
 
 Each needs the user's decision; the tests cost money.
 
-1. **Resume games:** write the moves and visit counts of each game as it is played, a few KB, and
-   go on from them on the next host. A move takes seconds (12 at size 13 on the T4) instead
-   of the hours of a game, so that sizes 11 and 13 would lose little and could use the L4 too.
+1. **The L4 for sizes 11 and 13:** games survive a reclaim now, so `cloud-run` could choose the host
+   by the cost per game there too (`MAX_SPEED_SIZE` in `cloud.py`), once a run has gone on from
+   saved games.
 2. **Shorter start:** keep the built engine of a commit in the bucket, 107 seconds per start.
 3. **Games at a time:** `--parallel` 32 against 64 on the L4, whose GPU was idle half of the time.
    This can be a normal run, with one batch each.

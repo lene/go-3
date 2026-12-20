@@ -371,9 +371,13 @@ CUDA provider again and falls back to the CPU. The same seed and options give th
 `--parallel 1` on the CPU, which must be given, since the default is 32. Options that are not valid
 (`--games 0`, a size not in the training sizes, no `--generation`) write nothing and exit with code
 2, a missing model with code 1. A run whose records exist already exits with code 1 before it plays,
-unless `--resume` is given: then it plays only the games of the run that have no record yet, which
-finishes an interrupted run with the games of an uninterrupted one. Each record is written to a
-temporary file and renamed, so an interrupted run leaves no partial record.
+unless `--resume` is given: then it plays only the games of the run that have no record yet. Each
+record is written to a temporary file and renamed, so an interrupted run leaves no partial record.
+The moves of a game that is being played are in a file of their own
+([self-play-records.md](self-play-records.md), Unfinished games), from which `--resume` goes on in
+the middle of the game: an interruption costs the move being searched, not the game. A game that
+went on this way draws other random numbers from there than in an uninterrupted run. Without
+`--resume`, the file of an unfinished game stops the run as a record does.
 
 #### Promotion
 
@@ -402,7 +406,8 @@ on all the games. The report gives the games played in this run and those record
 the match log's `duration_seconds` is the time of this run only. A last line without its line end
 is cut off and its game played again; lines of a match with another seed, games or simulations
 fail before anything is played. Without `--resume` an existing progress file fails the match in
-the same way, as an existing record fails self-play.
+the same way, as an existing record fails self-play. The moves of the games being played are saved
+next to it, in `match-game-<number>.moves.jsonl`, and `--resume` goes on from them as in self-play.
 
 Options: `--games N` (default 100, an even number), `--threshold N` (default 55: promoted with
 56 wins or more), `--simulations N` (default 200), `--seed N` (default 1; the same seed and
@@ -708,7 +713,8 @@ A spot host can be reclaimed at any time, so the host mirrors the loop's unpubli
 generation (training reads those of the parent and the grandparent), `models/` a generation
 promoted but not published yet (which the next publish of the size uploads; those the host pulled
 from `<size>/` stay out), the candidates, the rejected candidates and the match log. A resumed
-self-play prints `playing N of M games, K recorded already` first. `<size>/` keeps only the
+self-play prints `playing N of M games, K recorded already` first, and then, like a resumed match,
+`N unfinished games go on from their saved moves` if there are any. `<size>/` keeps only the
 published generations and match log. The push is two `aws s3 sync --delete` calls, the store first, then
 the larger records, each limited to 60 s, so a candidate that moved to `rejected/` or was
 promoted leaves `candidates/` in the state too; hidden files and directories (a record being

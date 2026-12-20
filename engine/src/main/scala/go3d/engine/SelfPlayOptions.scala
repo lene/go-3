@@ -51,7 +51,7 @@ object SelfPlayOptions:
       |  --out DIR            records go to DIR/<size>/<generation>/ (default selfplay)
       |${Cli.deviceUsage("the network runs")}
       |  --resume             play only the games of the run whose record does not exist yet,
-      |                       to finish an interrupted run""".stripMargin
+      |                       to finish an interrupted run; unfinished games go on""".stripMargin
 
   /** Whether `args` ask for the usage, as scallop's `--help` does. */
   def asksForHelp(args: Seq[String]): Boolean = Cli.asksForHelp(Arguments(args))

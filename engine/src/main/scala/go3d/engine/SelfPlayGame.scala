@@ -29,8 +29,21 @@ object SelfPlayGame:
     * The same `seed` gives the same game when `evaluator` gives the same evaluations.
     */
   def play(evaluator: Evaluator, start: Game, simulations: Int, seed: Long): Try[SelfPlayGame] =
+    play(evaluator, start, Vector(), simulations, seed, _ => Success(()))
+
+  /** [[play]] from `game`, whose moves so far have the root visits `visits`. `save` gets each
+    * move that was played: a move that it fails to save fails the game.
+    */
+  def play(
+      evaluator: Evaluator,
+      game: Game,
+      visits: Vector[Vector[ActionVisits]],
+      simulations: Int,
+      seed: Long,
+      save: SelfPlayMove => Try[Unit]
+  ): Try[SelfPlayGame] =
     val timed = TimedEvaluator(evaluator)
-    playOut(Search(timed, simulations), Random(seed), Progress(start, Vector(), 0L)).map {
+    playOut(Search(timed, simulations), Random(seed), save, Progress(game, visits, 0L)).map {
       played => SelfPlayGame(played.game, played.visits, played.searchNanos, timed.nanos)
     }
 
@@ -41,7 +54,12 @@ object SelfPlayGame:
   )
 
   @tailrec
-  private def playOut(search: Search, random: Random, progress: Progress): Try[Progress] =
+  private def playOut(
+      search: Search,
+      random: Random,
+      save: SelfPlayMove => Try[Unit],
+      progress: Progress
+  ): Try[Progress] =
     val game = progress.game
     if game.isOver then Success(progress)
     else
@@ -49,8 +67,10 @@ object SelfPlayGame:
       val opening = game.moves.length < openingMoves(game.size)
       val chosen = search.selfPlayMove(game, random, sample = opening, noise = true)
       val nanos = System.nanoTime - started
-      chosen.flatMap(choice => game.makeMove(choice.move).map(_ -> choice.visits)) match
+      chosen.flatMap(choice =>
+        game.makeMove(choice.move).flatMap(next => save(choice).map(_ => (next, choice.visits)))
+      ) match
         case Success((next, visits)) =>
           val allVisits = progress.visits :+ visits
-          playOut(search, random, Progress(next, allVisits, progress.searchNanos + nanos))
+          playOut(search, random, save, Progress(next, allVisits, progress.searchNanos + nanos))
         case Failure(error) => Failure(error)

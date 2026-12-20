@@ -256,6 +256,67 @@ class TestSelfPlay:
     Assertions.assertEquals(0, SelfPlay.run(resumed, uniform, komi).success.value.games.length)
     Assertions.assertEquals(earlier, records(resumed))
 
+  /** [[uniform]] until its call number `calls`, which fails, as a run that is killed ends. */
+  private def failingAfter(calls: Int): Evaluator =
+    val count = AtomicInteger()
+    game =>
+      if count.incrementAndGet > calls then Failure(IllegalStateException("killed"))
+      else uniform.evaluate(game)
+
+  private def movesPath(run: SelfPlayOptions, number: Int): Path =
+    SelfPlayRecord.movesPath(SelfPlay.recordDir(run), SelfPlayRecord.gameId(run.seed, 5, 0, number))
+
+  @Test def testResumeGoesOnInTheMiddleOfAGame(): Unit =
+    val run = options(1, 1, 1, out)
+    SelfPlay.run(run, failingAfter(300), komi).failure
+    // the settings of the game and a line for each of its moves
+    val saved = Files.readAllLines(movesPath(run, 0)).size - 1
+    Assertions.assertTrue(saved > SelfPlayGame.openingMoves(5), saved.toString)
+    val stdout = ByteArrayOutputStream()
+    val resumed = run.copy(resume = true)
+    val summary = Console.withOut(stdout)(SelfPlay.run(resumed, uniform, komi)).success.value
+    val goesOn = "1 unfinished games go on from their saved moves"
+    Assertions.assertTrue(stdout.toString.linesIterator.contains(goesOn), stdout.toString)
+    val record = records(run).values.head
+    val game = recordedGame(record)
+    Assertions.assertEquals(game.moves.length - saved, summary.moves)
+    // the saved moves are those of the game that one run plays
+    val whole = played(1, 1, 1, out.resolve("whole")).values.head
+    Assertions.assertEquals(
+      recordedGame(whole).moves.toVector.take(saved),
+      game.moves.toVector.take(saved)
+    )
+    Assertions.assertEquals(visitsOfMoves(whole).take(saved), visitsOfMoves(record).take(saved))
+    Assertions.assertEquals(game.moves.length, visitsOfMoves(record).length)
+    visitsOfMoves(record).foreach(pairs => Assertions.assertEquals(6, pairs.map(_._2).sum))
+    Assertions.assertTrue(game.isOver)
+    Assertions.assertEquals(1, entries(SelfPlay.recordDir(run)).length)
+
+  private def visitsOfMoves(record: Json): Vector[Vector[(Int, Int)]] =
+    record.hcursor.downField("visits").as[Vector[Vector[(Int, Int)]]].value
+
+  @Test def testGameThatEndedWithoutItsRecordIsWrittenWithoutPlaying(): Unit =
+    val record = played(1, 1, 1, out).values.head
+    val run = options(1, 1, 1, out).copy(resume = true)
+    val path = movesPath(run, 0)
+    val start = Game.start(5, komi).success.value
+    val unfinished =
+      UnfinishedGame.open(path, start, 6, SelfPlayRecord.gameSeed(1, 5, 0, 0)).success.value
+    recordedGame(record).moves.toVector.zip(visitsOfMoves(record)).foreach((move, pairs) =>
+      unfinished.save(move, pairs.map(ActionVisits(_, _))).success.value
+    )
+    Files.delete(SelfPlayRecord.path(SelfPlay.recordDir(run), SelfPlayRecord.gameId(1, 5, 0, 0)))
+    SelfPlay.run(run, failingAfter(0), komi).success.value
+    Assertions.assertEquals(List(record), records(run).values.toList)
+
+  @Test def testRunWithoutResumeDoesNotOverwriteAnUnfinishedGame(): Unit =
+    val run = options(1, 1, 1, out)
+    SelfPlay.run(run, failingAfter(100), komi).failure
+    val before = Files.readString(movesPath(run, 0))
+    val error = SelfPlay.run(run, uniform, komi).failure.exception
+    Assertions.assertTrue(error.getMessage.contains(movesPath(run, 0).toString), error.getMessage)
+    Assertions.assertEquals(before, Files.readString(movesPath(run, 0)))
+
   @Test def testRecordsAreWrittenWithoutLeavingTemporaryFiles(): Unit =
     val run = options(1, 2, 1, out)
     SelfPlay.run(run, uniform, komi).success.value
