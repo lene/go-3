@@ -157,8 +157,7 @@ jobs:
           if [ -f previous-coverage/coverage.log ]; then . previous-coverage/coverage.log; fi
           statement_rate_old=${statement_rate:-0}
           branch_rate_old=${branch_rate:-0}
-          # suites share global state (e.g. Games), so run them serially for a stable measurement
-          ci/sbt-retry.sh "set Test / parallelExecution := false" clean coverage test || true
+          ci/sbt-retry.sh clean coverage test || true
           # the report of each project, then root and engine together in root's report
           ci/sbt-retry.sh coverageReport coverageAggregate
           # least covered files with the most uncovered statements, to see where coverage is lost
