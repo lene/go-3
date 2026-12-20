@@ -130,7 +130,8 @@
         overrides the branch and stays pinned.
       </li>
       <li>
-        <strong>Relaunches</strong>: how many times a spot reclaim relaunches the run.
+        <strong>Relaunches</strong>: how many times a spot reclaim relaunches the run, each time
+        for the hours and promotions that are left of this launch.
         <strong>Spot bid</strong>: the most a host may cost per hour, its spot max price; without
         one, the max price is the offer's price times the price factor.
       </li>

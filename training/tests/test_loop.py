@@ -42,6 +42,7 @@ from go3d_training.loop import (
     run_loop,
     run_with_state,
     stamped,
+    with_promotions,
 )
 from go3d_training.store import (
     MODEL_FILE_NAME,
@@ -231,6 +232,13 @@ def test_parallel_games_of_the_command_line_default_to_those_of_the_jvm():
 @pytest.mark.parametrize("size", [7, 9, 11, 13])
 def test_loop_runs_on_sizes_7_to_13(size):
     assert option_parser().parse_args(["--size", str(size), "--promotions", "1"]).size == size
+
+
+@pytest.mark.parametrize("given", [["--promotions", "10"], ["--promotions=10"], ["--prom", "10"]])
+def test_the_promotions_of_loop_arguments_are_replaced(given):
+    args = with_promotions(["--size", "7", *given, "--bot-series", "--parallel=16"], 4)
+    assert args == ("--size", "7", "--bot-series", "--parallel=16", "--promotions", "4")
+    assert parse_loop_options(args).promotions == 4
 
 
 def test_other_sizes_are_refused_naming_the_sizes(capsys):

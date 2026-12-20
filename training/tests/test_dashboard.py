@@ -923,6 +923,18 @@ def reclaimed(aws: BucketAws, board: Dashboard, relaunches: int, **settings: Any
         board.run_states.update(RUN_ID, **settings)
 
 
+PROMOTED = "promoted with more than 55 wins: /opt/go3d/go-3/models/7/2\n"
+
+
+def launched_script(aws: BucketAws) -> str:
+    """The user data of the one host that was launched."""
+    [sent] = [
+        json.loads(call[call.index("--cli-input-json") + 1])
+        for call in aws.operations("run-instances")
+    ]
+    return str(sent["UserData"])
+
+
 def test_a_reclaimed_run_is_relaunched_with_its_ledger_entry(board, aws, clock) -> None:
     reclaimed(aws, board, 2)
     clock.advance(hours=1)
@@ -930,19 +942,72 @@ def test_a_reclaimed_run_is_relaunched_with_its_ledger_entry(board, aws, clock) 
     assert board.work_once(timeout=1)
     [job] = board.jobs_view()["jobs"]
     assert job["state"] == "done", job["error"]
-    [sent] = [
-        json.loads(call[call.index("--cli-input-json") + 1])
-        for call in aws.operations("run-instances")
-    ]
-    script = sent["UserData"]
+    script = launched_script(aws)
     assert f"set -- --size 7 --promotions 2 --bucket {BUCKET}\n" in script
     assert f"COMMIT={COMMIT}\n" in script
-    assert f"DEADLINE={int(clock.now.timestamp()) + 4 * 3600}\n" in script
+    # the run had 4 h and ended 1:00:40 after its launch
+    assert f"DEADLINE={int(clock.now.timestamp() + 2.98 * 3600)}\n" in script
     relaunched = "20261209T130000Z-7-be4b25e"
     assert job["run_id"] == relaunched
     assert board.run_states.get(RUN_ID)["relaunched_as"] == relaunched
     assert board.run_states.get(relaunched) == {"relaunches": 2, "used": 1, "parent": RUN_ID}
     # relaunched once only
+    clock.advance(minutes=1)
+    board.watch()
+    assert not board.work_once(timeout=0.01)
+
+
+def test_a_relaunch_gets_what_its_whole_chain_left_of_the_first_run(board, aws, clock) -> None:
+    # the first run had 9 h and 5 promotions; it ran 2 h and promoted one. Its relaunch was
+    # launched with all of them again, ran 1:00:40 and promoted two
+    first, loop_args = "20261209T090000Z-7-be4b25e", ["--size", "7", "--promotions", "5"]
+    write_ledger(
+        aws,
+        ledger_entry(first, launched_at="2026-12-09T09:00:00Z", loop_args=loop_args),
+        ledger_entry(loop_args=loop_args),
+    )
+    aws.objects[LOG.replace(RUN_ID, first)] = (
+        SELF_PLAY
+        + PROMOTED
+        + host_line("11:00:00", "spot interruption: AWS reclaims the host")
+        + host_line("11:00:00", "interrupted: the host shuts down")
+    )
+    aws.objects[LOG] = SELF_PLAY + PROMOTED + PROMOTED + RECLAIMED
+    board.run_states.update(first, relaunches=3, relaunched_as=RUN_ID)
+    board.run_states.update(RUN_ID, relaunches=3, used=1, parent=first)
+    clock.advance(hours=1)
+    board.watch()
+    assert board.work_once(timeout=1)
+    script = launched_script(aws)
+    assert f"set -- --size 7 --promotions 2 --bucket {BUCKET}\n" in script
+    assert f"DEADLINE={int(clock.now.timestamp() + 5.98 * 3600)}\n" in script
+
+
+@pytest.mark.parametrize(
+    ("hours", "promoted", "reason"),
+    [
+        (4, 2, "the 2 promotions of its first launch are done"),
+        (1.5, 0, "0.48 h are left of the 1.5 h of its first launch"),
+        (1, 0, "0.00 h are left of the 1 h of its first launch"),
+    ],
+)
+def test_a_run_with_nothing_left_to_do_is_not_relaunched(
+    board, aws, clock, hours, promoted, reason
+) -> None:
+    write_ledger(aws, ledger_entry(loop_args=["--size", "7", "--promotions", "2"], hours=hours))
+    aws.objects[LOG] = SELF_PLAY + PROMOTED * promoted + RECLAIMED
+    board.set_relaunches(RUN_ID, {"count": 2})
+    clock.advance(hours=1)
+    board.watch()
+    assert board.work_once(timeout=1)
+    assert aws.operations("run-instances") == []
+    [job] = board.jobs_view()["jobs"]
+    assert (job["state"], job["run_id"]) == ("done", None)
+    assert job["lines"][-1] == f"not relaunched: {reason}"
+    relaunch = view(board)["relaunch"]
+    assert (relaunch["gave_up"], relaunch["tries"]) == (True, 0)
+    assert relaunch["last_error"] == reason
+    # decided once
     clock.advance(minutes=1)
     board.watch()
     assert not board.work_once(timeout=0.01)
@@ -2085,12 +2150,15 @@ def test_a_queued_launch_with_a_bid_and_no_confirmed_reservation_does_not_start(
     assert not aws.operations("run-instances")
 
 
-def test_a_relaunch_drops_the_bid_of_the_run(board, aws, clock) -> None:
+@pytest.mark.parametrize(
+    ("max_price", "relaunched_at"),
+    # the price times 1.2 is no bid: the relaunch's is that of the price then; 0.95 is a bid
+    [(0.66, "0.8400"), (0.95, "0.9500")],
+)
+def test_a_relaunch_keeps_the_bid_of_the_run(board, aws, clock, max_price, relaunched_at) -> None:
     reclaimed(aws, board, 1)
-    write_ledger(
-        aws,
-        ledger_entry(loop_args=["--size", "7", "--promotions", "2"], hours=4, max_price_usd=0.65),
-    )
+    entry = ledger_entry(loop_args=["--size", "7", "--promotions", "2"], hours=4)
+    write_ledger(aws, {**entry, "max_price_usd": max_price})
     aws.prices = {region: [("g6.xlarge", "a", "0.7000")] for region in REGIONS}
     clock.advance(hours=1)
     board.watch()
@@ -2098,7 +2166,38 @@ def test_a_relaunch_drops_the_bid_of_the_run(board, aws, clock) -> None:
     [job] = board.jobs_view()["jobs"]
     assert job["state"] == "done", job["error"]
     [sent] = sent_requests(aws)
-    assert sent["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"] == "0.8400"
+    assert sent["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"] == relaunched_at
+
+
+def test_a_relaunch_takes_up_the_bid_that_an_earlier_one_dropped(board, aws, clock) -> None:
+    first, loop_args = "20261209T090000Z-7-be4b25e", ["--size", "7", "--promotions", "2"]
+    write_ledger(
+        aws,
+        ledger_entry(
+            first, launched_at="2026-12-09T09:00:00Z", loop_args=loop_args, max_price_usd=0.95
+        ),
+        ledger_entry(loop_args=loop_args),
+    )
+    aws.objects[LOG] = RECLAIMED
+    board.run_states.update(RUN_ID, relaunches=3, used=1, parent=first)
+    aws.objects[LOG.replace(RUN_ID, first)] = host_line("10:00:00", "interrupted: shut down")
+    clock.advance(hours=1)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [sent] = sent_requests(aws)
+    assert sent["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"] == "0.9500"
+
+
+def test_a_relaunch_takes_no_offer_dearer_than_the_bid(board, aws, clock) -> None:
+    reclaimed(aws, board, 1)
+    write_ledger(aws, ledger_entry(max_price_usd=0.65))
+    aws.prices = {region: [("g6.xlarge", "a", "0.7000")] for region in REGIONS}
+    clock.advance(hours=1)
+    board.watch()
+    assert board.work_once(timeout=1)
+    assert sent_requests(aws) == []
+    error = view(board)["relaunch"]["last_error"]
+    assert error.startswith("no spot offer at or below the bid of 0.6500 USD/h")
 
 
 # local runs
