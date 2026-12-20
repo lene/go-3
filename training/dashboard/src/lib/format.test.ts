@@ -143,6 +143,11 @@ describe("relaunch status", () => {
     );
     expect(relaunchStatus(relaunch({ tries: 9, gave_up: true }))).toBe("gave up after 9 tries");
   });
+
+  it("says why a run with nothing left to do is not relaunched", () => {
+    const done = relaunch({ gave_up: true, last_error: "the 2 promotions are done" });
+    expect(relaunchStatus(done)).toBe("not relaunched: the 2 promotions are done");
+  });
 });
 
 describe("actions", () => {

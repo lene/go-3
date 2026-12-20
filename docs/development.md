@@ -875,10 +875,13 @@ What the page does, through `cloud.py`:
   ledger: `cloud-run`, a loop started from a shell, and a dashboard on another machine do not
   see the other's local runs.
 - Relaunches: the number of times a reclaimed run is launched again. A run whose log has the spot
-  interruption line, and only such a run, is relaunched once its host is gone, with the commit,
-  hours and loop arguments of its ledger entry, through the same plan and launch, without the
+  interruption line, and only such a run, is relaunched once its host is gone, with the commit
+  and loop arguments of its ledger entry, through the same plan and launch, without the
   spot bid the run may have had (its max price is the price times `--price-factor`, so it starts
-  whenever an offer is usable). Every try leaves out the zone the run was reclaimed in, its ledger
+  whenever an offer is usable). It gets the hours and `--promotions` of the chain's first run less
+  those that the chain's runs used and achieved, so all of them together keep to what was
+  launched; with under half an hour or no promotion left there is no relaunch, and the page says
+  why. Every try leaves out the zone the run was reclaimed in, its ledger
   entry's `availability_zone`, since a reclaim empties a zone, unless it is the only usable one:
   then its log says "only the reclaimed zone <zone> is usable: relaunching there". A launch that
   is no relaunch keeps every zone. The new run

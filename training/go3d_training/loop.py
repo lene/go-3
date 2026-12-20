@@ -584,6 +584,14 @@ def parse_loop_options(args: Sequence[str]) -> LoopOptions:
     return options
 
 
+def with_promotions(args: Sequence[str], promotions: int) -> tuple[str, ...]:
+    """The loop arguments `args` with `promotions` in place of their `--promotions`."""
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--promotions")
+    _, others = parser.parse_known_args(args)
+    return (*others, "--promotions", str(promotions))
+
+
 def invalid_options(options: LoopOptions) -> str | None:
     """Why the parsed `options` cannot run together, or None if they can."""
     if options.match_games % 2:

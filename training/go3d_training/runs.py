@@ -83,6 +83,8 @@ PLAYED = re.compile(r"(\d+) of (\d+) games played")
 RESUMED = re.compile(r"playing (\d+) of (\d+) games, (\d+) recorded already")
 EPOCH = re.compile(r"^epoch (\d+): policy loss")
 MATCH_RESULT = re.compile(r"candidate won \d+ of \d+ games.*")
+# the line of a match (MatchOutcome in Match.scala) whose candidate is promoted
+PROMOTED = re.compile(r"promoted with more than \d+ wins: ")
 GAMES_OPTION = re.compile(r"--games (\d+)")
 
 
@@ -133,6 +135,7 @@ class LogSummary:
     started: datetime | None = None
     loop_args: str | None = None
     match_result: str | None = None
+    promotions: int = 0
 
 
 def _time(text: str) -> datetime | None:
@@ -226,6 +229,8 @@ def _progress_line(summary: dict[str, Any], line: str, progress: StepProgress) -
     result = MATCH_RESULT.search(line)
     if result:
         summary["match_result"] = result.group(0)
+    if PROMOTED.match(line):
+        summary["promotions"] = summary.get("promotions", 0) + 1
     return progress
 
 
@@ -269,6 +274,8 @@ class Run:
     # termination by the schedule is past
     final: bool = False
     settled: bool = False
+    # the candidates that the run promoted so far
+    promotions: int = 0
 
     @property
     def running(self) -> bool:
@@ -434,6 +441,7 @@ def cloud_run(
         stop_requested=summary.stop_requested,
         final=final,
         settled=settled is not None,
+        promotions=summary.promotions,
     )
 
 
@@ -467,6 +475,7 @@ def local_run(
         match_result=summary.match_result,
         loop_args=_split(summary.loop_args) if summary.loop_args else (),
         pid=summary.pid,
+        promotions=summary.promotions,
     )
 
 

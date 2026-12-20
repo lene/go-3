@@ -3,8 +3,9 @@
 A launch is planned first: `plan_run` checks the running hosts, generation 0, the offers and
 the limits, and the page shows the offers and the reservation. A confirmed plan is planned again
 and launched on the offers shown at the same or a lower price only. A reclaimed run, one whose
-log has the spot interruption line, is relaunched with the commit, hours and loop arguments of
-its ledger entry while its chain has relaunches left; without capacity it is tried again every
+log has the spot interruption line, is relaunched with the commit and loop arguments of its
+ledger entry while its chain has relaunches left, for the hours and promotions that the runs of
+the chain left of those of its first run; without capacity it is tried again every
 `RELAUNCH_RETRY`, `RELAUNCH_TRIES` times at most. Before anything is spent, the relaunch is
 claimed in the bucket for this dashboard, so that two dashboards on one bucket relaunch a run
 once; the claim's holder refreshes it on every try, and a claim not refreshed for `CLAIM_STALE`
@@ -37,7 +38,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, TypeGuard
 
-from go3d_training import cloud, runs
+from go3d_training import cloud, loop, runs
 from go3d_training.sources import (
     DashboardError,
     LaunchQueue,
@@ -54,6 +55,8 @@ RELAUNCH_TRIES = 9
 # a relaunch claim that its holder did not refresh for this long, two tries, is taken over
 CLAIM_STALE = 2 * RELAUNCH_RETRY
 MAX_RELAUNCHES = 20
+# a chain with fewer hours left is not relaunched: a host needs minutes to start its loop
+RELAUNCH_MIN_HOURS = 0.5
 # a launch without a commit or branch runs the head of this one, as GitHub has it when it starts
 DEFAULT_BRANCH = "master"
 # a queued launch of a size holds up the next one of the size this long after it started, until
@@ -91,6 +94,10 @@ class Stopped(Exception):
 
 class ClaimedElsewhere(DashboardError):
     """A relaunch whose claim another dashboard holds: it ends without a try."""
+
+
+class NothingLeft(DashboardError):
+    """A relaunch whose chain has used up its hours or promotions: there is none."""
 
 
 def run_job(job: Job, action: Callable[[], None]) -> None:
@@ -572,10 +579,11 @@ class Launches:
                 self.relaunching.discard(run.run_id)
 
     def _try_relaunch(self, job: Job, run: runs.Run) -> None:
-        """Launch a reclaimed run again as its ledger entry launched it, if this dashboard holds
+        """Launch a reclaimed run again for what its chain left to do, if this dashboard holds
         the claim of its relaunch; a failure counts as a try, that of the state read and the
         claim included, and after `RELAUNCH_TRIES` of them the dashboard gives up. A relaunch
-        that another dashboard claimed ends without a try."""
+        that another dashboard claimed ends without a try, and so does one with nothing left
+        to do, for good."""
         now = self.clock()
         try:
             settings = self.states.get(run.run_id)
@@ -585,6 +593,10 @@ class Launches:
             cloud.start_host(options, self.aws, now, plan, job.lines.append)
         except ClaimedElsewhere:
             raise
+        except NothingLeft as reason:
+            job.lines.append(f"not relaunched: {reason}")
+            self.states.update(run.run_id, gave_up=True, last_error=str(reason), next_try=None)
+            return
         except Exception as error:
             # any failure is a try, so that none retries forever
             known = isinstance(error, KNOWN_ERRORS)
@@ -620,17 +632,40 @@ class Launches:
         raise ClaimedElsewhere(claimed)
 
     def _relaunch_options(self, run: runs.Run) -> cloud.RunOptions:
-        """The options of a run's ledger entry: its commit, hours and loop arguments."""
-        if run.commit is None or run.size is None or run.hours is None:
+        """The options of a run's ledger entry, its commit and loop arguments, with the hours and
+        promotions that its chain has left; `NothingLeft` if those are used up."""
+        chain = self._chain(run)
+        first = chain[-1]
+        if run.commit is None or run.size is None or first.hours is None:
             raise DashboardError(f"the ledger entry of {run.run_id} has no commit or hours")
         cloud.host_loop_options(run.loop_args)
+        wanted = cloud.host_loop_options(first.loop_args).promotions
+        promotions = wanted - sum(each.promotions for each in chain)
+        if promotions <= 0:
+            raise NothingLeft(f"the {wanted} promotions of its first launch are done")
+        used = sum(each.elapsed_seconds or 0 for each in chain) / 3600
+        # rounded down to a hundredth, so that a chain never gets more than its hours
+        hours = max(math.floor((first.hours - used) * 100) / 100, 0.0)
+        if hours < RELAUNCH_MIN_HOURS:
+            of = f"the {first.hours:g} h of its first launch"
+            raise NothingLeft(f"{hours:.2f} h are left of {of}")
         return replace(
             self.stack,
             commit=run.commit,
-            hours=run.hours,
-            loop_args=run.loop_args,
+            hours=hours,
+            loop_args=loop.with_promotions(run.loop_args, promotions),
             size=run.size,
         )
+
+    def _chain(self, run: runs.Run) -> list[runs.Run]:
+        """`run` and the runs whose reclaims led to it, latest first, as far as the ledgers have
+        them: each is the `parent` in the state of the one before."""
+        known = {found.run_id: found for found, _ in self.sources.cloud_runs()}
+        chain = [known.pop(run.run_id, run)]
+        # a run leaves `known` as it joins the chain, so that no loop of parents goes on forever
+        while parent := known.pop(str(self.states.get(chain[-1].run_id).get("parent")), None):
+            chain.append(parent)
+        return chain
 
 
 def _relaunch_pending(run: runs.Run, settings: dict[str, Any]) -> bool:

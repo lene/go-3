@@ -78,6 +78,8 @@ export function relaunchStatus(relaunch: Relaunch | undefined): string | null {
   if (relaunch.relaunched_as) return `relaunched as ${relaunch.relaunched_as}`;
   if (relaunch.pending) return "relaunching";
   const error = relaunch.last_error ? `: ${relaunch.last_error}` : "";
+  // given up without a try: the chain has used up its hours or promotions
+  if (relaunch.gave_up && relaunch.tries === 0) return `not relaunched${error}`;
   if (relaunch.gave_up) return `gave up after ${relaunch.tries} tries${error}`;
   if (relaunch.next_try) {
     const tries = `try ${relaunch.tries} of ${relaunch.max_tries} failed`;

@@ -143,6 +143,13 @@ def test_a_finished_match_keeps_its_result():
     assert summary.match_result == "candidate won 60 of 100 games: 31 of 50 as Black"
 
 
+def test_the_promotions_of_a_run_are_counted():
+    promoted = "promoted with more than 55 wins: /opt/go3d/go-3/models/7/2"
+    rejected = "rejected with 48 wins: /opt/go3d/go-3/models/7/candidates/3"
+    assert summarize(log(MATCH, rejected)).promotions == 0
+    assert summarize(log(MATCH, promoted, SELF_PLAY, MATCH, rejected, promoted)).promotions == 2
+
+
 def test_training_counts_its_epochs():
     lines = (TRAINING, "epoch 1: policy loss 4.8, value loss 0.9", "epoch 2: policy loss 4.7")
     assert summarize(log(*lines)).progress == Progress(2, 10, EPOCHS)
