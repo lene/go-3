@@ -4,8 +4,7 @@ import cats.syntax.all.*
 import io.circe.parser.parse
 import io.circe.{Decoder, HCursor, Json}
 
-import java.nio.charset.StandardCharsets
-import java.nio.file.{Files, Path, StandardCopyOption}
+import java.nio.file.{Files, Path}
 import scala.util.{Failure, Success, Try}
 
 /** The games of a match that finished, one JSON line per game in the candidate's directory
@@ -14,6 +13,9 @@ import scala.util.{Failure, Success, Try}
   * resumed match must share. The file moves with the candidate's directory and is not published.
   */
 final class MatchProgress private (val path: Path, options: MatchOptions):
+
+  /** The file of the moves of game `number` while it is played ([[UnfinishedGame]]). */
+  def gamePath(number: Int): Path = path.resolveSibling(s"match-game-$number.moves.jsonl")
 
   /** Appends the line of game `number` with `result`. The games of a match finish in parallel,
     * so each line is written whole under the lock of this file.
@@ -30,26 +32,28 @@ object MatchProgress:
     OnnxModel.candidateDir(store, options.size, options.generation).resolve(FileName)
 
   /** The progress file of the match of `options` in `store`, and the games it records by number.
-    * Without `resume`, a file that exists fails, before anything is played; with it, its lines
-    * must be those of a match with the seed, games and simulations of `options`. A last line
-    * without its line end, from a copy taken while it was written, is cut off: that game is
-    * played again.
+    * Without `resume`, a file that exists, this one or that of an [[UnfinishedGame]], fails before
+    * anything is played; with it, its lines must be those of a match with the seed, games and
+    * simulations of `options`. A last line without its line end is cut off
+    * ([[JsonLines.complete]]).
     */
   def open(store: Path, options: MatchOptions): Try[(MatchProgress, Map[Int, GameResult])] =
-    val file = path(store, options)
+    val progress = MatchProgress(path(store, options), options)
+    val file = progress.path
+    val earlier = file +: (0 until options.games).map(progress.gamePath)
     val recorded =
-      if !Files.exists(file) then Success(Map[Int, GameResult]())
-      else if !options.resume then
-        Failure(IllegalStateException(s"$file exists: --resume finishes that match"))
-      else
+      if options.resume && Files.exists(file) then
         for
-          text <- Try(Files.readString(file, StandardCharsets.UTF_8))
-          complete = text.substring(0, text.lastIndexOf('\n') + 1)
-          lines <- complete.linesIterator.toList.traverse(decode(file, _))
+          complete <- JsonLines.complete(file)
+          lines <- complete.traverse(decode(file, _))
           games <- lines.traverse(ofTheMatch(file, options, _))
-          _ <- if complete == text then Success(()) else replace(file, complete)
         yield games.toMap
-    recorded.map(MatchProgress(file, options) -> _)
+      else
+        earlier.find(path => !options.resume && Files.exists(path))
+          .fold[Try[Map[Int, GameResult]]](Success(Map()))(path =>
+            Failure(IllegalStateException(s"$path exists: --resume finishes that match"))
+          )
+    recorded.map(progress -> _)
 
   /** The line of game `number` of the match of `options`, with `result`. */
   def line(options: MatchOptions, number: Int, result: GameResult): Json =
@@ -96,11 +100,3 @@ object MatchProgress:
     else if line.number < 0 || line.number >= options.games then
       Failure(IllegalStateException(s"$file records game ${line.number} of ${options.games}"))
     else Success(line.number -> line.result)
-
-  /** Replaces `file` with `text`, through a hidden file next to it that the state mirror skips. */
-  private def replace(file: Path, text: String): Try[Unit] =
-    val partial = file.resolveSibling(s".${file.getFileName}.tmp")
-    Try {
-      Files.writeString(partial, text, StandardCharsets.UTF_8)
-      Files.move(partial, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-    }.void

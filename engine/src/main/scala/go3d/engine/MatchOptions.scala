@@ -46,7 +46,8 @@ object MatchOptions:
       |${Cli.ModelStoreUsage}
       |${Cli.deviceUsage("the networks run")}
       |  --resume             play only the games that the candidate's progress file does not
-      |                       record yet, to finish an interrupted match""".stripMargin
+      |                       record yet, to finish an interrupted match; unfinished games
+      |                       go on""".stripMargin
 
   /** Whether `args` ask for the usage, as scallop's `--help` does. */
   def asksForHelp(args: Seq[String]): Boolean = Cli.asksForHelp(Arguments(args))

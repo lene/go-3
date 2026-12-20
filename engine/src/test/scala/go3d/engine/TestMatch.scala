@@ -12,7 +12,7 @@ import java.nio.file.{Files, Path, StandardOpenOption}
 import java.util.Comparator
 import java.util.concurrent.atomic.AtomicInteger
 import scala.jdk.CollectionConverters.*
-import scala.util.{Success, Try, Using}
+import scala.util.{Failure, Success, Try, Using}
 
 class TestMatch:
 
@@ -250,16 +250,25 @@ class TestMatch:
     val batching = "positions per network call: 1.5 candidate, 2.5 opponent"
     Assertions.assertTrue(report.linesIterator.exists(_.endsWith(batching)), report)
 
-  @Test def testGameThatFailsFailsTheMatchAndChangesNothing(): Unit =
-    withModels()
-    val calls = AtomicInteger()
-    val failing: Evaluator = game =>
-      if calls.incrementAndGet > 20 then scala.util.Failure(IllegalStateException("network failed"))
+  /** [[filler]] until its call number `calls`, which fails, as a match that is killed ends. */
+  private def failingAfter(calls: Int): Evaluator =
+    val count = AtomicInteger()
+    game =>
+      if count.incrementAndGet > calls then Failure(IllegalStateException("network failed"))
       else filler.evaluate(game)
+
+  /** The moves of the unfinished games in [[store]], by path. */
+  private def unfinished(files: Map[String, Seq[Byte]]): Set[String] =
+    files.keySet.filter(_.endsWith(".moves.jsonl"))
+
+  @Test def testGameThatFailsFailsTheMatchAndKeepsOnlyItsMoves(): Unit =
+    withModels()
     val before = snapshot(store)
-    val error = Match.run(options(4, 1), store, failing, filler, komi).failure.exception
+    val error = Match.run(options(4, 1), store, failingAfter(20), filler, komi).failure.exception
     Assertions.assertEquals("network failed", error.getMessage)
-    Assertions.assertEquals(before, snapshot(store))
+    val after = snapshot(store)
+    Assertions.assertTrue(unfinished(after).nonEmpty)
+    Assertions.assertEquals(before, after -- unfinished(after))
     Assertions.assertTrue(Files.isDirectory(candidateDir))
     Assertions.assertFalse(Files.exists(Match.logPath(store, 5)))
     Assertions.assertFalse(Files.exists(store.resolve("5").resolve(Match.RejectedDirName)))
@@ -340,6 +349,34 @@ class TestMatch:
     val moved = whole.resolve(field[String](line, "moved_to")).resolve(MatchProgress.FileName)
     val lines = Files.readAllLines(moved).asScala.toSeq
     Assertions.assertEquals(line, lineOf(store.resolve("resumed"), lines.take(5)))
+
+  @Test def testResumedMatchGoesOnInTheMiddleOfAGame(): Unit =
+    // with one simulation these players draw nothing: the match is that of one run
+    def decided(): Json = onlyLine(store).mapObject(_.remove("duration_seconds").remove("finished"))
+    withModels()
+    val wholeCalls = AtomicInteger()
+    Match.run(options(4, 1), store, counting(filler, wholeCalls), attacker, komi).success.value
+    val whole = decided()
+    deleteStore()
+    withModels()
+    Match.run(options(4, 1), store, failingAfter(60), attacker, komi).failure
+    val calls = AtomicInteger()
+    val resumed = options(4, 1).copy(resume = true)
+    Match.run(resumed, store, counting(filler, calls), attacker, komi).success.value
+    Assertions.assertEquals(whole, decided())
+    Assertions.assertTrue(calls.get < wholeCalls.get - 50, s"$calls of $wholeCalls")
+    Assertions.assertTrue(unfinished(snapshot(store)).isEmpty)
+
+  @Test def testUnfinishedGameWithoutResumeFailsBeforeItPlays(): Unit =
+    withModels()
+    Match.run(options(4, 1), store, failingAfter(20), filler, komi).failure
+    val calls = AtomicInteger()
+    val before = snapshot(store)
+    val error =
+      Match.run(options(4, 1), store, counting(filler, calls), filler, komi).failure.exception
+    Assertions.assertTrue(error.getMessage.contains("--resume"), error.getMessage)
+    Assertions.assertEquals(0, calls.get)
+    Assertions.assertEquals(before, snapshot(store))
 
   @Test def testPartialLastLineIsCutOffAndItsGamePlayedAgain(): Unit =
     withModels()

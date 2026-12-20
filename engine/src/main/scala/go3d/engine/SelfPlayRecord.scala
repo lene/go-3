@@ -56,6 +56,11 @@ object SelfPlayRecord:
   /** The file of the record with `id` in `dir`. */
   def path(dir: Path, id: String): Path = dir.resolve(s"$id.json")
 
+  /** The file of the moves of the game `id` while it is played ([[UnfinishedGame]]): training
+    * reads only the `.json` files of `dir`, and the state mirror leaves out hidden ones.
+    */
+  def movesPath(dir: Path, id: String): Path = dir.resolve(s"$id.moves.jsonl")
+
   /** Writes `record` to [[path]] and returns that path. The record is written to a temporary
     * file next to it and renamed, so that a run killed while it writes leaves no partial record
     * for `--resume` to skip.

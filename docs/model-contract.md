@@ -133,7 +133,9 @@ While it plays, the match appends one line per finished game to the candidate's 
 `candidates/<g>/match-progress.jsonl`, a JSON object, so that `--resume` plays only the other
 games after an interruption. The file moves with the candidate's directory, to `<g>/` or
 `rejected/<g>-<attempt>/`, and is never published. A last line without its line end is
-incomplete and ignored.
+incomplete and ignored. The moves of a game that is being played are next to it in
+`match-game-<number>.moves.jsonl` ([self-play-records.md](self-play-records.md), Unfinished games),
+until its line is written.
 
 | Key | Value |
 |---|---|
