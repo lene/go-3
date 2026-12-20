@@ -84,6 +84,7 @@ from go3d_training.evaluation import (
 from go3d_training.generation_zero import GenerationZero
 from go3d_training.launches import (
     DEFAULT_BRANCH,
+    HOST_CHOICES,
     MAX_RELAUNCHES,
     RELAUNCH_TRIES,
     Job,
@@ -559,6 +560,7 @@ class Dashboard:
             "environment": self.config.stack.environment,
             "note": AUTO_RELAUNCH_NOTE,
             "max_relaunches": MAX_RELAUNCHES,
+            "host_choices": list(HOST_CHOICES),
             "strategies": list(STRATEGIES),
             "max_games": MAX_GAMES,
             "server_max_games": SERVER_MAX_GAMES,
@@ -579,6 +581,9 @@ class Dashboard:
             raise DashboardError("the hours must be more than 0")
         relaunches = _count(form.get("relaunches", 0), "relaunches", MAX_RELAUNCHES)
         bid = _bid(form.get("max_price_usd"))
+        choice = form.get("host_choice") or None
+        if choice is not None and choice not in HOST_CHOICES:
+            raise DashboardError(f"the host must be one of {', '.join(HOST_CHOICES)}, or none")
         size, args = _loop_args(form)
         try:
             cloud.host_loop_options(args)
@@ -587,7 +592,13 @@ class Dashboard:
         stack = self.config.stack
         commit = self.github(stack.repository, given or branch)
         options = replace(
-            stack, commit=commit, hours=hours, loop_args=tuple(args), size=size, max_price=bid
+            stack,
+            commit=commit,
+            hours=hours,
+            loop_args=tuple(args),
+            size=size,
+            max_price=bid,
+            instance_type=choice,
         )
         return options, relaunches, bool(given), branch
 

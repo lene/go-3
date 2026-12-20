@@ -617,9 +617,9 @@ Before it launches, `cloud-run`
   type, says so in one line ("no placement scores: …") and never refuses the plan. The call
   needs `ec2:GetSpotPlacementScores` on the operator's credentials, with no Terraform change.
   Each offer's line shows its score;
-- with `--instance-type <type>`, for a comparison of GPUs for example, tries the offers of that
-  type only, the cheapest first, and refuses the run if there is none. The dashboard has no such
-  field, and its relaunch of such a run takes the cheapest offer of any type;
+- with `--instance-type <type or GPU>`, such as `g6.xlarge` or `L4`, tries the offers of that
+  type or GPU only, the cheapest first, and refuses the run if there is none. The ledger keeps
+  the choice as `host_choice`, and the dashboard's relaunches of the run take it too;
 - fixes the spot max price at `--price-factor` (default 1.2) times that price, rounded up to a
   hundredth of a cent. With a spot bid, `--max-price <USD/h>` (a number above 0, rounded down to
   a hundredth of a cent), it leaves out every offer dearer than the bid, refuses the run if none
@@ -825,8 +825,9 @@ What the page does, through `cloud.py`:
 
 - Launch: the size, branch, commit, hours, loop arguments, relaunches and an optional spot bid in
   USD/h, `cloud-run`'s `--max-price` (the form sends it as `max_price_usd`, left out when empty; a
-  bid that is no number above 0 is refused). The loop arguments, in the launch and the local
-  form, are a number field for each of `--promotions`, `--max-rejections`, `--selfplay-games`,
+  bid that is no number above 0 is refused), and an optional GPU, L4 or T4 (`host_choice`,
+  `--instance-type`), for the launch and its relaunches. The loop arguments, in the launch and
+  the local form, are a number field for each of `--promotions`, `--max-rejections`, `--selfplay-games`,
   `--match-games`, `--threshold`, `--simulations` and `--parallel`, which starts at its default,
   and an "advanced" text for the others: the defaults and help texts come from the loop's parser
   (`loop_options` in `/api/defaults`), so the page holds no copy. The form sends `--promotions`

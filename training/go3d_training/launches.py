@@ -59,6 +59,8 @@ MAX_RELAUNCHES = 20
 RELAUNCH_MIN_HOURS = 0.5
 # a launch without a commit or branch runs the head of this one, as GitHub has it when it starts
 DEFAULT_BRANCH = "master"
+# the GPUs a launch form may choose instead of the cheapest host; its relaunches keep the choice
+HOST_CHOICES = ("L4", "T4")
 # a queued launch of a size holds up the next one of the size this long after it started, until
 # the host of the first shows in the host listings, or its start has failed
 QUEUE_START_GUARD = timedelta(minutes=10)
@@ -227,6 +229,7 @@ def _queue_entry(pending: PendingLaunch, now: datetime) -> dict[str, Any]:
         "commit_given": pending.commit_given,
         "branch": pending.branch,
         "max_price_usd": options.max_price,
+        "host_choice": options.instance_type,
         "relaunches": pending.relaunches,
         "reserved_usd": pending.reserved_usd,
         "queued_at": iso(now),
@@ -305,6 +308,7 @@ class Launches:
             "hours": options.hours,
             "loop_args": list(options.loop_args),
             "max_price_usd": options.max_price,
+            "host_choice": options.instance_type,
             "relaunches": relaunches,
             "offers": [offer_json(offer) for offer in plan.offers],
             "reservation": {
@@ -657,6 +661,7 @@ class Launches:
             loop_args=loop.with_promotions(run.loop_args, promotions),
             size=run.size,
             max_price=next((each.bid for each in chain if each.bid is not None), None),
+            instance_type=run.host_choice,
         )
 
     def _chain(self, run: runs.Run) -> list[runs.Run]:
@@ -718,6 +723,9 @@ def _queued_options(
         raise DashboardError("the queued launch has no size, hours or loop arguments")
     if bid is not None and (not _is_number(bid) or cloud.spot_bid(float(bid)) != bid):
         raise DashboardError(f"the queued launch has no valid spot bid: {bid!r}")
+    choice = entry.get("host_choice")
+    if choice is not None and choice not in HOST_CHOICES:
+        raise DashboardError(f"the queued launch has no valid host choice: {choice!r}")
     cloud.host_loop_options(loop_args)
     return replace(
         stack,
@@ -726,6 +734,7 @@ def _queued_options(
         loop_args=tuple(loop_args),
         size=size,
         max_price=None if bid is None else float(bid),
+        instance_type=choice,
     )
 
 

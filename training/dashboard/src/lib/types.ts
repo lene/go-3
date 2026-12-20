@@ -127,6 +127,9 @@ export interface Defaults {
   environment: string;
   note: string;
   max_relaunches: number;
+  /** The GPUs a launch may be told to take instead of the cheapest host; missing from an older
+   * dashboard process, which the form takes as none. */
+  host_choices?: string[];
   strategies: string[];
   max_games: number;
   server_max_games: number;
@@ -157,6 +160,8 @@ export interface LaunchForm {
   relaunches: number;
   /** The spot bid in USD/h, left out for none: no dearer offer, and the max price of each. */
   max_price_usd?: number;
+  /** The GPU to take, such as L4, here and in the relaunches; left out for the cheapest host. */
+  host_choice?: string;
 }
 
 export interface Plan {
@@ -173,6 +178,9 @@ export interface Plan {
   relaunches: number;
   /** The spot bid in USD/h, rounded down to a hundredth of a cent; null without one. */
   max_price_usd: number | null;
+  /** The GPU the launch and its relaunches take; null (or missing from an older dashboard
+   * process) for the cheapest host. */
+  host_choice?: string | null;
   offers: Offer[];
   reservation: {
     usd: number;

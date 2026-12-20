@@ -263,6 +263,8 @@ class Run:
     # the availability zone of a cloud run, which a relaunch after a spot reclaim leaves out
     zone: str | None = None
     instance_type: str | None = None
+    # the instance type or GPU that the launch was told to take, None for the cheapest
+    host_choice: str | None = None
     commit: str | None = None
     hours: float | None = None
     loop_args: tuple[str, ...] = ()
@@ -444,6 +446,7 @@ def cloud_run(
         region=entry.get("region"),
         zone=entry.get("availability_zone"),
         instance_type=entry.get("instance_type"),
+        host_choice=entry.get("host_choice"),
         commit=entry.get("commit"),
         hours=hours,
         loop_args=tuple(entry.get("loop_args", ())),

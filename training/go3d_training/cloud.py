@@ -192,7 +192,7 @@ class RunOptions:
     price_factor: float = DEFAULT_PRICE_FACTOR
     # the spot bid in USD/h: the max price of every offer, and none dearer is tried
     max_price: float | None = None
-    # the only instance type whose offers are tried, every usable one without it
+    # the only instance type or GPU (such as L4) whose offers are tried, every usable one without
     instance_type: str | None = None
     profile: str | None = None
     dry_run: bool = False
@@ -551,9 +551,10 @@ def under_bid(offers: Sequence[Offer], bid: float | None) -> list[Offer]:
 
 
 def only_type(surveys: Sequence[Survey], name: str) -> list[Survey]:
-    """The surveys with their offers of the instance type `name` only; a refusal if none is."""
+    """The surveys with their offers of `name` only, an instance type or a GPU such as L4; a
+    refusal if none is."""
     kept = [
-        replace(survey, offers=tuple(o for o in survey.offers if o.spec.name == name))
+        replace(survey, offers=tuple(o for o in survey.offers if name in (o.spec.name, o.spec.gpu)))
         for survey in surveys
     ]
     if not any(survey.offers for survey in kept):
@@ -1315,6 +1316,8 @@ def _ledger_entry(
         "region": offer.region,
         "availability_zone": offer.zone,
         "instance_type": offer.spec.name,
+        # what the launch was told to take, which its relaunches take too
+        "host_choice": options.instance_type,
         "spot_price_usd": offer.price,
         "max_price_usd": reservation.max_price,
         "overhead_usd_per_hour": round(reservation.overhead, 6),
@@ -1492,7 +1495,8 @@ def _parser() -> argparse.ArgumentParser:
         help="the spot bid in USD/h, instead of --price-factor: no dearer offer is tried",
     )
     parser.add_argument(
-        "--instance-type", help="the only instance type to try (default: the cheapest usable one)"
+        "--instance-type",
+        help="the only instance type or GPU, such as L4, to try (default: the cheapest usable one)",
     )
     parser.add_argument("--profile", help="the AWS CLI profile (default: the default chain)")
     parser.add_argument(
