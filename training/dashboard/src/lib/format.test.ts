@@ -4,6 +4,7 @@ import {
   NONE,
   bidProblem,
   bidText,
+  hostText,
   canCancel,
   canStop,
   confirmText,
@@ -221,6 +222,14 @@ describe("actions", () => {
     );
     expect(queuedStartText(bid)).toBe(
       "on the offers at or below the bid of 0.6500 USD/h, if it still fits the limits",
+    );
+  });
+
+  it("names the GPU of a plan that chose one", () => {
+    expect(hostText(plan())).toBeNull();
+    expect(hostText(plan({ host_choice: null }))).toBeNull();
+    expect(hostText(plan({ host_choice: "L4" }))).toBe(
+      "Only L4 hosts, here and in the relaunches after a spot reclaim.",
     );
   });
 

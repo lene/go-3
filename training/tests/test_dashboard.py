@@ -1615,6 +1615,7 @@ def test_a_launch_of_a_busy_size_is_queued_behind_its_run(board, aws) -> None:
             "commit_given": True,
             "branch": "master",
             "max_price_usd": None,
+            "host_choice": None,
             "relaunches": 2,
             "reserved_usd": plan["reservation"]["usd"],
             "queued_at": "2026-12-09T12:00:00Z",
@@ -2186,6 +2187,62 @@ def test_a_relaunch_takes_up_the_bid_that_an_earlier_one_dropped(board, aws, clo
     assert board.work_once(timeout=1)
     [sent] = sent_requests(aws)
     assert sent["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"] == "0.9500"
+
+
+def test_a_plan_with_a_gpu_has_its_offers_only_and_the_ledger_keeps_it(board, aws) -> None:
+    plan = board.plan_launch(launch_form(host_choice="T4"))
+    assert {offer["instance_type"] for offer in plan["offers"]} == {"g4dn.xlarge"}
+    assert plan["host_choice"] == "T4"
+    board.confirm_launch(plan["plan_id"])
+    assert board.work_once(timeout=1)
+    assert ledger_entries([aws.objects[LEDGER]])[0]["host_choice"] == "T4"
+
+
+@pytest.mark.parametrize("choice", ["A100", "g6.xlarge", 4, True])
+def test_a_host_that_is_no_gpu_of_the_form_is_refused(board, aws, choice) -> None:
+    with pytest.raises(DashboardError, match="the host must be one of L4, T4"):
+        board.plan_launch(launch_form(host_choice=choice))
+    assert aws.calls == []
+
+
+def test_a_relaunch_keeps_the_gpu_of_the_run(board, aws, clock) -> None:
+    reclaimed(aws, board, 1)
+    write_ledger(aws, ledger_entry(host_choice="T4"))
+    aws.prices = {
+        region: [("g6.xlarge", "a", "0.1000"), ("g4dn.xlarge", "a", "0.5000")] for region in REGIONS
+    }
+    clock.advance(hours=1)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [sent] = sent_requests(aws)
+    assert sent["InstanceType"] == "g4dn.xlarge"
+
+
+def test_a_queued_launch_keeps_its_gpu(board, aws, clock) -> None:
+    nine_busy(aws)
+    queued(board, host_choice="T4")
+    assert json.loads(aws.objects[QUEUE])["entries"][0]["host_choice"] == "T4"
+    nine_ends(aws, clock)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = started_jobs(board)
+    assert job["state"] == "done", job["error"]
+    [sent] = sent_requests(aws)
+    assert sent["InstanceType"] == "g4dn.xlarge"
+
+
+def test_a_queued_launch_with_a_gpu_no_dashboard_wrote_does_not_start(board, aws, clock) -> None:
+    nine_busy(aws)
+    queued(board)
+    stored = json.loads(aws.objects[QUEUE])
+    stored["entries"][0]["host_choice"] = "A100"
+    aws.objects[QUEUE] = json.dumps(stored)
+    nine_ends(aws, clock)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = started_jobs(board)
+    assert "no valid host choice" in job["error"]
+    assert not aws.operations("run-instances")
 
 
 def test_a_relaunch_takes_no_offer_dearer_than_the_bid(board, aws, clock) -> None:

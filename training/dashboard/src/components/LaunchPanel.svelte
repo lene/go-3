@@ -8,6 +8,7 @@
     bidText,
     confirmText,
     deadlineText,
+    hostText,
     launchForm,
     launchProblem,
     planCommit,
@@ -42,6 +43,8 @@
   let advanced = $state("");
   let relaunchCount = $state(3);
   let bid = $state("");
+  // a GPU such as L4, empty for the cheapest host
+  let host = $state("");
   let plan = $state<Plan | null>(null);
   let busy = $state(false);
   let error = $state<string | null>(null);
@@ -78,6 +81,7 @@
         hours,
         loop_args: loop.args,
         relaunches: relaunchCount,
+        ...(host ? { host_choice: host } : {}),
       };
       plan = await api.plan(launchForm(fields, bid));
     } catch (failure) {
@@ -134,6 +138,8 @@
         for the hours and promotions that are left of this launch.
         <strong>Spot bid</strong>: the most a host may cost per hour, its spot max price; without
         one, the max price is the offer's price times the price factor.
+        <strong>GPU</strong>: only hosts with this GPU, for the launch and its relaunches;
+        without one, the cheapest host per game up to size 9 and per hour above.
       </li>
       <li>
         A launch of a size goes on from its state (<code>training/state/&lt;size&gt;/</code>)
@@ -210,6 +216,15 @@
           <input class="number" inputmode="decimal" placeholder="none" bind:value={bid} /> USD/h
         </span>
       </label>
+      <label class="field">
+        <span>GPU <span class="muted">optional</span></span>
+        <select bind:value={host}>
+          <option value="">cheapest</option>
+          {#each defaults?.host_choices ?? [] as option (option)}
+            <option value={option}>{option}</option>
+          {/each}
+        </select>
+      </label>
     </fieldset>
     <fieldset>
       <legend>loop</legend>
@@ -253,6 +268,7 @@
       {usd(plan.month.limit_usd)} with this run (per-run limit {usd(plan.run_limit_usd)}).
     </p>
     {#if bidText(plan)}<p>{bidText(plan)}</p>{/if}
+    {#if hostText(plan)}<p>{hostText(plan)}</p>{/if}
     {#if plan.queued_behind}
       <p>
         Size {plan.size} is busy: the launch queues behind {plan.queued_behind}.

@@ -86,9 +86,10 @@ def gpu_type(
     gpu_mib: int = 22888,
     manufacturer: str = "NVIDIA",
     architecture: str = "x86_64",
+    gpu: str = "L4",
 ) -> dict[str, Any]:
     """An instance type as describe-instance-types describes it."""
-    gpus = [{"Name": "L4", "Manufacturer": manufacturer, "MemoryInfo": {"SizeInMiB": gpu_mib}}]
+    gpus = [{"Name": gpu, "Manufacturer": manufacturer, "MemoryInfo": {"SizeInMiB": gpu_mib}}]
     return {
         "InstanceType": name,
         "VCpuInfo": {"DefaultVCpus": vcpus},
@@ -100,7 +101,7 @@ def gpu_type(
 
 TYPES = [
     gpu_type("g6.xlarge"),
-    gpu_type("g4dn.xlarge", gpu_mib=16384),
+    gpu_type("g4dn.xlarge", gpu_mib=16384, gpu="T4"),
     gpu_type("g6.12xlarge", vcpus=48, memory_mib=196608),
     gpu_type("g6f.large", vcpus=2, memory_mib=8192, gpu_mib=2861),
 ]
@@ -1196,6 +1197,20 @@ def test_an_instance_type_leaves_out_the_offers_of_the_others(aws) -> None:
     [scores] = aws.operations("get-spot-placement-scores")
     assert "g6.xlarge" in scores
     assert "g4dn.xlarge" not in scores
+
+
+def test_a_gpu_leaves_out_the_offers_of_the_others(aws) -> None:
+    bid_prices(aws)
+    options = parse_options(["--instance-type", "T4", *launch_args()])
+    plan = plan_run(options, aws, NOW, lambda line: None)
+    assert {o.spec.name for o in plan.offers} == {"g4dn.xlarge"}
+
+
+def test_the_ledger_keeps_the_host_choice(aws) -> None:
+    bid_prices(aws)
+    run(aws, "--instance-type", "L4", *launch_args())
+    [entry] = ledger_entries(aws)
+    assert entry["host_choice"] == "L4"
 
 
 def test_an_instance_type_without_an_offer_is_refused_and_writes_nothing(aws, capsys) -> None:

@@ -162,6 +162,12 @@ export function bidText(plan: Plan): string | null {
   return `Spot bid ${bid}: only the offers at or below it, each reserved at the bid. A relaunch after a spot reclaim keeps it.`;
 }
 
+/** What a plan's choice of GPU does; null without one. */
+export function hostText(plan: Plan): string | null {
+  if (!plan.host_choice) return null;
+  return `Only ${plan.host_choice} hosts, here and in the relaunches after a spot reclaim.`;
+}
+
 /** When a queued plan starts: with a bid at the offers' price then, without one only if its
  * reservation is at most the one confirmed. */
 export function queuedStartText(plan: Plan): string {

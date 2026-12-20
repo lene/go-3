@@ -4,6 +4,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.113] - 2026-12-20
+
+### Added
+
+- The dashboard's launch form can choose the GPU, L4 or T4, instead of the cheapest host, and
+  `cloud-run --instance-type` takes a GPU as well as an instance type. The relaunches after a spot
+  reclaim keep the choice.
+
 ## [0.7.112] - 2026-12-20
 
 ### Added
@@ -407,6 +415,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.113]: https://github.com/lene/go-3/compare/0.7.112...0.7.113
 [0.7.112]: https://github.com/lene/go-3/compare/0.7.111...0.7.112
 [0.7.111]: https://github.com/lene/go-3/compare/0.7.110...0.7.111
 [0.7.110]: https://github.com/lene/go-3/compare/0.7.109...0.7.110
