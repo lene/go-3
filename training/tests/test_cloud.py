@@ -1149,6 +1149,26 @@ def test_an_offer_at_the_bid_is_kept(aws) -> None:
     assert [o.price for o in plan.offers] == [0.5]
 
 
+def test_an_instance_type_leaves_out_the_offers_of_the_others(aws) -> None:
+    bid_prices(aws)
+    options = parse_options(["--instance-type", "g6.xlarge", *launch_args()])
+    plan = plan_run(options, aws, NOW, lambda line: None)
+    assert [(o.spec.name, o.price) for o in plan.offers] == [("g6.xlarge", 0.5), ("g6.xlarge", 0.8)]
+    # the placement scores are asked for that type alone
+    [scores] = aws.operations("get-spot-placement-scores")
+    assert "g6.xlarge" in scores
+    assert "g4dn.xlarge" not in scores
+
+
+def test_an_instance_type_without_an_offer_is_refused_and_writes_nothing(aws, capsys) -> None:
+    bid_prices(aws)
+    assert run_failing(aws, "--instance-type", "g5.xlarge", *launch_args()) == 1
+    expected = "no usable spot offer of g5.xlarge; the usable types are g4dn.xlarge, g6.xlarge"
+    assert expected in capsys.readouterr().err
+    assert not aws.operations("run-instances")
+    assert LEDGER not in aws.objects
+
+
 def three_zones(aws: FakeAws, scores: tuple[int, int, int] = (8, 9, 9)) -> None:
     """Offers of one price in the zones a, b and c of us-west-2 only, with these scores."""
     aws.prices = {

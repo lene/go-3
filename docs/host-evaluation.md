@@ -157,10 +157,10 @@ Each needs the user's decision; the tests cost money.
 
 1. **Quota:** "All G and VT Spot Instance Requests" in eu-west-3 from 16 to 24 vCPUs, requested on
    2026-12-20. Without it a test host has to wait for one of four running hosts to end.
-2. **L4 test:** `cloud-run` takes the cheapest offer, so it first needs an option to name the
-   instance type. Then one self-play batch of size 7 on a g6.xlarge, as a normal run, so that its
-   games count. Two hours reserve about 0.30 USD. The L4 wins if it plays more than 234 games per
-   hour, 1.5 times the T4's 156.
+2. **L4 test:** one self-play batch of size 7 on a g6.xlarge (`cloud-run --instance-type
+   g6.xlarge`), as a normal run, so that its games count. Only one host runs per size, so it takes
+   over from the size's T4 host between two batches. Two hours reserve about 0.30 USD. The L4 wins
+   if it plays more than 234 games per hour, 1.5 times the T4's 156.
 3. **Games at a time:** `--parallel` 32 against 64 on the T4, and on the L4 if it wins. This can
    be a normal run as well, with one batch each.
 4. **Look again** when the T4 in Paris costs more than 0.12 USD/h for a week, since other regions

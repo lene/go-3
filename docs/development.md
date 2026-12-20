@@ -607,6 +607,9 @@ Before it launches, `cloud-run`
   type, says so in one line ("no placement scores: …") and never refuses the plan. The call
   needs `ec2:GetSpotPlacementScores` on the operator's credentials, with no Terraform change.
   Each offer's line shows its score;
+- with `--instance-type <type>`, for a comparison of GPUs for example, tries the offers of that
+  type only, the cheapest first, and refuses the run if there is none. The dashboard has no such
+  field, and its relaunch of such a run takes the cheapest offer of any type;
 - fixes the spot max price at `--price-factor` (default 1.2) times that price, rounded up to a
   hundredth of a cent. With a spot bid, `--max-price <USD/h>` (a number above 0, rounded down to
   a hundredth of a cent), it leaves out every offer dearer than the bid, refuses the run if none
