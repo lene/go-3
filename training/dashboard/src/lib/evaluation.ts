@@ -6,6 +6,7 @@ import type {
   GenerationRow,
   Job,
   MatchSummary,
+  SeriesView,
   SizeGenerations,
   TestForm,
   TestJob,
@@ -179,6 +180,36 @@ export function recentGenerations(rows: readonly GenerationRow[]): {
 } {
   const cut = Math.max(0, rows.length - RECENT_GENERATIONS);
   return { older: rows.slice(0, cut), recent: rows.slice(cut) };
+}
+
+/** What the panel says of a size's bot series: what starting it plays, or why it is not
+ * offered any more; null when there is nothing to say. Nothing plays until the user starts it,
+ * since the games load this machine. */
+export function seriesText(series: SeriesView): string | null {
+  if (series.offer !== null) {
+    const bots = series.bots.join(", ");
+    const settings = `${series.games} games each at ${series.simulations} simulations`;
+    return `Generation ${series.offer} has not played the bot series (${bots}; ${settings}): it plays here only when you start it.`;
+  }
+  if (series.saturated) {
+    const share = Math.round(series.saturation * 100);
+    return `The newest generation that played the bot series won ${share}% or more of its games against every bot: the series is not offered any more. Test matches can still be started by hand.`;
+  }
+  return null;
+}
+
+/** Whether the panel offers a size's bot series: not while a test match of one of its bots is
+ * queued or running for the offered generation, which the start has queued already. */
+export function offersSeries(series: SeriesView, tests: TestJob[], size: number): boolean {
+  if (series.offer === null) return false;
+  return !tests.some(
+    (job) =>
+      isActive(job) &&
+      job.request?.size === size &&
+      job.request.player === series.offer &&
+      "strategy" in job.request.opponent &&
+      series.bots.includes(job.request.opponent.strategy),
+  );
 }
 
 /** Why a size has no generation to play a test match with, and how one gets into the local

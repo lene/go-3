@@ -11,7 +11,7 @@ import pytest
 from test_cloud import BUCKET, NOW
 from test_dashboard import BucketAws, Clock
 
-from go3d_training import evaluation, processes
+from go3d_training import evaluation, processes, series
 from go3d_training.cloud import CloudError
 from go3d_training.evaluation import (
     ENGINE,
@@ -176,6 +176,18 @@ def test_a_test_match_shows_on_its_row_moves_the_rating_and_rates_the_bot() -> N
     [bot] = view["bots"]
     assert (bot["strategy"], bot["games"]) == ("closestToCenter", 10)
     assert bot["rating"] < row["rating"]
+
+
+def test_a_row_has_the_win_rate_against_the_bots_and_the_size_offers_the_series() -> None:
+    local = {g: StoredGeneration() for g in (0, 1, 2)}
+    tests = [
+        a_test_line(1, {"strategy": "closestToCenter"}, 7),
+        a_test_line(1, {"generation": 0}, 10),
+    ]
+    view = size_view(SIZE, local, None, MATCHES, tests)
+    assert [row["bot_win_rate"] for row in view["generations"]] == [None, 0.7, None]
+    assert view["series"]["offer"] == 2
+    assert view["series"]["bots"] == list(series.BOTS)
 
 
 def test_a_generation_without_a_match_has_no_rating() -> None:
@@ -352,6 +364,29 @@ def test_a_test_match_the_store_does_not_allow_is_refused(models, runs, changes,
     matches, refused = matches_of(models, runs), form(**changes)
     with pytest.raises(DashboardError, match=problem):
         matches.start(refused)
+
+
+def test_the_series_queues_a_test_match_per_bot_of_the_offered_generation_once(
+    models, runs
+) -> None:
+    fake_model(models, 0)
+    fake_model(models, 1)
+    matches = matches_of(models, runs)
+    queued = matches.start_series(SIZE)
+    assert queued["generation"] == 1
+    requests = [job["request"] for job in queued["jobs"]]
+    assert [r["opponent"]["strategy"] for r in requests] == list(series.BOTS)
+    assert {(r["games"], r["simulations"], r["played"]) for r in requests} == {
+        (series.GAMES, series.SIMULATIONS, ENGINE)
+    }
+    # started again while they are under way, it queues none
+    assert matches.start_series(SIZE)["jobs"] == []
+
+
+def test_the_series_is_refused_where_none_is_offered(models, runs) -> None:
+    fake_model(models, 0)
+    with pytest.raises(DashboardError, match="no bot series is offered for size 5"):
+        matches_of(models, runs).start_series(SIZE)
 
 
 def test_a_test_match_without_a_seed_gets_one(models, runs) -> None:

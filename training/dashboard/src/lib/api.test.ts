@@ -40,6 +40,16 @@ describe("api", () => {
     });
   });
 
+  it("starts a size's bot series with the dashboard's header", async () => {
+    const calls: Call[] = [];
+    const api = new Api(fakeFetch(200, { size: 11, generation: 3, jobs: [] }, calls));
+    expect((await api.startSeries(11)).generation).toBe(3);
+    const { input, init } = calls[0];
+    expect(input).toBe("/api/series/11");
+    expect(init?.method).toBe("POST");
+    expect(init?.headers).toEqual({ "Content-Type": "application/json", [REQUEST_HEADER]: "1" });
+  });
+
   it("creates a size's generation 0 with the dashboard's header", async () => {
     const calls: Call[] = [];
     const api = new Api(fakeFetch(200, { job_id: "j", kind: "generation 0" }, calls));

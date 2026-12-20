@@ -78,6 +78,8 @@ export function relaunchStatus(relaunch: Relaunch | undefined): string | null {
   if (relaunch.relaunched_as) return `relaunched as ${relaunch.relaunched_as}`;
   if (relaunch.pending) return "relaunching";
   const error = relaunch.last_error ? `: ${relaunch.last_error}` : "";
+  // given up without a try: the chain has used up its hours or promotions
+  if (relaunch.gave_up && relaunch.tries === 0) return `not relaunched${error}`;
   if (relaunch.gave_up) return `gave up after ${relaunch.tries} tries${error}`;
   if (relaunch.next_try) {
     const tries = `try ${relaunch.tries} of ${relaunch.max_tries} failed`;
@@ -157,7 +159,7 @@ export function planSource(plan: Plan): string {
 export function bidText(plan: Plan): string | null {
   if (plan.max_price_usd === null) return null;
   const bid = price(plan.max_price_usd);
-  return `Spot bid ${bid}: only the offers at or below it, each reserved at the bid. A relaunch after a spot reclaim drops it.`;
+  return `Spot bid ${bid}: only the offers at or below it, each reserved at the bid. A relaunch after a spot reclaim keeps it.`;
 }
 
 /** When a queued plan starts: with a bid at the offers' price then, without one only if its

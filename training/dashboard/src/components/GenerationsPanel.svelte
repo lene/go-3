@@ -6,29 +6,51 @@
     generationZeroText,
     komi,
     offersGenerationZero,
+    offersSeries,
     promotion,
     rating,
     recentGenerations,
     rejections,
+    seriesText,
     testResult,
     where,
   } from "../lib/evaluation";
   import { time } from "../lib/format";
   import { isOpen, remember } from "../lib/folds.svelte";
-  import type { GenerationRow, GenerationsView, Job } from "../lib/types";
+  import type { GenerationRow, GenerationsView, Job, TestJob } from "../lib/types";
   import Help from "./Help.svelte";
+  import StrengthCharts from "./StrengthCharts.svelte";
 
   interface Props {
     api: Api;
     view: GenerationsView | null;
     error: string | null;
     jobs: Job[];
+    /** The test matches, among which are the bot series that the panel started. */
+    tests: TestJob[];
     onqueued: () => void;
+    /** A bot series has been queued: the test matches are read again. */
+    onseries: () => void;
   }
 
-  let { api, view, error, jobs, onqueued }: Props = $props();
+  let { api, view, error, jobs, tests, onqueued, onseries }: Props = $props();
   let creating = $state<number | null>(null);
   let zeroErrors = $state<Record<number, string | null>>({});
+  let starting = $state<number | null>(null);
+  let seriesErrors = $state<Record<number, string | null>>({});
+
+  async function startSeries(size: number) {
+    starting = size;
+    try {
+      await api.startSeries(size);
+      seriesErrors[size] = null;
+      onseries();
+    } catch (failure) {
+      seriesErrors[size] = errorText(failure);
+    } finally {
+      starting = null;
+    }
+  }
 
   async function createZero(size: number) {
     creating = size;
@@ -90,6 +112,14 @@
       on the Elo scale over every promotion and test game, generation 0 at 0, made again on every
       refresh.
     </p>
+    <p>
+      The rating is Elo: 400 points apart is 10 to 1 odds of winning a game, so +200 means about
+      3 to 1 against generation 0, and a bot's rating is on the same scale. The final loss is the
+      policy loss plus the value loss on held-out games after the last epoch of training: lower
+      is a better fit to those games, not necessarily a stronger player. The win rate is against
+      the bots of the bot series, which plays on this machine only when you start it; once a
+      generation wins 90% of its games against every bot, it tells no more and is not offered.
+    </p>
   </Help>
   {#if error}<p class="error">{error}</p>{/if}
   {#if view?.bucket_error}<p class="error">bucket: {view.bucket_error}</p>{/if}
@@ -105,6 +135,18 @@
         </p>
       {/if}
       {#if zeroErrors[size.size]}<p class="error">{zeroErrors[size.size]}</p>{/if}
+      {#if seriesText(size.series)}
+        <p>
+          {#if offersSeries(size.series, tests, size.size)}
+            <button onclick={() => startSeries(size.size)} disabled={starting !== null}>
+              play bot series
+            </button>
+          {/if}
+          <span class="muted">{seriesText(size.series)}</span>
+        </p>
+      {/if}
+      {#if seriesErrors[size.size]}<p class="error">{seriesErrors[size.size]}</p>{/if}
+      {#if size.generations.length > 1}<StrengthCharts rows={size.generations} />{/if}
       {#if size.generations.length === 0}
         <p class="muted">No promoted generation in the store or the bucket.</p>
       {:else}
