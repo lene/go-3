@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -68,6 +69,18 @@ def test_checkpoint_next_to_the_model_holds_the_network(store, exported):
     assert not network.training
     for name, tensor in expected.state_dict().items():
         assert torch.equal(network.state_dict()[name], tensor), name
+
+
+def test_the_export_logs_no_warning(tmp_path, caplog):
+    # at PyTorch's own logger, which need not pass its records on to the root logger
+    logger = logging.getLogger("torch")
+    logger.addHandler(caplog.handler)
+    try:
+        network = build_network(NetworkConfig(3, blocks=1, channels=4), seed=SEED)
+        write_model(tmp_path, network, generation=0, komi=4.5)
+    finally:
+        logger.removeHandler(caplog.handler)
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 
 def test_write_model_takes_the_generation_and_the_komi(tmp_path):

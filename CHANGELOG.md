@@ -4,6 +4,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.105] - 2026-12-20
+
+### Fixed
+
+- Training and `export-generation` no longer log four "torchvision is not installed" warnings of
+  PyTorch's ONNX exporter for each model: they name image operators that the network does not use.
+
 ## [0.7.104] - 2026-12-20
 
 ### Fixed
@@ -349,6 +356,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.105]: https://github.com/lene/go-3/compare/0.7.104...0.7.105
 [0.7.104]: https://github.com/lene/go-3/compare/0.7.103...0.7.104
 [0.7.103]: https://github.com/lene/go-3/compare/0.7.102...0.7.103
 [0.7.102]: https://github.com/lene/go-3/compare/0.7.101...0.7.102
