@@ -12,11 +12,13 @@ from pathlib import Path
 import pytest
 from test_state import FakeS3
 
+from go3d_training import series
 from go3d_training.gpu import FIELD
 from go3d_training.loop import (
     DEFAULT_PARALLEL,
     INTERRUPTED_EXIT_CODE,
     STOPPED_EXIT_CODE,
+    BotSeriesStep,
     Command,
     LoopError,
     LoopOptions,
@@ -40,6 +42,7 @@ from go3d_training.loop import (
     run_loop,
     run_with_state,
     stamped,
+    with_promotions,
 )
 from go3d_training.store import (
     MODEL_FILE_NAME,
@@ -49,6 +52,7 @@ from go3d_training.store import (
     record_dir,
     rejected_dir,
 )
+from go3d_training.store import test_log_path as log_of_tests
 
 SIZE = 5
 GAMES = 4
@@ -129,6 +133,10 @@ class FakeSteps:
                 make_model(candidate_dir(self.options.models, SIZE, generation))
             case MatchStep(generation=generation, attempt=attempt):
                 self.match(generation, attempt, self.outcomes.pop(0))
+            case BotSeriesStep(generation=generation, bot=bot):
+                line = {"player": generation, "opponent": {"strategy": bot}, "wins": 5, "games": 10}
+                with log_of_tests(self.options.models, SIZE).open("a") as file:
+                    file.write(json.dumps(line) + "\n")
         return 0
 
     def match(self, generation: int, attempt: int, promoted: bool) -> None:
@@ -226,6 +234,13 @@ def test_loop_runs_on_sizes_7_to_13(size):
     assert option_parser().parse_args(["--size", str(size), "--promotions", "1"]).size == size
 
 
+@pytest.mark.parametrize("given", [["--promotions", "10"], ["--promotions=10"], ["--prom", "10"]])
+def test_the_promotions_of_loop_arguments_are_replaced(given):
+    args = with_promotions(["--size", "7", *given, "--bot-series", "--parallel=16"], 4)
+    assert args == ("--size", "7", "--bot-series", "--parallel=16", "--promotions", "4")
+    assert parse_loop_options(args).promotions == 4
+
+
 def test_other_sizes_are_refused_naming_the_sizes(capsys):
     with pytest.raises(SystemExit) as exit_info:
         option_parser().parse_args(["--size", "15", "--promotions", "1"])
@@ -319,6 +334,52 @@ def test_rejected_candidate_is_retrained_on_another_batch(options):
         MatchStep(1, 2),
     ]
     assert len(list(record_dir(options.records, SIZE, 0).glob("*.json"))) == 2 * GAMES
+
+
+def test_the_bot_series_plays_after_the_last_promotion_and_only_if_asked_for(options):
+    add_records(options, 0, GAMES)
+    plain = FakeSteps(options, [True])
+    run_loop(options, plain)
+    assert not any(isinstance(step, BotSeriesStep) for step in plain.steps)
+
+
+def test_the_bot_series_plays_every_bot_after_the_promotion(options):
+    add_records(options, 0, GAMES)
+    asked = LoopOptions(**{**vars(options), "bot_series": True})
+    steps = FakeSteps(asked, [True])
+    assert run_loop(asked, steps) == 1
+    assert steps.steps == [
+        TrainStep(1),
+        MatchStep(1, 1),
+        *(BotSeriesStep(1, bot) for bot in series.BOTS),
+    ]
+
+
+def test_an_interrupted_bot_series_goes_on_with_the_bots_that_are_left(options):
+    add_records(options, 0, GAMES)
+    asked = LoopOptions(**{**vars(options), "bot_series": True})
+    steps = FakeSteps(asked, [True], interrupt_at=3)
+    with pytest.raises(KeyboardInterrupt):
+        run_loop(asked, steps)
+    assert next_step(asked) == BotSeriesStep(1, series.BOTS[1])
+    # the rerun is a run of its own, which promotes once more after the series of generation 1
+    again = FakeSteps(asked, [True])
+    assert run_loop(asked, again) == 2
+    left = [BotSeriesStep(1, bot) for bot in series.BOTS[1:]]
+    assert again.steps[: len(left)] == left
+
+
+def test_the_bot_series_step_runs_a_test_match_with_the_series_settings(options):
+    asked = LoopOptions(**{**vars(options), "bot_series": True})
+    # sbt gets the main class and its options as one argument
+    args = " ".join(command(BotSeriesStep(1, "onStarPoints"), asked).args).split()
+    assert "go3d.engine.Versus" in args
+    assert args[args.index("--opponent") + 1] == "onStarPoints"
+    assert args[args.index("--games") + 1] == str(series.GAMES)
+    assert args[args.index("--simulations") + 1] == str(series.SIMULATIONS)
+    assert BotSeriesStep(1, "onStarPoints").describe() == (
+        "bot series of generation 1 against onStarPoints"
+    )
 
 
 def test_loop_goes_on_to_the_next_generation(options):

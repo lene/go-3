@@ -208,7 +208,9 @@
     view={generations}
     error={errors.generations ?? null}
     {jobs}
+    tests={tests?.jobs ?? []}
     onqueued={refreshJobs}
+    onseries={refreshTests}
   />
 
   <TestMatchPanel {api} {defaults} {defaultsError} {generations} onstarted={refreshTests} />

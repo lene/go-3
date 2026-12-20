@@ -308,7 +308,9 @@ The records go to `selfplay/5/0/<game id>.json` (`selfplay/` is git-ignored). Ea
 at the komi of the model. The search adds Dirichlet noise to the root priors (α = 10 / the
 number of actions it offers, ε = 0.25); the first size³ / 8 moves (15 on size 5) are drawn in
 proportion to the root visits, the later ones are the most visited. At the end it prints the
-games and moves played, the games per hour, the positions per network call on average, the time
+games and moves played, the games per hour, the positions per network call on average, the share
+of the slots' time that was idle and how long the games ran after the last one started (a game
+starts as soon as a slot is free, so only that tail leaves slots empty), the time
 per simulation in the network (`Evaluator.evaluate`, waiting for the batch included) and in the
 engine (the rest of the search and the rules), and Black's win rate. The times are summed over
 the games played at the same time, so with `--parallel` they are thread time, not wall time.
@@ -342,6 +344,22 @@ games at a time were not faster (618 games/h, on games of another seed), and wai
 batch was slower. Runs on the shared machine vary by about 15%: four runs at `--parallel 32` gave
 782 to 893 games/h. The default was measured on CUDA self-play only; it applies, unmeasured, to
 `Match` and to runs on the CPU.
+
+On the GPU a batch is filled up with empty boards to 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, ... positions
+(`OnnxModel.gpuBatch`), whose evaluations are dropped. ONNX Runtime's CUDA convolutions are slow
+when the batch size keeps changing among many (one call, RTX 4060, every size run before):
+
+| batch sizes | size 5 | size 7 |
+|---|---|---|
+| always 32 | 1.9 ms | 3.8 ms |
+| any of 10 to 32 | 8.0 ms | 8.1 to 10.6 ms |
+| those, filled up to 12, 16, 20, 24, 28 or 32 | 1.4 ms | 3.1 ms |
+
+The session options for the memory pattern, the convolution workspace and the arena made no
+difference. With it, 32 games of size 7 (40 simulations, `--parallel 32`, four CPU cores) took
+86 s instead of 163 s, at a GPU load of 70% instead of 33%. The table above and the g4dn.xlarge
+logs up to 0.7.102 are from before. On those hosts the search took 0.3 to 0.7 of a core, so more
+CPU cores would not have helped.
 
 Options: `--simulations N` (default 200 per move), `--seed N` (default 1), `--parallel N` games at
 the same time sharing the model's batches (default 32, the best measured above), `--model-store DIR`
@@ -547,11 +565,11 @@ Without `--bucket` the loop publishes nothing.
 
 `cloud-run` runs one `promotion-loop` on a cloud GPU spot host, under the cost limits of the
 Terraform stack (`infra/terraform/go3d-readonly/training.tf`). It runs locally in `training/`,
-calls the AWS CLI with the operator's profile (no boto3, no static keys) and needs the stack
-applied and the size's promoted generations, generation 0 at least, published to the model
-bucket (it checks for `<size>/0/model.onnx` there; the training dashboard's "create generation
-0" exports and publishes it for a size that has none). Every launch needs the user's approval,
-given for that run:
+calls the AWS CLI with the operator's profile (no boto3, no static keys; why AWS spot and which
+GPUs: `docs/host-evaluation.md`) and needs the stack applied and the size's promoted generations,
+generation 0 at least, published to the model bucket (it checks for `<size>/0/model.onnx` there;
+the training dashboard's "create generation 0" exports and publishes it for a size that has none).
+Every launch needs the user's approval, given for that run:
 
 ```bash
 cd training
@@ -589,6 +607,9 @@ Before it launches, `cloud-run`
   type, says so in one line ("no placement scores: …") and never refuses the plan. The call
   needs `ec2:GetSpotPlacementScores` on the operator's credentials, with no Terraform change.
   Each offer's line shows its score;
+- with `--instance-type <type>`, for a comparison of GPUs for example, tries the offers of that
+  type only, the cheapest first, and refuses the run if there is none. The dashboard has no such
+  field, and its relaunch of such a run takes the cheapest offer of any type;
 - fixes the spot max price at `--price-factor` (default 1.2) times that price, rounded up to a
   hundredth of a cent. With a spot bid, `--max-price <USD/h>` (a number above 0, rounded down to
   a hundredth of a cent), it leaves out every offer dearer than the bid, refuses the run if none
@@ -857,10 +878,14 @@ What the page does, through `cloud.py`:
   ledger: `cloud-run`, a loop started from a shell, and a dashboard on another machine do not
   see the other's local runs.
 - Relaunches: the number of times a reclaimed run is launched again. A run whose log has the spot
-  interruption line, and only such a run, is relaunched once its host is gone, with the commit,
-  hours and loop arguments of its ledger entry, through the same plan and launch, without the
-  spot bid the run may have had (its max price is the price times `--price-factor`, so it starts
-  whenever an offer is usable). Every try leaves out the zone the run was reclaimed in, its ledger
+  interruption line, and only such a run, is relaunched once its host is gone, with the commit
+  and loop arguments of its ledger entry, through the same plan and launch. It keeps a spot bid
+  that the operator gave the run, so no dearer offer is tried; without one its max price is the
+  offer's price at each try times `--price-factor` (a max price in the ledger other than 1.2
+  times the spot price counts as a bid). It gets the hours and `--promotions` of the chain's first
+  run less those that the chain's runs used and achieved, so all of them together keep to what
+  was launched; with under half an hour or no promotion left there is no relaunch, and the page
+  says why. Every try leaves out the zone the run was reclaimed in, its ledger
   entry's `availability_zone`, since a reclaim empties a zone, unless it is the only usable one:
   then its log says "only the reclaimed zone <zone> is usable: relaunching there". A launch that
   is no relaunch keeps every zone. The new run
@@ -932,6 +957,21 @@ the rating then show:
   saved games with `sbt "runMain go3d.server.GoServer --save-dir runs/test-games"` in the
   repository root and run `sbt "runMain go3d.client.GDXClient --server localhost --port 6030
   --game-id <id> --replay"`.
+
+The bot series measures how strong a promoted generation is: a test match against each bot of a
+fixed set (`go3d_training/series.py`, `BOTS`: 10 games each at 100 simulations, on the engine),
+whose lines the rating fit takes in like any test match. The Generations panel offers it for the
+newest local generation after generation 0 that has not played every bot, as the button "play bot
+series", and queues one test match per missing bot when you press it (`POST /api/series/<size>`);
+nothing plays by itself on this machine, since the games load it. Once the newest generation that
+played the whole series won 90% of its games against every bot (`SATURATION`), the series tells
+no more and is not offered for later generations; a test match can still be started by hand. The
+panel charts, per size, the rating (Elo: 400 points apart is 10 to 1 odds, generation 0 at 0), the
+final loss (policy plus value loss on held-out games after the last epoch) and the win rate
+against the bots, over the generations. A cloud host plays the series after each promotion with
+`promotion-loop --bot-series`, which a launch passes in its other options; its lines stay in the
+host's test log, and the dashboard does not read them from the bucket. A local run started from
+the dashboard refuses `--bot-series`.
 
 Test matches run one at a time, in a worker of their own, with the output of their processes in
 `runs/tests/<job id>.log`, whose last lines the page shows. A stop sends TERM to the process group

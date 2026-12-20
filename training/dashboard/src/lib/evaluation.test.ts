@@ -10,12 +10,14 @@ import {
   jobResult,
   komi,
   offersGenerationZero,
+  offersSeries,
   noLocalGenerationText,
   opponent,
   promotion,
   rating,
   recentGenerations,
   rejections,
+  seriesText,
   strategies,
   testProblem,
   testResult,
@@ -25,6 +27,7 @@ import {
   generationRow,
   generationZeroJob,
   matchSummary,
+  seriesView,
   sizeGenerations,
   testJob,
   testLine,
@@ -32,7 +35,7 @@ import {
   waitingJob,
 } from "./fixtures";
 import { NONE, isActive } from "./format";
-import type { GenerationRow, TestForm } from "./types";
+import type { GenerationRow, TestForm, TestRequest } from "./types";
 
 describe("evaluation", () => {
   it("gives a promotion match and its rejected attempts", () => {
@@ -135,6 +138,46 @@ describe("evaluation", () => {
     );
   });
 
+  it("says what the bot series plays, or why it is not offered any more", () => {
+    expect(seriesText(seriesView({ offer: 3 }))).toBe(
+      "Generation 3 has not played the bot series (closestToCenter, onStarPoints, " +
+        "prioritiseCapture; 10 games each at 100 simulations): it plays here only when you " +
+        "start it.",
+    );
+    expect(seriesText(seriesView({ saturated: true }))).toContain("won 90% or more");
+    expect(seriesText(seriesView())).toBeNull();
+  });
+
+  it("offers the series until a match of its bots is under way for the generation", () => {
+    const series = seriesView({ offer: 3 });
+    const request = (changes: Partial<TestRequest>): TestRequest => ({
+      size: 11,
+      player: 3,
+      opponent: { strategy: "onStarPoints" },
+      games: 10,
+      simulations: 100,
+      seed: 1,
+      played: "engine",
+      ...changes,
+    });
+    const under = (changes: Partial<TestRequest>, state: "running" | "done" = "running") =>
+      testJob({ state, request: request(changes) });
+    expect(offersSeries(series, [], 11)).toBe(true);
+    expect(offersSeries(seriesView(), [], 11)).toBe(false);
+    expect(offersSeries(series, [under({})], 11)).toBe(false);
+    // a finished match, another size or generation, a generation as opponent, a bot outside the
+    // series and a job without a request do not stop the offer
+    const others = [
+      under({}, "done"),
+      under({ size: 9 }),
+      under({ player: 2 }),
+      under({ opponent: { generation: 0 } }),
+      under({ opponent: { strategy: "random" } }),
+      testJob({ request: null }),
+    ];
+    expect(offersSeries(series, others, 11)).toBe(true);
+  });
+
   it("stops only a test match that has not ended", () => {
     const states = ["queued", "running", "stopped", "done"] as const;
     expect(states.map((state) => isActive(testJob({ state })))).toEqual([true, true, false, false]);
@@ -146,9 +189,27 @@ describe("evaluation", () => {
     );
     expect(jobResult(testJob())).toBe(NONE);
     const games = [
-      { number: 0, game_id: "A", player_is_black: true, player_won: true, replay: "r" },
-      { number: 1, game_id: "B", player_is_black: false, player_won: false, replay: "r" },
-      { number: 2, game_id: "C", player_is_black: true, player_won: null, replay: "r" },
+      {
+        number: 0,
+        game_id: "A",
+        player_is_black: true,
+        player_won: true,
+        replay: "r",
+      },
+      {
+        number: 1,
+        game_id: "B",
+        player_is_black: false,
+        player_won: false,
+        replay: "r",
+      },
+      {
+        number: 2,
+        game_id: "C",
+        player_is_black: true,
+        player_won: null,
+        replay: "r",
+      },
     ];
     expect(jobResult(testJob({ games }))).toBe("1 of 2 played");
   });
@@ -177,7 +238,10 @@ describe("evaluation", () => {
 
   it("says what creating generation 0 does", () => {
     expect(generationZeroText(sizeGenerations())).toMatch(/exports it untrained .*komi 4\.5/);
-    const local = sizeGenerations({ size: 13, generation_zero: { local: true, bucket: false } });
+    const local = sizeGenerations({
+      size: 13,
+      generation_zero: { local: true, bucket: false },
+    });
     expect(generationZeroText(local)).toMatch(/size 13 is in the local store only/);
   });
 
@@ -214,7 +278,9 @@ describe("noLocalGenerationText", () => {
   it("says how a generation of the bucket gets into the local store", () => {
     const bucketOnly = (generation: number) =>
       generationRow({ generation, local: false, bucket: true });
-    const entry = sizeGenerations({ generations: [bucketOnly(0), bucketOnly(1)] });
+    const entry = sizeGenerations({
+      generations: [bucketOnly(0), bucketOnly(1)],
+    });
     expect(noLocalGenerationText(5, entry)).toBe(
       "no generation of size 5 in the local store, and test matches play only those. " +
         "The bucket has 2: starting a local run of size 5 (Local panel) copies them.",

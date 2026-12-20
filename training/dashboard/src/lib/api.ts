@@ -14,6 +14,7 @@ import type {
   Prices,
   RunDetail,
   RunsView,
+  SeriesStarted,
   TestForm,
   TestJob,
   TestsView,
@@ -135,6 +136,12 @@ export class Api {
   /** Queues the export and publish of a size's generation 0, which the job list shows. */
   createGenerationZero(size: number): Promise<Job> {
     return this.post(`/api/generations/${encodeURIComponent(size)}/zero`);
+  }
+
+  /** Queues the bot series of the generation that a size's panel offers it for: one test match
+   * per bot; the job list of the test matches shows them. */
+  startSeries(size: number): Promise<SeriesStarted> {
+    return this.post(`/api/series/${encodeURIComponent(size)}`);
   }
 
   tests(): Promise<TestsView> {
