@@ -21,9 +21,9 @@ watcher starts the oldest launch of a size once no host of the size runs and no 
 size is due or under way: it takes the entry out of the queue first, then plans the launch
 again, on its branch's head as GitHub has it then if it was planned without a commit, and starts it
 only if its reservation is at most the one confirmed; a launch with a spot bid starts at the
-offers' price then, at or below its bid and within the limits. A relaunch drops the bid of the
-run it relaunches, and every try of it leaves out the zone the run was reclaimed in unless no
-other is usable. Launches and relaunches run one at a time, in the order they were queued, by
+offers' price then, at or below its bid and within the limits. A relaunch keeps the bid that the
+operator gave its chain, and every try of it leaves out the zone the run was reclaimed in unless
+no other is usable. Launches and relaunches run one at a time, in the order they were queued, by
 `work_once`.
 """
 
@@ -633,7 +633,8 @@ class Launches:
 
     def _relaunch_options(self, run: runs.Run) -> cloud.RunOptions:
         """The options of a run's ledger entry, its commit and loop arguments, with the hours and
-        promotions that its chain has left; `NothingLeft` if those are used up."""
+        promotions that its chain has left and the latest spot bid that the operator gave it, if
+        any; `NothingLeft` if the hours or promotions are used up."""
         chain = self._chain(run)
         first = chain[-1]
         if run.commit is None or run.size is None or first.hours is None:
@@ -655,6 +656,7 @@ class Launches:
             hours=hours,
             loop_args=loop.with_promotions(run.loop_args, promotions),
             size=run.size,
+            max_price=next((each.bid for each in chain if each.bid is not None), None),
         )
 
     def _chain(self, run: runs.Run) -> list[runs.Run]:

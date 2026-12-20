@@ -2150,12 +2150,15 @@ def test_a_queued_launch_with_a_bid_and_no_confirmed_reservation_does_not_start(
     assert not aws.operations("run-instances")
 
 
-def test_a_relaunch_drops_the_bid_of_the_run(board, aws, clock) -> None:
+@pytest.mark.parametrize(
+    ("max_price", "relaunched_at"),
+    # the price times 1.2 is no bid: the relaunch's is that of the price then; 0.95 is a bid
+    [(0.66, "0.8400"), (0.95, "0.9500")],
+)
+def test_a_relaunch_keeps_the_bid_of_the_run(board, aws, clock, max_price, relaunched_at) -> None:
     reclaimed(aws, board, 1)
-    write_ledger(
-        aws,
-        ledger_entry(loop_args=["--size", "7", "--promotions", "2"], hours=4, max_price_usd=0.65),
-    )
+    entry = ledger_entry(loop_args=["--size", "7", "--promotions", "2"], hours=4)
+    write_ledger(aws, {**entry, "max_price_usd": max_price})
     aws.prices = {region: [("g6.xlarge", "a", "0.7000")] for region in REGIONS}
     clock.advance(hours=1)
     board.watch()
@@ -2163,7 +2166,38 @@ def test_a_relaunch_drops_the_bid_of_the_run(board, aws, clock) -> None:
     [job] = board.jobs_view()["jobs"]
     assert job["state"] == "done", job["error"]
     [sent] = sent_requests(aws)
-    assert sent["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"] == "0.8400"
+    assert sent["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"] == relaunched_at
+
+
+def test_a_relaunch_takes_up_the_bid_that_an_earlier_one_dropped(board, aws, clock) -> None:
+    first, loop_args = "20261209T090000Z-7-be4b25e", ["--size", "7", "--promotions", "2"]
+    write_ledger(
+        aws,
+        ledger_entry(
+            first, launched_at="2026-12-09T09:00:00Z", loop_args=loop_args, max_price_usd=0.95
+        ),
+        ledger_entry(loop_args=loop_args),
+    )
+    aws.objects[LOG] = RECLAIMED
+    board.run_states.update(RUN_ID, relaunches=3, used=1, parent=first)
+    aws.objects[LOG.replace(RUN_ID, first)] = host_line("10:00:00", "interrupted: shut down")
+    clock.advance(hours=1)
+    board.watch()
+    assert board.work_once(timeout=1)
+    [sent] = sent_requests(aws)
+    assert sent["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"] == "0.9500"
+
+
+def test_a_relaunch_takes_no_offer_dearer_than_the_bid(board, aws, clock) -> None:
+    reclaimed(aws, board, 1)
+    write_ledger(aws, ledger_entry(max_price_usd=0.65))
+    aws.prices = {region: [("g6.xlarge", "a", "0.7000")] for region in REGIONS}
+    clock.advance(hours=1)
+    board.watch()
+    assert board.work_once(timeout=1)
+    assert sent_requests(aws) == []
+    error = view(board)["relaunch"]["last_error"]
+    assert error.startswith("no spot offer at or below the bid of 0.6500 USD/h")
 
 
 # local runs

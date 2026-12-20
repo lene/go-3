@@ -215,7 +215,7 @@ describe("actions", () => {
     expect(bidText(plan())).toBeNull();
     const bid = plan({ max_price_usd: 0.65 });
     expect(bidText(bid)).toMatch(/^Spot bid 0\.6500 USD\/h: only the offers at or below it/);
-    expect(bidText(bid)).toMatch(/relaunch after a spot reclaim drops it/);
+    expect(bidText(bid)).toMatch(/relaunch after a spot reclaim keeps it/);
     expect(queuedStartText(plan())).toBe(
       "only if its reservation is at most this one and it still fits the limits",
     );

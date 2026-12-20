@@ -159,7 +159,7 @@ export function planSource(plan: Plan): string {
 export function bidText(plan: Plan): string | null {
   if (plan.max_price_usd === null) return null;
   const bid = price(plan.max_price_usd);
-  return `Spot bid ${bid}: only the offers at or below it, each reserved at the bid. A relaunch after a spot reclaim drops it.`;
+  return `Spot bid ${bid}: only the offers at or below it, each reserved at the bid. A relaunch after a spot reclaim keeps it.`;
 }
 
 /** When a queued plan starts: with a bid at the offers' price then, without one only if its

@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The training dashboard relaunches a reclaimed run for the hours and promotions that its chain
   has left of the first launch, instead of all of them again, and not at all with under half an
   hour or no promotion left; the page says why.
+- A relaunch keeps the spot bid that the operator gave the run, instead of 1.2 times the price.
 
 ## [0.7.103] - 2026-12-20
 

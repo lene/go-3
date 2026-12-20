@@ -18,10 +18,12 @@ from typing import Any
 from go3d_training import gpu
 from go3d_training.cloud import (
     ACTIVE_STATES,
+    DEFAULT_PRICE_FACTOR,
     OVERHEAD_USD_PER_HOUR,
     TERMINATE_GRACE,
     bookings,
     is_settlement,
+    max_price,
     valid_settlement,
 )
 from go3d_training.common import DEFAULT_EPOCHS
@@ -276,6 +278,8 @@ class Run:
     settled: bool = False
     # the candidates that the run promoted so far
     promotions: int = 0
+    # the spot bid that the operator gave a cloud run, None for the one made from the price
+    bid: float | None = None
 
     @property
     def running(self) -> bool:
@@ -319,6 +323,15 @@ def launched_at(entry: dict[str, Any]) -> datetime:
 def requested_hours(entry: dict[str, Any]) -> float:
     """The `--hours` of a run: its ledger entry reserves them up to the termination schedule."""
     return round(float(entry["hours"]) - TERMINATE_GRACE / timedelta(hours=1), 6)
+
+
+def given_bid(entry: dict[str, Any]) -> float | None:
+    """The spot bid that the operator gave a run: the max price of its ledger entry, unless that
+    is the one made from the spot price without a bid."""
+    spot, bid = entry.get("spot_price_usd"), float(entry["max_price_usd"])
+    if spot is None or bid == max_price(float(spot), DEFAULT_PRICE_FACTOR):
+        return None
+    return bid
 
 
 def is_local(run_id: str) -> bool:
@@ -442,6 +455,7 @@ def cloud_run(
         final=final,
         settled=settled is not None,
         promotions=summary.promotions,
+        bid=given_bid(entry),
     )
 
 
