@@ -565,11 +565,11 @@ Without `--bucket` the loop publishes nothing.
 
 `cloud-run` runs one `promotion-loop` on a cloud GPU spot host, under the cost limits of the
 Terraform stack (`infra/terraform/go3d-readonly/training.tf`). It runs locally in `training/`,
-calls the AWS CLI with the operator's profile (no boto3, no static keys) and needs the stack
-applied and the size's promoted generations, generation 0 at least, published to the model
-bucket (it checks for `<size>/0/model.onnx` there; the training dashboard's "create generation
-0" exports and publishes it for a size that has none). Every launch needs the user's approval,
-given for that run:
+calls the AWS CLI with the operator's profile (no boto3, no static keys; why AWS spot and which
+GPUs: `docs/host-evaluation.md`) and needs the stack applied and the size's promoted generations,
+generation 0 at least, published to the model bucket (it checks for `<size>/0/model.onnx` there;
+the training dashboard's "create generation 0" exports and publishes it for a size that has none).
+Every launch needs the user's approval, given for that run:
 
 ```bash
 cd training

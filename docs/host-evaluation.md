@@ -1,0 +1,189 @@
+# Training hosts, metrics and images: an evaluation
+
+Written on 2026-12-20 for story 22 (#265). It answers four questions: is there a better GPU for
+the training on AWS, a better provider than AWS, a reason to use WandB, and a reason to build our
+own machine image? It only recommends; nothing was switched. Prices are those of that day in USD,
+without tax, and change; the sources are at the end.
+
+## Recommendations
+
+| Question | Recommendation |
+|---|---|
+| GPU | Stay on the g4dn.xlarge (T4) in Paris. Test the g6.xlarge (L4) next: it pays off from 1.5 times the T4's speed, and published figures are 2 to 2.8 times |
+| Provider | Stay on AWS spot. Only Vast.ai has similar prices, on machines that should not get our AWS access |
+| WandB | No. The dashboard already shows what it would, and it adds an account and a secret key on every host |
+| Own machine image | No. It saves about 2.5 minutes per start, 0.15 USD in this month so far, and can cost up to 3.75 USD a month to store |
+| Quota | 24 spot vCPUs in Paris instead of 16, which four hosts use up (free; requested on 2026-12-20) |
+
+## What we pay today
+
+All runs so far were on one T4, nearly all on the g4dn.xlarge in eu-west-3 (Paris): 48 runs, 288
+hours, 26.15 USD as the ledger counts it. The ledger counts the spot max price, 1.2 times the
+price at the launch, so the bill is lower.
+
+| Size | Hours | USD | Promotions | USD per promotion |
+|---|---|---|---|---|
+| 5 | 27 | 2.47 | 27 | 0.09 |
+| 7 | 80 | 7.22 | 19 | 0.38 |
+| 9 | 145 | 13.06 | 2 | 6.53 |
+| 11 | 21 | 1.90 | 0 | – |
+| 13 | 15 | 1.49 | 0 | – |
+
+Promotions are too few and too uneven to compare hosts by. The cost per 1000 self-play games of
+one size, with the same simulations, compares them as well and needs one batch instead of days.
+
+For size 7 on the T4 (200 games, 200 simulations, `--parallel 32`), before and after the change of
+0.7.103, which starts a new game as soon as one ends:
+
+| Code | Batch | Games per hour | GPU load | USD per 1000 games |
+|---|---|---|---|---|
+| before, mean of 8 batches | 5490 s | 131 | 47% | 0.60 |
+| since 0.7.103, 1 batch | 4622 s | 156 | 68% | 0.51 |
+
+That is 1.19 times the speed, less than the 1.9 times measured on a laptop. The 156 games per hour
+are what another host is compared with.
+
+Two facts matter for every alternative:
+
+- **Reclaims.** 28 of the 48 runs ended with a spot reclaim, one per 10 hours. Each costs the
+  start of a new host, about 6.5 minutes, and the games that were being played: up to 15 minutes
+  of work for size 7, and up to 2 h 45 min for size 11.
+- **Paris is the exception.** The g4dn.xlarge costs 0.063 USD/h there, and 0.12 to 0.37 USD/h in
+  the other 17 regions that have it. Over the last 60 days the price in Paris was between 0.062
+  and 0.211 USD/h, so it can go up again.
+
+## GPUs on AWS
+
+`Total` adds the 0.016 USD/h for the disk and the IP address. `Must be faster` is how many times
+as fast as the T4 a host must play to cost the same per game.
+
+| Host | GPU | Spot USD/h | Total | Must be faster |
+|---|---|---|---|---|
+| g4dn.xlarge | T4 | 0.0633 | 0.079 | 1.0 |
+| g4dn.2xlarge | T4, 8 vCPUs | 0.0892 | 0.105 | 1.3 |
+| **g6.xlarge** | **L4** | **0.1031** | **0.119** | **1.5** |
+| g5.xlarge | A10G | 0.5001 | 0.516 | 6.5 |
+| g7.2xlarge | RTX PRO 4500 | 0.8260 | 0.842 | 10.6 |
+| g6e.xlarge | L40S | 1.4134 | 1.429 | 18 |
+
+- **L4:** AWS claims up to 2 times the T4's inference speed. A paper measured 2.8 times for
+  ResNet-50 in FP32, our precision, at the best batch size of each GPU. At 2 times a game would
+  cost 25% less than on the T4, at 2.8 times 46% less, and a batch would take half the time or
+  less.
+- **A10G:** AWS measured 2.4 times the T4 for ResNet-50 in FP32 at batches of 8 to 32. It must
+  reach 6.5 times, so it is out, and so is everything dearer.
+- **More vCPUs** do not help: the search uses 0.3 to 0.7 of a core.
+- **Availability** speaks against the L4. AWS puts its monthly interruption rate in Paris at 15
+  to 20%, against under 5% for the T4. Its spot placement score was 1 of 10, against 9 for the
+  offers that our launches choose from. Our own reclaims show that the T4's 5% is optimistic.
+
+None of these figures is for our network, whose convolutions are three-dimensional, so the L4
+needs a test of its own.
+
+## Other providers
+
+The T4 in Paris at 0.079 USD/h is the one to beat.
+
+| Provider | Cheapest fitting offers, USD/h | Interruptible | Verdict |
+|---|---|---|---|
+| Lambda (lambda.ai) | Quadro RTX 6000 0.69, A6000 1.09, A10 1.29 | none on the price page | 9 times our price |
+| RunPod | RTX A5000 0.27, RTX 3090 0.50, L4 0.69, RTX 4090 0.89 | no | 3.4 times and more |
+| Google Cloud | L4 host 0.42, T4 0.21 plus 0.10 for its host | yes, up to 120 s notice | 4 times and more |
+| Azure | T4 host 0.15 (westus3), 0.16 (swedencentral), 0.35 (westeurope) | yes | 2 times and more for the same GPU |
+| Vast.ai | RTX 3060 0.07, RTX A4000 0.11, RTX 4070 Super 0.11, RTX 3090 0.26, RTX 4090 0.47 (median) | yes, about 20 to 45% less | similar price, see below |
+
+The Google prices are those of the region that its page shows first. Two Azure listings near 0.07
+USD/h are left out: a region with restricted access and an edge zone.
+
+**Vast.ai** rents out other people's machines. An RTX A4000 without interruptions costs 1.4 times
+our T4, so it could win. Against it:
+
+- The host needs write access to the model bucket. On AWS that comes from the machine's role,
+  without a stored key. Vast.ai's own security page advises against credentials on its machines.
+- `cloud-run` is built on AWS: spot offers, deadlines, the stop marker, reclaim notices and the
+  ledger. All of that would have to be written again.
+- The machines differ in CPU, disk and network, and traffic costs extra.
+
+It becomes worth another look if Paris goes back above about 0.20 USD/h. The first step then is a
+way to hand out short-lived upload links instead of credentials.
+
+## WandB
+
+WandB, now part of CoreWeave Forge, records training metrics and draws them in a browser. The
+free plan is for personal development and small projects, with 5 GB of storage a month, which is
+plenty here. The client can also record offline (`WANDB_MODE=offline`).
+
+| It offers | We have |
+|---|---|
+| Loss curves | `training.json` of each generation and the dashboard; a training stops after a few epochs |
+| Comparing runs | The match log, promotions, and the strength charts against the bots |
+| GPU load | The `gpu:` field in every host log |
+| Alerts, sharing | The public status page; no alerts |
+
+What decides a run here is the match against the parent generation, not the loss, and WandB knows
+nothing about matches. It would add an account, a secret key on every host and a service that has
+to be reachable. It would be worth another look for a search over network shapes or learning
+rates, where many short trainings are compared by their loss.
+
+## Our own machine image
+
+A host of 2026-12-20 took 6.5 minutes from its launch to the start of the loop:
+
+| Step | Seconds | Would an own image save it? |
+|---|---|---|
+| Boot | 91 | no |
+| JDK | 88 | yes |
+| cuDNN | 25 | yes |
+| Python environment | 28 | yes, until `uv.lock` changes |
+| Engine build | 107 | no, it depends on the commit |
+| Models and records | 43 | no |
+| Rest | 4 | no |
+
+- **Saving:** 141 seconds per start. For the 48 starts of this month that is 1.9 hours, or 0.15
+  USD.
+- **Cost:** the base image is 75 GB. Its snapshot costs 0.05 USD per GB and month, so up to 3.75
+  USD a month in each region. Fast snapshot restore, 0.75 USD per hour and zone, is far too dear.
+  Without it, blocks are read from the snapshot on first use, which takes back part of the saving.
+- **Upkeep:** AWS updates the base image often (the current one is two days old). An own image
+  must be rebuilt for each update and for every change of the JDK, cuDNN or `uv.lock`.
+
+To shorten the start later, the engine build is the better target: the first host of a commit
+could store the built engine in the bucket for the next one. That saves 107 seconds and needs no
+image.
+
+## Next steps
+
+Each needs the user's decision; the tests cost money.
+
+1. **Quota:** "All G and VT Spot Instance Requests" in eu-west-3 from 16 to 24 vCPUs, requested on
+   2026-12-20. Without it a test host has to wait for one of four running hosts to end.
+2. **L4 test:** `cloud-run` takes the cheapest offer, so it first needs an option to name the
+   instance type. Then one self-play batch of size 7 on a g6.xlarge, as a normal run, so that its
+   games count. Two hours reserve about 0.30 USD. The L4 wins if it plays more than 234 games per
+   hour, 1.5 times the T4's 156.
+3. **Games at a time:** `--parallel` 32 against 64 on the T4, and on the L4 if it wins. This can
+   be a normal run as well, with one batch each.
+4. **Look again** when the T4 in Paris costs more than 0.12 USD/h for a week, since other regions
+   are then as cheap.
+
+## Sources
+
+Read on 2026-12-20. AWS spot prices, quotas, placement scores and price history come from the AWS
+API of our account, our own figures from the ledger and the host logs.
+
+- AWS: [G6 instances](https://aws.amazon.com/ec2/instance-types/g6/),
+  [G5 against G4dn](https://aws.amazon.com/blogs/machine-learning/achieve-four-times-higher-ml-inference-throughput-at-three-times-lower-cost-per-inference-with-amazon-ec2-g5-instances-for-nlp-and-cv-pytorch-models/),
+  [Spot Instance Advisor](https://aws.amazon.com/ec2/spot/instance-advisor/),
+  [EBS prices](https://aws.amazon.com/ebs/pricing/),
+  [volume initialization](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-initialize.html)
+- T4 and L4 measured: [DEEP-GAP, arXiv 2604.14552](https://arxiv.org/html/2604.14552)
+- [Lambda prices](https://lambda.ai/service/gpu-cloud/pricing)
+- [RunPod prices](https://www.runpod.io/pricing)
+- Google Cloud: [spot prices](https://cloud.google.com/spot-vms/pricing),
+  [spot machines](https://cloud.google.com/compute/docs/instances/spot)
+- Azure: [retail prices API](https://prices.azure.com/api/retail/prices), `Standard_NC4as_T4_v3`
+- Vast.ai: [prices](https://vast.ai/pricing), live offers of its search API (one GPU, verified,
+  reliability 98% or more, 4 CPU cores or more),
+  [security](https://docs.vast.ai/documentation/reference/faq/security)
+- WandB: [prices](https://wandb.ai/site/pricing),
+  [environment variables](https://docs.wandb.ai/models/track/environment-variables)
