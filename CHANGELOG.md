@@ -4,6 +4,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.111] - 2026-12-20
+
+### Changed
+
+- For sizes up to 9, `cloud-run` and the dashboard's launches and relaunches choose the spot host
+  with the lowest cost per game instead of per hour: an L4, which plays 2.9 times as fast as a T4
+  for 1.5 times the price, and a T4 if no L4 is free. They try ten offers instead of five.
+- An offer over the cost limits gives way to one within them, instead of refusing the run.
+
 ## [0.7.110] - 2026-12-20
 
 ### Changed
@@ -390,6 +399,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.111]: https://github.com/lene/go-3/compare/0.7.110...0.7.111
 [0.7.110]: https://github.com/lene/go-3/compare/0.7.109...0.7.110
 [0.7.109]: https://github.com/lene/go-3/compare/0.7.108...0.7.109
 [0.7.108]: https://github.com/lene/go-3/compare/0.7.107...0.7.108

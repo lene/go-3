@@ -443,6 +443,23 @@ def test_offers_are_ranked_by_price_then_region_zone_and_type() -> None:
     ]
 
 
+def test_offers_for_a_small_board_are_ranked_by_the_cost_of_a_game() -> None:
+    """An L4 plays 2.9 times as fast as a T4; a GPU that was not measured counts as a T4."""
+    paris = (
+        offer("eu-west-3", "a", 0.0633, "g4dn.xlarge"),
+        offer("eu-west-3", "c", 0.1033),
+        offer("eu-west-3", "b", 0.2200),
+        offer("eu-west-3", "a", 0.0600, "g5.xlarge"),
+    )
+    by_price = [0.0600, 0.0633, 0.1033, 0.2200]
+    for size in (5, 7, 9):
+        order = [o.price for o in ranked([Survey("eu-west-3", paris)], size=size)]
+        assert order == [0.1033, 0.0600, 0.0633, 0.2200]
+    # a game of a larger board takes longer than an L4 tends to last
+    assert [o.price for o in ranked([Survey("eu-west-3", paris)], size=11)] == by_price
+    assert [o.price for o in ranked([Survey("eu-west-3", paris)])] == by_price
+
+
 def west_3(*priced: tuple[str, float]) -> list[Survey]:
     return [Survey("eu-west-3", tuple(offer("eu-west-3", zone, price) for zone, price in priced))]
 
@@ -769,10 +786,10 @@ def test_without_a_schedule_the_host_is_terminated_and_the_next_offer_tried(aws,
     assert call[call.index("--instance-ids") + 1] == INSTANCE
     assert "us-east-1" in call
     assert [sent["ClientToken"] for sent in requests(aws)] == [f"{RUN_ID}-0", f"{RUN_ID}-1"]
-    assert [entry["region"] for entry in ledger_entries(aws)] == ["us-west-2"]
+    assert [entry["region"] for entry in ledger_entries(aws)] == ["eu-central-1"]
     output = capsys.readouterr().out
     assert f"so {INSTANCE} was terminated" in output
-    assert f"launched {INSTANCE} in us-west-2" in output
+    assert f"launched {INSTANCE} in eu-central-1" in output
 
 
 def test_when_no_region_can_schedule_every_host_is_terminated(aws, capsys) -> None:
@@ -1012,15 +1029,15 @@ def test_a_failed_launch_settles_its_entry_at_0_and_tries_the_next_offer(aws, ca
     aws.objects[LEDGER] = '{"reserved_usd": 5.0}\n'
     aws.failing.add(("run-instances", "us-east-1"))
     run(aws, *launch_args())
-    assert [request["InstanceType"] for request in requests(aws)] == ["g6.xlarge", "g4dn.xlarge"]
+    assert [request["InstanceType"] for request in requests(aws)] == ["g6.xlarge", "g6.xlarge"]
     lines = ledger_lines(aws)
-    assert [line.get("region") for line in lines] == [None, "us-east-1", None, "us-west-2"]
+    assert [line.get("region") for line in lines] == [None, "us-east-1", None, "eu-central-1"]
     # nothing is removed: the release is a line of its own, and the failed launch counts 0
     assert lines[2] == {"run_id": RUN_ID, "settled_usd": 0, "settled_at": "2026-12-09T12:00:00Z"}
     assert month_cost(aws.objects[LEDGER]).usd == pytest.approx(5.0 + lines[3]["reserved_usd"])
     output = capsys.readouterr().out
     assert "launch failed: g6.xlarge in us-east-1a" in output
-    assert f"launched {INSTANCE} in us-west-2" in output
+    assert f"launched {INSTANCE} in eu-central-1" in output
 
 
 def test_when_every_launch_fails_each_entry_is_settled_at_0(aws, capsys) -> None:
@@ -1043,7 +1060,6 @@ def test_a_later_offer_over_the_limit_is_not_launched(aws, capsys) -> None:
     assert run_failing(aws, *launch_args("14.6")) == 1
     error = capsys.readouterr().err
     assert "every launch failed" in error
-    assert "per-run limit of 10.00 USD" in error
     assert len(requests(aws)) == 1
 
 
@@ -1070,8 +1086,8 @@ def test_a_left_host_that_cannot_be_terminated_is_named(aws, capsys) -> None:
 def test_a_security_group_failure_tries_the_next_offer(aws, capsys) -> None:
     aws.failing.add(("create-security-group", "us-east-1"))
     run(aws, *launch_args())
-    assert [sent["SubnetId"] for sent in requests(aws)] == ["subnet-us-west-2a"]
-    assert [entry["region"] for entry in ledger_entries(aws)] == ["us-west-2"]
+    assert [sent["SubnetId"] for sent in requests(aws)] == ["subnet-eu-central-1a"]
+    assert [entry["region"] for entry in ledger_entries(aws)] == ["eu-central-1"]
     assert "no security group" in capsys.readouterr().out
 
 
@@ -1105,7 +1121,8 @@ def test_without_a_bid_the_max_price_is_the_price_times_the_factor(aws) -> None:
     options = parse_options(launch_args())
     assert options.max_price is None
     plan = plan_run(options, aws, NOW, lambda line: None)
-    assert [o.price for o in plan.offers] == [0.5, 0.6, 0.8]
+    # the L4 at 0.80 is cheaper per game than the T4 at 0.60
+    assert [o.price for o in plan.offers] == [0.5, 0.8, 0.6]
     assert reserve(plan.offers[0], options).max_price == pytest.approx(0.6)
 
 
@@ -1147,6 +1164,27 @@ def test_an_offer_at_the_bid_is_kept(aws) -> None:
     bid_prices(aws)
     plan = plan_run(parse_options(bid_args("0.5")), aws, NOW, lambda line: None)
     assert [o.price for o in plan.offers] == [0.5]
+
+
+def test_an_offer_over_the_limits_gives_way_to_one_within_them(aws) -> None:
+    """The L4 is cheaper per game, but its 9 h would reserve more than the run's 10 USD."""
+    aws.prices = {
+        "eu-central-1": [("g6.xlarge", "a", "1.0000")],
+        "us-east-1": [("g4dn.xlarge", "a", "0.6000")],
+        "us-west-2": [],
+    }
+    plan = plan_run(parse_options(launch_args()), aws, NOW, lambda line: None)
+    assert [o.spec.name for o in plan.offers] == ["g4dn.xlarge"]
+
+
+def test_a_plan_keeps_the_t4_as_the_fallback_of_many_l4_offers(aws) -> None:
+    aws.prices = {
+        "eu-central-1": [("g6.xlarge", zone, "0.1000") for zone in "abc"],
+        "us-east-1": [("g6.xlarge", zone, "0.1100") for zone in "ab"],
+        "us-west-2": [("g6.xlarge", "b", "0.1200"), ("g4dn.xlarge", "a", "0.0600")],
+    }
+    plan = plan_run(parse_options(launch_args()), aws, NOW, lambda line: None)
+    assert [o.spec.name for o in plan.offers] == ["g6.xlarge"] * 6 + ["g4dn.xlarge"]
 
 
 def test_an_instance_type_leaves_out_the_offers_of_the_others(aws) -> None:
