@@ -4,6 +4,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.118] - 2026-12-21
+
+### Changed
+
+- `cloud-run` and the dashboard choose the host by the cost of a game for every board size, not
+  only up to size 9: the L4 for sizes 11 and 13 too, since the games in progress survive a
+  reclaim. The spot prices panel lists the offers in that order.
+- The first training host of a commit keeps its staged engine in the model bucket
+  (`training/engine/<commit>.tar`, expired after 7 days), and the next hosts of the commit take
+  it instead of building it, which took 97 s. The host role may write that prefix (Terraform).
+
 ## [0.7.117] - 2026-12-21
 
 ### Fixed
@@ -451,6 +462,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.118]: https://github.com/lene/go-3/compare/0.7.117...0.7.118
 [0.7.117]: https://github.com/lene/go-3/compare/0.7.116...0.7.117
 [0.7.116]: https://github.com/lene/go-3/compare/0.7.115...0.7.116
 [0.7.115]: https://github.com/lene/go-3/compare/0.7.114...0.7.115

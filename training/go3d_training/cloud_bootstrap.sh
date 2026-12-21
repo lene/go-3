@@ -86,6 +86,9 @@ PUBLISHED=$WORK/published
 PROGRESS_FILE=match-progress.jsonl
 # the engine's launcher, which `sbt engine/stage` builds once (build.sbt), for the loop's --engine
 ENGINE=$CHECKOUT/engine/target/universal/stage/bin/go-3d-engine
+# the staged engine of the commit, kept by the first host that built it (a tar, since its jars
+# are compressed already)
+ENGINE_URI=s3://$BUCKET/training/engine/$COMMIT.tar
 LOOP=$CHECKOUT/training/go3d_training/loop.py
 STATUS_WRITER=$CHECKOUT/training/go3d_training/status.py
 # there once the training environment is synced, in which the status writer runs
@@ -386,9 +389,22 @@ pull_state() {
   touch "$STATE_PULLED"
 }
 
-# the engine's launcher, built once, which the loop runs instead of sbt in every step
+# the engine's launcher, which the loop runs instead of sbt in every step: the commit's from the
+# bucket, else built once and kept there for the next host of the commit. A missing or broken
+# copy is built over; a failed upload only costs the next host the build.
 build_engine() {
-  cd "$CHECKOUT" && sbt -batch -Dsbt.log.noformat=true engine/stage && [ -x "$ENGINE" ]
+  local universal=$CHECKOUT/engine/target/universal
+  mkdir -p "$universal" || return
+  if aws s3 cp --region "$BUCKET_REGION" --only-show-errors "$ENGINE_URI" - 2>/dev/null |
+    tar -x -C "$universal" 2>/dev/null && [ -x "$ENGINE" ]; then
+    log "the engine of $COMMIT came from $ENGINE_URI"
+    return
+  fi
+  rm -rf "$universal/stage"
+  cd "$CHECKOUT" && sbt -batch -Dsbt.log.noformat=true engine/stage && [ -x "$ENGINE" ] || return
+  tar -c -C "$universal" stage |
+    aws s3 cp --region "$BUCKET_REGION" --only-show-errors - "$ENGINE_URI" ||
+    log "the engine could not be kept in $ENGINE_URI"
 }
 
 # a step runs in a subshell of its own, so its cd stays there, and an interruption reaches uv

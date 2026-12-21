@@ -388,6 +388,25 @@ resource "aws_s3_bucket_lifecycle_configuration" "models" {
     }
   }
 
+  # the staged engine of a commit, 454 MB, which the training hosts keep for the next host of the
+  # commit (cloud_bootstrap.sh); a later commit builds its own
+  rule {
+    id     = "training-engines"
+    status = "Enabled"
+
+    filter {
+      prefix = "training/engine/"
+    }
+
+    expiration {
+      days = 7
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+  }
+
   depends_on = [aws_s3_bucket_versioning.models]
 }
 

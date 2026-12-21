@@ -196,12 +196,14 @@ image.
 
 Each needs the user's decision; the tests cost money.
 
-1. **The L4 for sizes 11 and 13:** games survive a reclaim now, so `cloud-run` could choose the host
-   by the cost per game there too (`MAX_SPEED_SIZE` in `cloud.py`), once a run has gone on from
-   saved games.
-2. **Shorter start:** keep the built engine of a commit in the bucket, 107 seconds per start.
-3. **Games at a time:** `--parallel` 32 against 64 on the L4, whose GPU was idle half of the time.
-   This can be a normal run, with one batch each.
+1. **The L4 for sizes 11 and 13:** done in 0.7.118, `cloud-run` chooses the host by the cost per
+   game for every size, since the games in progress survive a reclaim.
+2. **Shorter start:** done in 0.7.118, the first host of a commit keeps its staged engine in the
+   bucket (454 MB, 7 days) and the next ones of the commit take it instead of building it for
+   97 s. The transfer from Frankfurt to Paris, 0.02 USD per GB, costs about 0.009 USD per start,
+   more than the 97 s of a host at 0.12 USD/h (0.003 USD): the gain is the time, not the money.
+3. **Games at a time:** `--parallel` 32 against 64 on the L4, whose GPU was idle half of the time,
+   as one size 11 run with a batch each (started 2026-12-21).
 4. **Look again** when the T4 in Paris costs more than 0.12 USD/h for a week, since other regions
    are then as cheap.
 

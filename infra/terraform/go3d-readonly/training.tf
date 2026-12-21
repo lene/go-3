@@ -12,11 +12,11 @@ locals {
   training_run_tag = "go3d-training-run"
   # the host mirrors the loop's unpublished state there, to resume an interrupted run
   training_state_prefix = "training/state/*"
-  # the host writes the promoted generations of the training sizes, its log and the loop's state,
-  # never the ledger
+  # the host writes the promoted generations of the training sizes, its log, the loop's state and
+  # the engine it built for its commit, never the ledger
   training_put_prefixes = concat(
     [for size in var.training_sizes : "${size}/*"],
-    ["training/logs/*", local.training_state_prefix],
+    ["training/logs/*", local.training_state_prefix, "training/engine/*"],
   )
 }
 

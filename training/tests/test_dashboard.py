@@ -454,9 +454,10 @@ def test_the_spot_prices_are_the_five_cheapest_offers(board, aws) -> None:
     assert [
         (o["region"], o["zone"], o["instance_type"], o["price_usd"]) for o in prices["offers"]
     ] == [
+        # by the cost of a game, in which an L4 is 2.9 times as fast as a T4
         ("us-east-1", "us-east-1a", "g6.xlarge", 0.55),
-        ("us-west-2", "us-west-2a", "g4dn.xlarge", 0.56),
         ("eu-central-1", "eu-central-1a", "g6.xlarge", 0.65),
+        ("us-west-2", "us-west-2a", "g4dn.xlarge", 0.56),
         ("eu-central-1", "eu-central-1b", "g4dn.xlarge", 0.7),
     ]
     assert [o["score"] for o in prices["offers"]] == [5, 5, 5, 5]
