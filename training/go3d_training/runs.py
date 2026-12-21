@@ -27,7 +27,15 @@ from go3d_training.cloud import (
     valid_settlement,
 )
 from go3d_training.common import DEFAULT_EPOCHS
-from go3d_training.loop import LOCAL_LABEL, LOG_TIME, PROGRAM, RUN_ID, RUN_ID_TIME, run_size
+from go3d_training.loop import (
+    EXCEEDED_REJECTIONS,
+    LOCAL_LABEL,
+    LOG_TIME,
+    PROGRAM,
+    RUN_ID,
+    RUN_ID_TIME,
+    run_size,
+)
 
 CLOUD = "cloud"
 LOCAL = "local"
@@ -43,7 +51,7 @@ FAILED = "failed"
 DEADLINE = "deadline"
 # a host's end line that names no cause by itself: the lines before it tell which
 INTERRUPTED = "interrupted"
-ENDED = (DONE, STOPPED, RECLAIMED, FAILED, DEADLINE)
+ENDED = (DONE, STOPPED, RECLAIMED, FAILED, DEADLINE, EXCEEDED_REJECTIONS)
 
 GAMES = "games"
 EPOCHS = "epochs"
@@ -77,6 +85,11 @@ LOOP_STEP = re.compile(
 LOOP_TOOK = re.compile(rf"{PROGRAM}: (.+) took \d+ s")
 LOOP_ENDS = (
     (re.compile(rf"{PROGRAM}: \d+ promoted, generation \d+ is the latest"), DONE),
+    # also as the error that a loop before 0.7.116 ended with
+    (
+        re.compile(rf"{PROGRAM}: ({EXCEEDED_REJECTIONS}|error): candidate \d+ was rejected \d+ "),
+        EXCEEDED_REJECTIONS,
+    ),
     (re.compile(rf"{PROGRAM}: error: "), FAILED),
     (re.compile(rf"{PROGRAM}: stopped by (TERM|Ctrl-C)"), STOPPED),
 )
@@ -186,7 +199,11 @@ def _host_line(summary: dict[str, Any], at: datetime | None, message: str) -> No
         summary["deadline_warning"] = True
     for prefix, end in HOST_ENDS:
         if message.startswith(prefix):
-            summary["host_end"], summary["end_line"] = end, message
+            if end == FAILED and summary.get("loop_end") == EXCEEDED_REJECTIONS:
+                # the host failed because the loop gave up, whose line tells more
+                summary["host_end"] = EXCEEDED_REJECTIONS
+            else:
+                summary["host_end"], summary["end_line"] = end, message
 
 
 def _loop_line(

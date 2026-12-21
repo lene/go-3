@@ -464,9 +464,11 @@ batches of records (batch `k` has seed `k` and `--resume`); else training of `g`
 rejection, `p` thus plays another batch, which adds to its records, and `g` is retrained on the
 larger set; the match's seed is the attempt. A rerun after an interruption therefore goes on
 with the step that was interrupted; only an interrupted training starts over. It stops after
-`--promotions N` promotions, and exits with code 1 after `--max-rejections K` (default 3)
-rejections in a row in the run, naming the candidate and the last match, or at the first step
-that fails.
+`--promotions N` promotions; after `--max-rejections K` (default 5) rejections in a row in the
+run it gives up with exit code 1 and the line `promotion-loop: exceeded rejections: …`, naming
+the candidate and the last match, which the dashboard shows as the outcome "exceeded
+rejections" (the error line of a loop before 0.7.116 too); it stops with an error at the first
+step that fails.
 
 Options: `--selfplay-games N` (default 200 per batch: keep it the same across runs, the batches
 are counted by it), `--match-games N` (default 100), `--threshold N` (default 55),
@@ -846,7 +848,8 @@ What the page does, through `cloud.py`:
   placement score of the last spot survey (`/api/prices`, `gpus`). The loop arguments, in the
   launch and the local form, are a number field for each of `--promotions`, `--max-rejections`,
   `--selfplay-games`, `--match-games`, `--threshold`, `--simulations` and `--parallel`, which
-  starts at its default, and an "advanced" text for the others: the defaults and help texts come
+  starts at its default (the promotions and max rejections in view, the others in the folded
+  "advanced options"), and an "advanced" text for the others: the defaults and help texts come
   from the loop's parser (`loop_options` in `/api/defaults`), so the page holds no copy. The form
   sends `--promotions`
   and the fields that differ from their default, then the advanced text, as `loop_args`; the page

@@ -4,6 +4,7 @@
     POLL_MS,
     POLL_SECONDS,
     duration,
+    outcomeClass,
     plural,
     relaunchCountProblem,
     relaunchStatus,
@@ -136,7 +137,7 @@
       {@const run = detail.run}
       <table>
         <tbody>
-          <tr><th>outcome</th><td class={`outcome-${run.outcome}`}>{run.outcome}</td></tr>
+          <tr><th>outcome</th><td class={outcomeClass(run.outcome)}>{run.outcome}</td></tr>
           {#if run.end_line}<tr><th>last line</th><td class="wrap">{run.end_line}</td></tr>{/if}
           {#if run.match_result}<tr><th>match</th><td>{run.match_result}</td></tr>{/if}
           <tr><th>started</th><td>{time(run.started)}</td></tr>

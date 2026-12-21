@@ -25,6 +25,7 @@ from go3d_training.loop import (
     LoopOutput,
     MatchStep,
     PublishStep,
+    RejectionsExceeded,
     SelfPlayStep,
     Step,
     Stopped,
@@ -44,6 +45,7 @@ from go3d_training.loop import (
     stamped,
     with_promotions,
 )
+from go3d_training.runs import summarize
 from go3d_training.store import (
     MODEL_FILE_NAME,
     candidate_dir,
@@ -561,7 +563,7 @@ def test_rejections_in_a_row_stop_the_loop_with_the_last_match(options):
     add_records(options, 0, GAMES)
     steps = FakeSteps(options, [False, False])
     twice = LoopOptions(**{**vars(options), "max_rejections": 2})
-    with pytest.raises(LoopError) as error:
+    with pytest.raises(RejectionsExceeded) as error:
         run_loop(twice, steps)
     assert "candidate 1 was rejected 2 times in a row" in str(error.value)
     assert '"attempt": 2' in str(error.value)
@@ -739,6 +741,21 @@ def test_main_writes_its_error_to_the_run_log(options, capsys):
         main(args(options, "--match-games", "4", "--threshold", "2"), lambda command: 3)
     assert "failed with exit code 3" in capsys.readouterr().err
     assert untimed(log_path(options).read_text())[-1].startswith("promotion-loop: error: ")
+
+
+def test_main_ends_after_the_rejections_with_its_own_line(options, capsys):
+    add_records(options, 0, GAMES)
+    with pytest.raises(SystemExit) as exit_info:
+        main(
+            args(options, "--match-games", "4", "--threshold", "2", "--max-rejections", "2"),
+            FakeSteps(options, [False, False]),
+        )
+    assert exit_info.value.code == 1
+    last = untimed(log_path(options).read_text())[-1]
+    assert last.startswith(
+        "promotion-loop: exceeded rejections: candidate 1 was rejected 2 times in a row, "
+    )
+    assert summarize(log_path(options).read_text()).loop_end == "exceeded rejections"
 
 
 def test_run_log_defaults_to_the_runs_directory_of_the_repository(options, monkeypatch):

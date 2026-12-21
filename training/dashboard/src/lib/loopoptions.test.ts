@@ -9,7 +9,7 @@ describe("loop options", () => {
   it("starts the fields at their defaults and the promotions at one", () => {
     expect(START).toEqual({
       promotions: FIRST_VALUE,
-      max_rejections: 3,
+      max_rejections: 5,
       selfplay_games: 200,
       match_games: 100,
       threshold: 55,

@@ -20,6 +20,7 @@ import {
   launchForm,
   launchProblem,
   monthLines,
+  outcomeClass,
   price,
   progress,
   relaunchCountProblem,
@@ -35,6 +36,11 @@ import {
 import type { Job, Run } from "./types";
 
 describe("format", () => {
+  it("gives each outcome a class without spaces", () => {
+    expect(outcomeClass("failed")).toBe("outcome-failed");
+    expect(outcomeClass("exceeded rejections")).toBe("outcome-exceeded-rejections");
+  });
+
   it("gives durations in hours and minutes", () => {
     expect(duration(6 * 3600 + 12 * 60 + 59)).toBe("6 h 12 m");
     expect(duration(40 * 60)).toBe("0 h 40 m");

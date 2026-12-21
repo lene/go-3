@@ -8,7 +8,16 @@
   } from "../lib/chainfilter";
   import type { ChainFilter } from "../lib/chainfilter";
   import { attemptText, chains, earlierAttemptText, hidingChain } from "../lib/chains";
-  import { canStop, duration, progress, runLabel, runTooltip, stage, usd } from "../lib/format";
+  import {
+    canStop,
+    duration,
+    outcomeClass,
+    progress,
+    runLabel,
+    runTooltip,
+    stage,
+    usd,
+  } from "../lib/format";
   import type { Chain } from "../lib/chains";
   import type { Run } from "../lib/types";
 
@@ -84,7 +93,7 @@
   >
     <td class="run-label">{runLabel(run)}</td>
     <td>{run.kind}</td>
-    <td class={`outcome-${run.outcome}`}>{run.outcome}</td>
+    <td class={outcomeClass(run.outcome)}>{run.outcome}</td>
     <td class="wrap">{stage(run)}</td>
     <td>{progress(run.progress)}</td>
     <td>{duration(run.elapsed_seconds)}</td>

@@ -19,8 +19,8 @@ which publishes the promoted generations and the match log to that S3 bucket, an
 the size's state from the bucket before its first step and pushes it after every step and at its
 end, as a cloud host does (`state.py`), unless `--host-syncs-state` says that the cloud host
 does that itself; without it, nothing leaves the store. The loop stops
-after `--promotions` promotions, and exits with an error after `--max-rejections` rejections in a
-row in this run, or at the first step that fails.
+after `--promotions` promotions, after `--max-rejections` rejections in a row in this run (the
+outcome "exceeded rejections" of the dashboard, exit code 1), or at the first step that fails.
 
 Its lines and the output of its steps go to stdout and to the run log `--log`, by default
 `../runs/<run id>.log` (`runs/` at the repository root), which the training dashboard reads, each
@@ -69,10 +69,12 @@ from go3d_training.store import (
 
 PROGRAM = "promotion-loop"
 FAILURE_EXIT_CODE = 1
+# the outcome of a run that gave up after `--max-rejections` rejections, and its log line's tag
+EXCEEDED_REJECTIONS = "exceeded rejections"
 DEFAULT_REPOSITORY = Path("..")
 DEFAULT_SBT = "sbt"
 DEFAULT_AWS = "aws"
-DEFAULT_MAX_REJECTIONS = 3
+DEFAULT_MAX_REJECTIONS = 5
 DEFAULT_SELFPLAY_GAMES = 200
 DEFAULT_MATCH_GAMES = 100
 DEFAULT_THRESHOLD = 55
@@ -103,6 +105,10 @@ INTERRUPTED_EXIT_CODE = 128 + signal.SIGINT
 
 class LoopError(Exception):
     """A loop that cannot go on: a step failed, or the store does not allow the next one."""
+
+
+class RejectionsExceeded(LoopError):
+    """A loop that gave up after `--max-rejections` rejections in a row."""
 
 
 class Stopped(Exception):
@@ -434,7 +440,7 @@ def run_loop(
                 rejections += 1
                 if rejections >= options.max_rejections:
                     times = f"{rejections} times in a row"
-                    raise LoopError(
+                    raise RejectionsExceeded(
                         f"candidate {step.generation} was rejected {times}, last match: "
                         + json.dumps(match)
                     )
@@ -497,7 +503,7 @@ def option_parser(
         "--max-rejections",
         type=positive_int,
         default=DEFAULT_MAX_REJECTIONS,
-        help="stop with an error after this many rejections in a row",
+        help="give up after this many rejections in a row of one promotion",
     )
     parser.add_argument("--models", type=Path, default=DEFAULT_MODELS, help="the model store")
     parser.add_argument(
@@ -683,6 +689,9 @@ def main(
                 # the arguments are the operator's own command line, which the loop runs by design
                 output.line(f"{pid_line}: {shlex.join(arguments)}")  # NOSONAR
                 latest = run_with_state(options, steps, output, aws)
+        except RejectionsExceeded as error:
+            output.error(f"{PROGRAM}: {EXCEEDED_REJECTIONS}: {error}")
+            sys.exit(FAILURE_EXIT_CODE)
         except LoopError as error:
             output.error(f"{PROGRAM}: error: {error}")
             sys.exit(FAILURE_EXIT_CODE)

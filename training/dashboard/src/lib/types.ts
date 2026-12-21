@@ -7,7 +7,8 @@ export type Outcome =
   | "stopped"
   | "reclaimed"
   | "failed"
-  | "deadline";
+  | "deadline"
+  | "exceeded rejections";
 
 export interface Progress {
   done: number;

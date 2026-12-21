@@ -4,6 +4,7 @@ import type {
   Job,
   LaunchForm,
   Month,
+  Outcome,
   Plan,
   Prices,
   Progress,
@@ -20,6 +21,11 @@ export const DEFAULT_BRANCH = "master";
 /** The page polls the API this often; the API reads the bucket at most every 30 s. */
 export const POLL_SECONDS = 30;
 export const POLL_MS = POLL_SECONDS * 1000;
+
+/** The class of an outcome's cell, "outcome-exceeded-rejections" for "exceeded rejections". */
+export function outcomeClass(outcome: Outcome): string {
+  return `outcome-${outcome.replaceAll(" ", "-")}`;
+}
 
 /** A count and its noun, "1 run" or "4 runs". */
 export function plural(count: number, noun: string): string {
