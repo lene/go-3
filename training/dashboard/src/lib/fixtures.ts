@@ -249,7 +249,11 @@ export function loopOptions(): LoopOption[] {
   });
   return [
     option("promotions", null, "1 or more"),
-    option("max_rejections", 5, "give up after this many rejections in a row of one promotion"),
+    option(
+      "max_rejections",
+      5,
+      "give up once a candidate has this many rejections, also of earlier runs",
+    ),
     option("selfplay_games", 200, "games of a self-play batch; keep it the same across runs"),
     option(
       "match_games",

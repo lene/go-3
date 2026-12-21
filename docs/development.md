@@ -464,8 +464,10 @@ batches of records (batch `k` has seed `k` and `--resume`); else training of `g`
 rejection, `p` thus plays another batch, which adds to its records, and `g` is retrained on the
 larger set; the match's seed is the attempt. A rerun after an interruption therefore goes on
 with the step that was interrupted; only an interrupted training starts over. It stops after
-`--promotions N` promotions; after `--max-rejections K` (default 5) rejections in a row in the
-run it gives up with exit code 1 and the line `promotion-loop: exceeded rejections: …`, naming
+`--promotions N` promotions; once a match rejects the candidate for the `--max-rejections K`th
+time (default 5), counting its rejections in earlier runs too (attempt `k` rejected is the `k`th;
+a run started past the limit plays one attempt), it gives up with exit code 1 and the line
+`promotion-loop: exceeded rejections: …`, naming
 the candidate and the last match, which the dashboard shows as the outcome "exceeded
 rejections" (the error line of a loop before 0.7.116 too); it stops with an error at the first
 step that fails.

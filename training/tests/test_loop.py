@@ -570,6 +570,29 @@ def test_rejections_in_a_row_stop_the_loop_with_the_last_match(options):
     assert steps.steps[-1] == MatchStep(1, 2)
 
 
+def test_the_rejections_of_an_earlier_run_count_towards_the_limit(options):
+    add_records(options, 0, GAMES)
+    reject(options, 1, 1)
+    reject(options, 1, 2)
+    steps = FakeSteps(options, [False, False])
+    thrice = LoopOptions(**{**vars(options), "max_rejections": 3})
+    with pytest.raises(RejectionsExceeded) as error:
+        run_loop(thrice, steps)
+    assert "candidate 1 was rejected 3 times in a row" in str(error.value)
+    assert [s for s in steps.steps if isinstance(s, MatchStep)] == [MatchStep(1, 3)]
+
+
+def test_a_run_started_past_the_limit_plays_one_attempt(options):
+    add_records(options, 0, GAMES)
+    for attempt in (1, 2, 3):
+        reject(options, 1, attempt)
+    steps = FakeSteps(options, [False, False])
+    twice = LoopOptions(**{**vars(options), "max_rejections": 2})
+    with pytest.raises(RejectionsExceeded, match="rejected 4 times in a row"):
+        run_loop(twice, steps)
+    assert [s for s in steps.steps if isinstance(s, MatchStep)] == [MatchStep(1, 4)]
+
+
 def test_failing_step_stops_the_loop(options):
     add_records(options, 0, GAMES)
     ran: list[Step] = []

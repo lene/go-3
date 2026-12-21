@@ -514,7 +514,7 @@ def test_the_defaults_give_the_loop_options_of_the_forms_from_the_loop(board) ->
         "name": "max_rejections",
         "option": "--max-rejections",
         "default": loop.DEFAULT_MAX_REJECTIONS,
-        "help": "give up after this many rejections in a row of one promotion",
+        "help": "give up once a candidate has this many rejections, also of earlier runs",
     }
     defaults = {name: option["default"] for name, option in options.items()}
     assert defaults == {

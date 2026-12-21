@@ -19,8 +19,10 @@ which publishes the promoted generations and the match log to that S3 bucket, an
 the size's state from the bucket before its first step and pushes it after every step and at its
 end, as a cloud host does (`state.py`), unless `--host-syncs-state` says that the cloud host
 does that itself; without it, nothing leaves the store. The loop stops
-after `--promotions` promotions, after `--max-rejections` rejections in a row in this run (the
-outcome "exceeded rejections" of the dashboard, exit code 1), or at the first step that fails.
+after `--promotions` promotions, once a match rejects the candidate for the `--max-rejections`th
+time, counting its rejections in the runs before (the outcome "exceeded rejections" of the
+dashboard, exit code 1; a run started past the limit plays one attempt), or at the first step
+that fails.
 
 Its lines and the output of its steps go to stdout and to the run log `--log`, by default
 `../runs/<run id>.log` (`runs/` at the repository root), which the training dashboard reads, each
@@ -420,7 +422,7 @@ def run_loop(
     `after_step` runs after each step that succeeded."""
     out = LoopOutput() if output is None else output
     done = after_step or (lambda: None)
-    promotions = rejections = 0
+    promotions = 0
     # the bot series of the last promotion plays after it, and of an interrupted run on its restart
     while promotions < options.promotions or isinstance(next_step(options), BotSeriesStep):
         step = next_step(options)
@@ -431,19 +433,19 @@ def run_loop(
         if isinstance(step, MatchStep):
             match = last_match(options, step)
             if generation_dir(options.models, options.size, step.generation).is_dir():
-                promotions, rejections = promotions + 1, 0
+                promotions += 1
                 if options.bucket is not None:
                     publish = PublishStep(step.generation, options.bucket)
                     _run(command(publish, options), runner, out)
                     done()
-            else:
-                rejections += 1
-                if rejections >= options.max_rejections:
-                    times = f"{rejections} times in a row"
-                    raise RejectionsExceeded(
-                        f"candidate {step.generation} was rejected {times}, last match: "
-                        + json.dumps(match)
-                    )
+            # attempt k rejected is the candidate's k-th rejection, also of the runs before this
+            # one; a run started at or past the limit plays one attempt
+            elif step.attempt >= options.max_rejections:
+                times = f"{step.attempt} times in a row"
+                raise RejectionsExceeded(
+                    f"candidate {step.generation} was rejected {times}, last match: "
+                    + json.dumps(match)
+                )
     return promoted_generations(options.models, options.size)[-1]
 
 
@@ -503,7 +505,7 @@ def option_parser(
         "--max-rejections",
         type=positive_int,
         default=DEFAULT_MAX_REJECTIONS,
-        help="give up after this many rejections in a row of one promotion",
+        help="give up once a candidate has this many rejections, also of earlier runs",
     )
     parser.add_argument("--models", type=Path, default=DEFAULT_MODELS, help="the model store")
     parser.add_argument(

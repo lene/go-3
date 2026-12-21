@@ -172,7 +172,7 @@
           <th>progress</th>
           <th>elapsed</th>
           <th>cost</th>
-          <th>attempt</th>
+          <th>runs</th>
           <th></th>
         </tr>
       </thead>
