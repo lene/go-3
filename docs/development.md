@@ -604,12 +604,12 @@ Before it launches, `cloud-run`
   (Ubuntu 24.04) supports (`AMI_FAMILIES`), a region with a default VPC and a spot G quota
   (`L-3819A6DF`) of at least the type's vCPUs, and an availability zone with a default subnet.
   The region must also have the AMI. It prints the ten cheapest (`LAUNCH_OFFERS`), and how many
-  regions an AWS error excluded, and tries them in order over all (region, zone, type). For
-  sizes up to 9 (`MAX_SPEED_SIZE`) the cheapest is the one with the lowest cost per game: the
-  price with the disk and the IP address, over the measured speed of the GPU (`SPEEDS`: the L4
-  plays 2.9 times as fast as the T4, and a GPU that was not measured counts as a T4). For larger
-  sizes it is the lowest price per hour, since the L4 is reclaimed too often for their long
-  games (`docs/host-evaluation.md`). An offer that the limits below refuse is left out.
+  regions an AWS error excluded, and tries them in order over all (region, zone, type). The
+  cheapest is the one with the lowest cost per game, for every size: the price with the disk
+  and the IP address, over the measured speed of the GPU (`SPEEDS`: the L4 plays 2.9 times as
+  fast as the T4, and a GPU that was not measured counts as a T4). Until 0.7.118, sizes above 9
+  went by the price per hour, since a reclaim lost their long games; the games in progress are
+  saved since 0.7.112. An offer that the limits below refuse is left out.
   Offers of one price go by AWS's spot placement score of their zone (1 to 10), the best first,
   since spot reclaims follow capacity, not price: one `ec2 get-spot-placement-scores` call per
   plan, for one host in one zone (`--single-availability-zone`, target capacity 1), over the
@@ -707,14 +707,17 @@ of its region's default VPC (no ingress, created by `cloud-run` if missing) and 
 `shutdown`, and powers off at once if that fails. Then it installs the JDK, cuDNN 9 if the AMI
 lacks it, uv and sbt, clones the repository at the commit (three tries 30 s apart, as GitHub
 answers 503 now and then), pulls `s3://<bucket>/<size>/` into
-`models/<size>/`, pulls the state of an earlier run of the size (below), builds the engine's
-launcher once (`sbt engine/stage`, the only sbt run of the host), syncs the training environment
-and runs `promotion-loop ... --bucket <bucket> --engine <launcher> --host-syncs-state`. S3 calls go to the bucket's
-region, whatever the host's. Each line of the loop, and of its steps, has after its time the
-GPU's average load since the line before, `gpu <utilization>% <used>/<total> MiB`: the loop samples
-`nvidia-smi --query-gpu` every 10 s (limited to 10 s) in a thread of its own (`gpu.py`), local
-runs too. No GPU, or no sample since the last line, gives no field; the host's own
-`go3d-training:` lines have none.
+`models/<size>/`, pulls the state of an earlier run of the size (below), takes the engine's
+launcher of the commit from `s3://<bucket>/training/engine/<commit>.tar` if a host of the commit
+kept it there, else builds it (`sbt engine/stage`, the only sbt run of the host, 97 s) and keeps
+it there (454 MB, expired after 7 days; a failed upload only costs the next host the build),
+syncs the training environment and runs
+`promotion-loop ... --bucket <bucket> --engine <launcher> --host-syncs-state`. S3 calls go to
+the bucket's region, whatever the host's. Each line of the loop, and of its steps, has after its
+time the GPU's average load since the line before, `gpu <utilization>% <used>/<total> MiB`: the
+loop samples `nvidia-smi --query-gpu` every 10 s (limited to 10 s) in a thread of its own
+(`gpu.py`), local runs too. No GPU, or no sample since the last line, gives no field; the host's
+own `go3d-training:` lines have none.
 
 The host log (each step with its duration, the loop's output, the cause of the end) goes to
 `s3://<bucket>/training/logs/<run id>.log` every 5 minutes, 3 minutes before the deadline and

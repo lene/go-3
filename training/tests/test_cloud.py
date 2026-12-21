@@ -511,21 +511,17 @@ def test_offers_are_ranked_by_price_then_region_zone_and_type() -> None:
     ]
 
 
-def test_offers_for_a_small_board_are_ranked_by_the_cost_of_a_game() -> None:
-    """An L4 plays 2.9 times as fast as a T4; a GPU that was not measured counts as a T4."""
+def test_offers_are_ranked_by_the_cost_of_a_game() -> None:
+    """An L4 plays 2.9 times as fast as a T4; a GPU that was not measured counts as a T4. A
+    reclaim no longer loses the games being played, so this holds for every size."""
     paris = (
         offer("eu-west-3", "a", 0.0633, "g4dn.xlarge"),
         offer("eu-west-3", "c", 0.1033),
         offer("eu-west-3", "b", 0.2200),
         offer("eu-west-3", "a", 0.0600, "g5.xlarge"),
     )
-    by_price = [0.0600, 0.0633, 0.1033, 0.2200]
-    for size in (5, 7, 9):
-        order = [o.price for o in ranked([Survey("eu-west-3", paris)], size=size)]
-        assert order == [0.1033, 0.0600, 0.0633, 0.2200]
-    # a game of a larger board takes longer than an L4 tends to last
-    assert [o.price for o in ranked([Survey("eu-west-3", paris)], size=11)] == by_price
-    assert [o.price for o in ranked([Survey("eu-west-3", paris)])] == by_price
+    order = [o.price for o in ranked([Survey("eu-west-3", paris)])]
+    assert order == [0.1033, 0.0600, 0.0633, 0.2200]
 
 
 def west_3(*priced: tuple[str, float]) -> list[Survey]:
@@ -565,7 +561,7 @@ def test_placement_scores_ask_once_for_the_regions_of_the_cheapest_offers() -> N
 
     # 12 regions, the later the cheaper: r11 is the cheapest and offers another type
     surveys = [
-        Survey(f"r{i:02}", (offer(f"r{i:02}", "a", 0.2 - i / 100, "g5" if i == 11 else "g6"),))
+        Survey(f"r{i:02}", (offer(f"r{i:02}", "a", 0.2 - i / 100, "gr6" if i == 11 else "g6"),))
         for i in range(12)
     ]
     assert placement_scores(scores_aws, surveys) == {"z": 7}
@@ -574,7 +570,7 @@ def test_placement_scores_ask_once_for_the_regions_of_the_cheapest_offers() -> N
     # the 10 regions with the cheapest offers, sorted
     assert regions == [f"r{i:02}" for i in range(2, 12)]
     types = args[args.index("--instance-types") + 1 : args.index("--target-capacity")]
-    assert types == ["g5", "g6"]
+    assert types == ["g6", "gr6"]
     assert args[args.index("--region") + 1] == "r11"
 
 
@@ -1676,6 +1672,10 @@ STUBS = {
     ' chmod +x "$launcher/go-3d-engine"',
     # the GPU's load with FAKE_GPU (nvidia-smi's CSV), else no GPU
     "nvidia-smi": 'case "$*" in *utilization*) [ -z "${FAKE_GPU:-}" ] || echo "$FAKE_GPU" ;; esac',
+    # with FAKE_ENGINE_CACHED, unpacking the bucket's copy of the engine stages its launcher
+    "tar": 'if [ "$1" = -x ] && [ "$2" = -C ] && [ -n "${FAKE_ENGINE_CACHED:-}" ]; then'
+    ' mkdir -p "$3/stage/bin"; touch "$3/stage/bin/go-3d-engine";'
+    ' chmod +x "$3/stage/bin/go-3d-engine"; fi',
     # the status writer prints a status, or fails with FAKE_STATUS_WRITER_EXIT;
     # FAKE_LOOP_DEAF: the loop and the process under it ignore TERM
     "uv": 'if [ "$1" = run ] && [ "$3" = python ]; then echo \'{"size": 5}\';'
@@ -1710,7 +1710,7 @@ STUBS = {
     ' *"$GO3D_IMDS/latest/meta-data/spot/instance-action")'
     ' cat "${FAKE_SPOT_NOTICE:-/nonexistent}" 2>/dev/null || exit 22 ;; esac',
 }
-STUBBED = ("apt-get", "tar", "poweroff")
+STUBBED = ("apt-get", "poweroff")
 
 
 @pytest.fixture
@@ -1831,6 +1831,35 @@ def test_bootstrap_builds_the_engine_once_and_the_loop_runs_it_without_sbt(host:
     # the host pulls and pushes the state itself, so the loop does not
     assert f"{loop} --log {host_log} --engine {work / LAUNCHER} --host-syncs-state" in calls
     assert "building the engine took" in log
+
+
+def engine_copies(calls: list[str]) -> list[str]:
+    return [c for c in calls if c.startswith("aws s3 cp --region") and "/training/engine/" in c]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_keeps_the_engine_it_built_in_the_bucket(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), FAKE_NEW_LOOP="1")
+    uri = f"s3://{BUCKET}/training/engine/{COMMIT}.tar"
+    fetch, keep = engine_copies(calls)
+    assert fetch.endswith(f"--only-show-errors {uri} -")
+    assert keep.endswith(f"--only-show-errors - {uri}")
+    build = "sbt -batch -Dsbt.log.noformat=true engine/stage"
+    assert calls.index(fetch) < calls.index(build) < calls.index(keep)
+    assert f"tar -c -C {host / 'work' / 'go-3' / 'engine/target/universal'} stage" in calls
+    assert "came from" not in log
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_bootstrap_takes_the_engine_of_the_commit_from_the_bucket(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), FAKE_NEW_LOOP="1", FAKE_ENGINE_CACHED="1")
+    assert not any(call.startswith("sbt") for call in calls)
+    [fetch] = engine_copies(calls)
+    assert fetch.endswith(f"training/engine/{COMMIT}.tar -")
+    work = host / "work" / "go-3"
+    assert any(f"--engine {work / LAUNCHER}" in call for call in calls)
+    assert f"the engine of {COMMIT} came from s3://{BUCKET}/training/engine/{COMMIT}.tar" in log
+    assert log.rstrip().endswith("done: promotion-loop finished")
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the host runs bash")

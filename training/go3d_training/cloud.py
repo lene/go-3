@@ -9,7 +9,7 @@ Run from `training/` with the operator's AWS profile, e.g.
   their availability zones (x86_64, an NVIDIA GPU with 6 GiB or more, 4 vCPUs and 16 GiB or
   more, a family the Deep Learning Base GPU AMI supports, a default VPC and a spot G quota of at
   least the type's vCPUs), prints the top offers and its choice. The cheapest is the one with
-  the lowest cost per game up to size 9, per hour for larger sizes; offers of one cost go by
+  the lowest cost per game; offers of one cost go by
   AWS's spot placement score of their zone, the best first, since a reclaim follows capacity,
   not price, and a relaunch after a reclaim leaves out the zone the run was reclaimed in;
 - reserves `--hours` times the spot max price, which it fixes at launch, plus the hourly rates
@@ -74,9 +74,6 @@ LAUNCH_OFFERS = 10
 # how many times as fast as a T4 (g4dn) the GPU of a family plays, as docs/host-evaluation.md
 # measured it for size 7; a family that is not here was not measured and counts as a T4
 SPEEDS = {"g6": 2.9, "gr6": 2.9}
-# the largest board that takes the speed into account. The fast GPUs are reclaimed more often,
-# and a reclaim loses the games being played: those of size 11 take about an hour on an L4
-MAX_SPEED_SIZE = 9
 # a spot bid is kept to a hundredth of a cent, like the max price that AWS is given
 BID_STEPS_PER_USD = 10_000
 BID_REFUSAL = "the spot bid must be a number above 0"
@@ -453,11 +450,10 @@ def _host(region: str, instance: dict[str, Any]) -> Host:
     )
 
 
-def ranked(
-    surveys: Iterable[Survey], scores: Mapping[str, int] | None = None, size: int | None = None
-) -> list[Offer]:
-    """All offers with the placement score of their zone id in `scores`, the cheapest first: per
-    game for a board `size` up to `MAX_SPEED_SIZE`, else per hour. Offers of one cost go by
+def ranked(surveys: Iterable[Survey], scores: Mapping[str, int] | None = None) -> list[Offer]:
+    """All offers with the placement score of their zone id in `scores`, the cheapest per game
+    first, for every size since a reclaim no longer loses the games being played. Offers of one
+    cost go by
     score, the best first and those without one last, then by region, zone and type, for a
     stable choice: a better score never buys a dearer offer."""
     known = scores or {}
@@ -466,13 +462,11 @@ def ranked(
         for survey in surveys
         for offer in survey.offers
     ]
-    return sorted(offers, key=lambda offer: _rank(offer, size))
+    return sorted(offers, key=_rank)
 
 
-def _rank(offer: Offer, size: int | None) -> tuple[float, bool, int, str, str, str]:
-    family = offer.spec.name.split(".")[0]
-    speed = SPEEDS.get(family, 1.0) if size is not None and size <= MAX_SPEED_SIZE else 1.0
-    cost = (offer.price + OVERHEAD_USD_PER_HOUR) / speed
+def _rank(offer: Offer) -> tuple[float, bool, int, str, str, str]:
+    cost = (offer.price + OVERHEAD_USD_PER_HOUR) / SPEEDS.get(offer.spec.name.split(".")[0], 1.0)
     unscored = offer.score is None
     return (cost, unscored, -(offer.score or 0), offer.region, offer.zone, offer.spec.name)
 
@@ -1134,7 +1128,7 @@ def plan_run(
     scores, no_scores = scores_or_reason(aws, surveys)
     if no_scores is not None:
         out(f"{PROGRAM}: {no_scores}")
-    offers = under_bid(ranked(surveys, scores, options.size), options.max_price)
+    offers = under_bid(ranked(surveys, scores), options.max_price)
     if options.max_price is not None:
         out(f"{PROGRAM}: spot bid {options.max_price:.4f} USD/h: no dearer offer is tried")
     if avoid_zone is not None:
