@@ -624,7 +624,7 @@ Before it launches, `cloud-run`
   hundredth of a cent. With a spot bid, `--max-price <USD/h>` (a number above 0, rounded down to
   a hundredth of a cent), it leaves out every offer dearer than the bid, refuses the run if none
   is left ("no spot offer at or below the bid of … USD/h; the cheapest is … USD/h"), and the bid
-  is the max price of every offer instead, in `run-instances` and in the ledger entry's
+  is the max price of every offer instead, in the fleet request and in the ledger entry's
   `max_price_usd`. It then reserves `--hours` plus the 10 minutes after the deadline until the
   termination schedule (below), times the max price plus the hourly rates of the 100 GiB gp3
   root volume (0.08 USD per GiB-month over 730 h) and the public IPv4 address (0.005 USD per
@@ -673,10 +673,26 @@ deletes itself, through the Terraform role `go3d-training-terminate` (only
 `ec2:TerminateInstances` on instances with the tag `go3d-training-run`; the operator's profile
 needs `iam:PassRole` on it). This ends a host whose user data never runs or dies before it
 powers off. If the schedule cannot be created, `cloud-run` terminates the host at once, settles its
-reservation at 0 USD and tries the next offer; if it is stopped before the schedule exists (Ctrl-C
-or any error), it terminates the host first. A host that cannot be terminated is named, to terminate
-by hand. Each launch request has the client token `<run id>-<offer index>`, so a retried request
-starts no second host.
+reservation at 0 USD and tries the next group of offers; if it is stopped before the schedule
+exists (Ctrl-C or any error), it terminates the host first. A host that cannot be terminated is
+named, to terminate by hand.
+
+The host is launched by an instant EC2 Fleet request (`create-fleet`, `Type=instant`, one spot
+host) per group of offers: the neighbouring offers, in the plan's order, of one region and one
+GPU. AWS launches the offer of the group with the most spare capacity at the lowest price
+(`price-capacity-optimized`), each at its own max price, instead of `cloud-run` trying them one
+by one and learning only from each failure which pools are full. Within one GPU the cheapest per
+hour is the cheapest per game, so this keeps the ranking; the L4 group of a region goes before
+its T4 group where the ranking has it so. The ledger reserves the group at its highest
+reservation before the request, then, in one write, settles that entry at 0 USD and appends the
+reservation of the offer AWS chose. A request that starts no host (AWS answers each offer's
+error, such as `InsufficientInstanceCapacity`) settles the group's entry at 0 USD, and the next
+group is tried. The hosts' settings are a launch template, `go3d-training-<run id>-<group
+index>`, created for the request and deleted after it. Each request has the client token `<run
+id>-<group index>`, so a retried request starts no second host. The operator's credentials need
+`ec2:CreateFleet`, `ec2:CreateLaunchTemplate`, `ec2:DeleteLaunchTemplate` and `ec2:CreateTags`
+besides the earlier ones, and AWS creates the service-linked role `AWSServiceRoleForEC2Fleet` at
+the first request (`iam:CreateServiceLinkedRole`); no Terraform change.
 
 The host is a one-time spot instance that terminates when it powers off
 (`InstanceInitiatedShutdownBehavior=terminate`, root volume deleted on termination) or when AWS

@@ -4,6 +4,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.115] - 2026-12-21
+
+### Changed
+
+- `cloud-run` and the dashboard's launches start a host with one instant EC2 Fleet request per
+  region and GPU instead of one `run-instances` per offer: AWS launches the offer with the most
+  spare capacity at the lowest price, each at its own max price. The ledger records the offer
+  that AWS chose. The operator's credentials need `ec2:CreateFleet`, `ec2:CreateLaunchTemplate`
+  and `ec2:DeleteLaunchTemplate`.
+
 ## [0.7.114] - 2026-12-20
 
 ### Added
@@ -422,6 +432,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.115]: https://github.com/lene/go-3/compare/0.7.114...0.7.115
 [0.7.114]: https://github.com/lene/go-3/compare/0.7.113...0.7.114
 [0.7.113]: https://github.com/lene/go-3/compare/0.7.112...0.7.113
 [0.7.112]: https://github.com/lene/go-3/compare/0.7.111...0.7.112

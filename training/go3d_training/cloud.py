@@ -22,7 +22,9 @@ Run from `training/` with the operator's AWS profile, e.g.
   settled cost of a settled run and the reservation of any other (`month_cost`). Every append
   is conditional on the ledger it read and checked, so two launches at once never both pass a
   limit that only one of them fits;
-- starts one host whose user data (`cloud_bootstrap.sh`) arms the deadline first, then clones
+- starts one host with an instant EC2 Fleet request per region and GPU, in which AWS picks the
+  offer with the most spare capacity at the lowest price, instead of trying the offers one by
+  one; the host's user data (`cloud_bootstrap.sh`) arms the deadline first, then clones
   the repository at the commit, pulls the size's promoted generations from the model bucket
   and the loop's state that an earlier run left in `training/state/<size>/`, runs the loop with
   the arguments after `--` and `--bucket <model bucket>`, mirrors that state back and uploads
@@ -35,6 +37,8 @@ All AWS calls go through the AWS CLI (no boto3), behind an injectable runner for
 """
 
 import argparse
+import base64
+import contextlib
 import json
 import math
 import re
@@ -111,6 +115,12 @@ TERMINATE_GRACE = timedelta(minutes=10)
 TERMINATE_TARGET = "arn:aws:scheduler:::aws-sdk:ec2:terminateInstances"
 
 SECURITY_GROUP = "go3d-training"
+# how an instant EC2 Fleet request picks among its offers: the lowest price among the pools with
+# the most spare capacity, which AWS says are reclaimed least
+FLEET_STRATEGY = "price-capacity-optimized"
+# the launch template of a fleet request is named after the run and the group, and deleted
+# after the request
+TEMPLATE_PREFIX = "go3d-training"
 # the tag that marks a training host, whatever the environment; its value is the run id
 RUN_TAG = "go3d-training-run"
 ACTIVE_STATES = ("pending", "running", "shutting-down", "stopping", "stopped")
@@ -945,23 +955,12 @@ def user_data(settings: HostSettings, loop_args: Sequence[str]) -> str:
     return text
 
 
-def run_instances_request(
-    offer: Offer,
-    reservation: Reservation,
-    options: RunOptions,
-    launch: tuple[str, str],
-    tags: list[dict[str, str]],
-    script: str,
+def launch_template_data(
+    offer: Offer, options: RunOptions, group: str, tags: list[dict[str, str]], script: str
 ) -> dict[str, Any]:
-    """The request of the spot host: no SSH key, terminated by its own power-off. `launch` is
-    the security group and the client token, with which a retry of the same attempt launches
-    no second host."""
-    group, token = launch
-    spot = {
-        "MaxPrice": f"{reservation.max_price:.4f}",
-        "SpotInstanceType": "one-time",
-        "InstanceInterruptionBehavior": "terminate",
-    }
+    """What every host of a fleet request shares, its launch template: no SSH key, terminated
+    by its own power-off. The instance type, subnet and max price are the request's overrides;
+    the spot market is the request's, since a fleet refuses a template that names one."""
     volume = {
         "DeleteOnTermination": True,
         "VolumeSize": ROOT_VOLUME_GIB,
@@ -970,23 +969,67 @@ def run_instances_request(
     }
     return {
         "ImageId": offer.image_id,
-        "InstanceType": offer.spec.name,
-        "MinCount": 1,
-        "MaxCount": 1,
-        "ClientToken": token,
-        "SubnetId": offer.subnet,
         "SecurityGroupIds": [group],
         "IamInstanceProfile": {"Name": options.training_name},
         "InstanceInitiatedShutdownBehavior": "terminate",
-        "InstanceMarketOptions": {"MarketType": "spot", "SpotOptions": spot},
         "BlockDeviceMappings": [{"DeviceName": offer.root_device, "Ebs": volume}],
         "MetadataOptions": {"HttpTokens": "required"},
         "TagSpecifications": [
             {"ResourceType": kind, "Tags": tags} for kind in ("instance", "volume")
         ],
-        # the CLI encodes it in base64, as the EC2 API wants
-        "UserData": script,
+        # a launch template takes it encoded, unlike run-instances, which the CLI encodes
+        "UserData": base64.b64encode(script.encode()).decode(),
     }
+
+
+def fleet_request(
+    group: Sequence[tuple[Offer, Reservation]], template: str, token: str
+) -> dict[str, Any]:
+    """An instant EC2 Fleet request of one spot host of the template, on any of the offers of
+    `group`, each at its own max price. AWS picks the offer with the most spare capacity at the
+    lowest price (`price-capacity-optimized`), instead of trying them in turn as run-instances
+    did; `token` makes a retry of the same attempt launch no second host."""
+    overrides = [
+        {
+            "InstanceType": offer.spec.name,
+            "SubnetId": offer.subnet,
+            "MaxPrice": f"{reservation.max_price:.4f}",
+        }
+        for offer, reservation in group
+    ]
+    return {
+        "ClientToken": token,
+        "Type": "instant",
+        "SpotOptions": {
+            "AllocationStrategy": FLEET_STRATEGY,
+            "InstanceInterruptionBehavior": "terminate",
+        },
+        "TargetCapacitySpecification": {
+            "TotalTargetCapacity": 1,
+            "DefaultTargetCapacityType": "spot",
+        },
+        "LaunchTemplateConfigs": [
+            {
+                "LaunchTemplateSpecification": {"LaunchTemplateId": template, "Version": "$Latest"},
+                "Overrides": overrides,
+            }
+        ],
+    }
+
+
+def fleet_groups(offers: Sequence[Offer]) -> list[list[Offer]]:
+    """The offers in order, as the groups that one fleet request each tries: the neighbours of
+    one region and one GPU. A request is of one region, and within one GPU the cheapest per
+    hour is the cheapest per game, so AWS's choice by price keeps the ranking by cost per game;
+    an L4 group goes before the T4 group of its region where the ranking has it so."""
+    groups: list[list[Offer]] = []
+    for offer in offers:
+        last = groups[-1][-1] if groups else None
+        if last is not None and (last.region, last.spec.gpu) == (offer.region, offer.spec.gpu):
+            groups[-1].append(offer)
+        else:
+            groups.append([offer])
+    return groups
 
 
 def _tags(options: RunOptions, run_id: str) -> list[dict[str, str]]:
@@ -1131,11 +1174,13 @@ def host_run_id(now: datetime, size: int, commit: str) -> str:
 def start_host(
     options: RunOptions, aws: Aws, now: datetime, plan: Plan, out: Writer = _stdout
 ) -> str:
-    """Launch the host on the first offer that starts and return its instance id.
+    """Launch the host on the first group of offers that starts one and return its instance id.
 
-    Each offer is recorded in the ledger before its launch, checked against the limits on the
-    ledger as the append reads it; a launch that fails with no host started settles its entry at
-    0 USD, and the next offer is tried.
+    The offers go in groups of one region and GPU (`fleet_groups`), one instant EC2 Fleet
+    request each, of which AWS launches the offer with the most spare capacity at the lowest
+    price. Each group is recorded in the ledger before its request, at its highest reservation,
+    checked against the limits on the ledger as the append reads it; a request that starts no
+    host settles its entry at 0 USD, and the next group is tried.
     """
     run_id = host_run_id(now, options.size, options.commit)
     deadline = int((now + timedelta(hours=options.hours)).timestamp())
@@ -1152,46 +1197,118 @@ def start_host(
     script = user_data(settings, [*options.loop_args, "--bucket", plan.bucket])
     run = Run(run_id, now, deadline, script)
     attempts = []
-    for index, offer in enumerate(plan.offers):
-        reservation = reserve(offer, options)
+    for index, offers in enumerate(fleet_groups(plan.offers)):
+        group = [(offer, reserve(offer, options)) for offer in offers]
+        where = "; ".join(offer.describe() for offer in offers)
         try:
-            instance_id = _launch_offer(options, aws, plan, run, (index, offer), reservation)
+            offer, instance_id = _launch_group(options, aws, plan, run, (index, group))
             _schedule_or_terminate(options, aws, (plan, run), offer.region, instance_id, out)
         except LaunchFailed as failure:
-            attempts.append(f"{offer.describe()} in {offer.region}: {failure}")
+            attempts.append(f"{where} in {offers[0].region}: {failure}")
             out(f"{PROGRAM}: launch failed: {attempts[-1]}")
             continue
+        if len(offers) > 1:
+            out(f"{PROGRAM}: AWS chose {offer.describe()}")
         for line in launched_text(instance_id, offer.region, plan.bucket, run_id, deadline):
             out(line)
         return instance_id
     raise CloudError("every launch failed:\n  " + "\n  ".join(attempts))
 
 
-def _launch_offer(
+def _launch_group(
     options: RunOptions,
     aws: Aws,
     plan: Plan,
     run: Run,
-    attempt: tuple[int, Offer],
-    reservation: Reservation,
-) -> str:
-    """Record the reservation, launch the host of the offer and return its instance id."""
-    index, offer = attempt
+    attempt: tuple[int, Sequence[tuple[Offer, Reservation]]],
+) -> tuple[Offer, str]:
+    """Record the reservation of a group of offers, the highest of them, launch one host on
+    any of them with a fleet request and return the offer AWS chose and the instance id. The
+    ledger then gets the chosen offer's reservation instead."""
+    index, group = attempt
+    first, region = group[0][0], group[0][0].region
     tags = _tags(options, run.run_id)
     try:
-        group = ensure_security_group(aws, offer.region, offer.vpc, tags)
+        security_group = ensure_security_group(aws, region, first.vpc, tags)
     except CloudError as error:
         raise LaunchFailed(f"no security group: {error}") from error
-    _reserve_in_ledger(aws, plan, _ledger_entry(run, offer, reservation, options), reservation)
+    highest = max((reservation for _, reservation in group), key=lambda each: each.usd)
+    entry = _ledger_entry(run, first, highest, options)
+    _reserve_in_ledger(aws, plan, entry, highest)
     token = f"{run.run_id}-{index}"
-    request = run_instances_request(offer, reservation, options, (group, token), tags, run.script)
+    data = launch_template_data(first, options, security_group, tags, run.script)
     try:
-        answer = call(
-            aws, offer.region, "ec2", "run-instances", "--cli-input-json", json.dumps(request)
-        )
+        template = create_launch_template(aws, region, token, data, tags)
     except CloudError as error:
-        _release(aws, plan, offer.region, run, error)
-    return str(answer["Instances"][0]["InstanceId"])
+        _release(aws, plan, region, run, error)
+    try:
+        request = fleet_request(group, template, token)
+        answer = call(aws, region, "ec2", "create-fleet", "--cli-input-json", json.dumps(request))
+    except CloudError as error:
+        _release(aws, plan, region, run, error)
+    finally:
+        delete_launch_template(aws, region, template)
+    instance_ids = [i for host in answer.get("Instances", []) for i in host.get("InstanceIds", [])]
+    if not instance_ids:
+        _release(
+            aws, plan, region, run, CloudError(f"aws ec2 create-fleet: {fleet_errors(answer)}")
+        )
+    chosen = answer["Instances"][0].get("LaunchTemplateAndOverrides", {}).get("Overrides", {})
+    picked = (chosen.get("InstanceType"), chosen.get("SubnetId"))
+    offer, reservation = next(
+        ((o, r) for o, r in group if (o.spec.name, o.subnet) == picked), group[0]
+    )
+    if len(group) > 1:
+        _record_chosen(aws, plan, run, _ledger_entry(run, offer, reservation, options))
+    return offer, str(instance_ids[0])
+
+
+def create_launch_template(
+    aws: Aws, region: str, token: str, data: dict[str, Any], tags: list[dict[str, str]]
+) -> str:
+    """Create the launch template of one fleet request and return its id."""
+    request = {
+        "ClientToken": token,
+        "LaunchTemplateName": f"{TEMPLATE_PREFIX}-{token}",
+        "LaunchTemplateData": data,
+        "TagSpecifications": [{"ResourceType": "launch-template", "Tags": tags}],
+    }
+    answer = call(
+        aws, region, "ec2", "create-launch-template", "--cli-input-json", json.dumps(request)
+    )
+    return str(answer["LaunchTemplate"]["LaunchTemplateId"])
+
+
+def delete_launch_template(aws: Aws, region: str, template: str) -> None:
+    """Delete a fleet request's launch template; the host it launched keeps running."""
+    # ponytail: a template left over costs nothing and is named after its run, so a failed
+    # delete is not worth failing the launch for
+    with contextlib.suppress(CloudError):
+        call(aws, region, "ec2", "delete-launch-template", "--launch-template-id", template)
+
+
+def fleet_errors(answer: dict[str, Any]) -> str:
+    """Why an instant fleet request launched no host, one reason per offer that AWS gave."""
+    reasons = {
+        f"{error.get('ErrorCode')}: {error.get('ErrorMessage')}"
+        for error in answer.get("Errors", [])
+    }
+    return "; ".join(sorted(reasons)) or "no host and no error"
+
+
+def _record_chosen(aws: Aws, plan: Plan, run: Run, chosen: dict[str, Any]) -> None:
+    """Replace the reservation of a group of offers by that of the offer AWS chose: the group's
+    is settled at 0 and the chosen offer's appended, in one write. The chosen reservation is at
+    most the group's, so the limits still hold."""
+    line = json.dumps(chosen)
+
+    def change(ledger: str) -> str | None:
+        if line in ledger.splitlines():
+            return None
+        released = _appended(ledger, settlement(run.run_id, 0, run.now))
+        return _appended(released, chosen)
+
+    rewrite(aws, plan.bucket, plan.bucket_region, plan.ledger_key, change)
 
 
 def _reserve_in_ledger(

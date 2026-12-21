@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import os
@@ -32,6 +33,7 @@ from go3d_training.cloud import (
     aws_cli,
     check_limits,
     claim_relaunch,
+    fleet_groups,
     host_loop_options,
     instance_spec,
     launch,
@@ -154,6 +156,11 @@ class FakeAws:
         }
         # the spot placement score of each zone id; zones left out have none
         self.scores = {zone_id(r, z): 5 for r, zones in self.subnet_zones.items() for z in zones}
+        # the launch templates by id; which override of a fleet request AWS launches; the
+        # regions where a fleet request finds no capacity
+        self.templates: dict[str, Any] = {}
+        self.fleet_pick = 0
+        self.no_capacity: set[str] = set()
 
     def __call__(self, args: Sequence[str], stdin: str | None = None) -> str:
         args = list(args)
@@ -321,8 +328,67 @@ class FakeAws:
 
     no_image = ""
 
-    def run_instances(self, region: str, args: list[str]) -> Any:
-        return {"Instances": [{"InstanceId": INSTANCE}]}
+    def create_launch_template(self, region: str, args: list[str]) -> Any:
+        sent = json.loads(args[args.index("--cli-input-json") + 1])
+        template = f"lt-{len(self.templates)}"
+        self.templates[template] = sent["LaunchTemplateData"]
+        return {"LaunchTemplate": {"LaunchTemplateId": template}}
+
+    def delete_launch_template(self, region: str, args: list[str]) -> Any:
+        self.templates.pop(args[args.index("--launch-template-id") + 1])
+        return {}
+
+    def create_fleet(self, region: str, args: list[str]) -> Any:
+        """An instant fleet that launches its override `fleet_pick`, or none in a region of
+        `no_capacity`. It records the host it launches, or tried to, as the run-instances
+        request that it amounts to, so that the tests read what a host is launched with as
+        before; a failing or raising "run-instances" of the region fails the request."""
+        sent = json.loads(args[args.index("--cli-input-json") + 1])
+        [config] = sent["LaunchTemplateConfigs"]
+        template = self.templates[config["LaunchTemplateSpecification"]["LaunchTemplateId"]]
+        override = config["Overrides"][min(self.fleet_pick, len(config["Overrides"]) - 1)]
+        spot = {
+            "MaxPrice": override["MaxPrice"],
+            "SpotInstanceType": "one-time",
+            "InstanceInterruptionBehavior": sent["SpotOptions"]["InstanceInterruptionBehavior"],
+        }
+        single = {
+            **{k: v for k, v in template.items() if k != "UserData"},
+            "InstanceType": override["InstanceType"],
+            "SubnetId": override["SubnetId"],
+            "MinCount": 1,
+            "MaxCount": 1,
+            "ClientToken": sent["ClientToken"],
+            "InstanceMarketOptions": {"MarketType": "spot", "SpotOptions": spot},
+            "UserData": base64.b64decode(template["UserData"]).decode(),
+        }
+        self.calls.append(
+            ["ec2", "run-instances", "--region", region, "--cli-input-json", json.dumps(single)]
+        )
+        if ("run-instances", region) in self.raising:
+            raise self.raising["run-instances", region]
+        if ("run-instances", region) in self.failing:
+            if self.host_after_failure:
+                self.hosts[region] = [launched_host("i-0half", self.host_after_failure)]
+            raise CloudError(f"aws run-instances: AccessDenied in {region}")
+        if region in self.no_capacity:
+            errors = [
+                {
+                    "LaunchTemplateAndOverrides": {"Overrides": each},
+                    "Lifecycle": "spot",
+                    "ErrorCode": "InsufficientInstanceCapacity",
+                    "ErrorMessage": f"no spot capacity of {each['InstanceType']}",
+                }
+                for each in config["Overrides"]
+            ]
+            return {"FleetId": "fleet-0", "Errors": errors, "Instances": []}
+        launched = {
+            "LaunchTemplateAndOverrides": {"Overrides": override},
+            "Lifecycle": "spot",
+            "InstanceIds": [INSTANCE],
+            "InstanceType": override["InstanceType"],
+        }
+        return {"FleetId": "fleet-0", "Errors": [], "Instances": [launched]}
 
     def create_schedule(self, region: str, args: list[str]) -> Any:
         return {"ScheduleArn": "arn:aws:scheduler:::schedule/default/x"}
@@ -377,7 +443,7 @@ def request(aws: FakeAws) -> dict[str, Any]:
 
 
 def spec(name: str = "g6.xlarge") -> InstanceSpec:
-    return InstanceSpec(name, 4, 16384, 22888, "L4")
+    return InstanceSpec(name, 4, 16384, 22888, "T4" if name.startswith("g4dn") else "L4")
 
 
 def offer(region: str, zone: str, price: float, name: str = "g6.xlarge") -> Offer:
@@ -1232,6 +1298,74 @@ def three_zones(aws: FakeAws, scores: tuple[int, int, int] = (8, 9, 9)) -> None:
     aws.scores = {
         zone_id("us-west-2", zone): score for zone, score in zip("abc", scores, strict=True)
     }
+
+
+def fleets(aws: FakeAws) -> list[dict[str, Any]]:
+    return [json.loads(c[c.index("--cli-input-json") + 1]) for c in aws.operations("create-fleet")]
+
+
+def test_the_offers_of_one_region_and_gpu_go_in_one_fleet_request(aws) -> None:
+    three_zones(aws)
+    run(aws, *launch_args())
+    [fleet] = fleets(aws)
+    assert fleet["Type"] == "instant"
+    assert fleet["SpotOptions"] == {
+        "AllocationStrategy": "price-capacity-optimized",
+        "InstanceInterruptionBehavior": "terminate",
+    }
+    assert fleet["TargetCapacitySpecification"] == {
+        "TotalTargetCapacity": 1,
+        "DefaultTargetCapacityType": "spot",
+    }
+    [config] = fleet["LaunchTemplateConfigs"]
+    assert [(o["InstanceType"], o["SubnetId"], o["MaxPrice"]) for o in config["Overrides"]] == [
+        ("g6.xlarge", f"subnet-us-west-2{zone}", "0.0738") for zone in "bca"
+    ]
+    [template] = aws.operations("create-launch-template")
+    data = json.loads(template[template.index("--cli-input-json") + 1])["LaunchTemplateData"]
+    # the spot market is the fleet's: a fleet refuses a template that names one
+    assert "InstanceMarketOptions" not in data
+    assert base64.b64decode(data["UserData"]).decode().startswith("#!/bin/bash\n")
+    # the template is deleted once the request has launched its host
+    assert len(aws.operations("delete-launch-template")) == 1
+    assert aws.templates == {}
+
+
+def test_the_ledger_keeps_the_offer_that_aws_chose_in_place_of_the_group(aws, capsys) -> None:
+    aws.prices = {
+        "eu-central-1": [],
+        "us-east-1": [],
+        "us-west-2": [("g6.xlarge", "a", "0.1000"), ("g6.xlarge", "b", "0.2000")],
+    }
+    aws.fleet_pick = 1
+    run(aws, *launch_args())
+    group, released, chosen = ledger_lines(aws)
+    # the group is reserved at its highest max price, then released for the chosen offer's
+    assert group["max_price_usd"] == pytest.approx(0.24)
+    assert released["settled_usd"] == 0
+    assert (chosen["availability_zone"], chosen["spot_price_usd"]) == ("us-west-2b", 0.2)
+    [entry] = ledger_entries(aws)
+    assert entry == chosen
+    assert "cloud-run: AWS chose g6.xlarge in us-west-2b" in capsys.readouterr().out
+
+
+def test_a_fleet_request_without_capacity_moves_on_to_the_next_group(aws, capsys) -> None:
+    aws.no_capacity.add("us-east-1")
+    run(aws, *launch_args())
+    assert [request["InstanceType"] for request in requests(aws)] == ["g6.xlarge", "g6.xlarge"]
+    output = capsys.readouterr().out
+    reason = "InsufficientInstanceCapacity: no spot capacity of g6.xlarge"
+    assert "launch failed: g6.xlarge in us-east-1a" in output
+    assert reason in output
+    assert [entry["region"] for entry in ledger_entries(aws)] == ["eu-central-1"]
+    assert aws.templates == {}
+
+
+def test_fleet_groups_join_neighbours_of_one_region_and_gpu() -> None:
+    l4_a, l4_b = offer("us-east-1", "a", 0.1), offer("us-east-1", "b", 0.2)
+    t4 = offer("us-east-1", "a", 0.05, "g4dn.xlarge")
+    other = offer("us-west-2", "a", 0.3)
+    assert fleet_groups([l4_a, l4_b, t4, other, l4_a]) == [[l4_a, l4_b], [t4], [other], [l4_a]]
 
 
 def test_a_plan_lists_offers_of_one_price_by_score_with_the_score_on_each_line(aws) -> None:
