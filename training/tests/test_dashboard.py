@@ -858,8 +858,7 @@ def test_a_plan_launches_only_the_offers_shown(board, aws) -> None:
     aws.prices["us-west-2"] = [("g4dn.xlarge", "a", "0.5600"), ("g4dn.xlarge", "b", "0.1000")]
     board.confirm_launch(plan["plan_id"])
     board.work_once(timeout=1)
-    sent = json.loads(aws.operations("run-instances")[0][-1 - 4])
-    assert sent["SubnetId"] == "subnet-us-east-1a"
+    assert subnets(aws) == ["subnet-us-east-1a"]
 
 
 def test_a_plan_is_confirmed_once_and_expires(board, clock) -> None:
@@ -1169,7 +1168,17 @@ def test_every_try_of_a_relaunch_leaves_out_the_zone_of_the_reclaim(board, aws, 
     assert board.work_once(timeout=1)
     [job, failed] = board.jobs_view()["jobs"]
     assert job["state"] == "done", job["error"]
-    assert subnets(aws) == ["subnet-us-west-2b", "subnet-us-west-2c", "subnet-us-west-2b"]
+    # each try is one fleet request of the zones that are left
+    offered = [
+        [
+            each["SubnetId"]
+            for each in json.loads(call[call.index("--cli-input-json") + 1])[
+                "LaunchTemplateConfigs"
+            ][0]["Overrides"]
+        ]
+        for call in aws.operations("create-fleet")
+    ]
+    assert offered == [["subnet-us-west-2b", "subnet-us-west-2c"]] * 2
     left_out = "cloud-run: leaves out us-west-2a, the zone the run was reclaimed in"
     assert left_out in failed["lines"]
     assert left_out in job["lines"]

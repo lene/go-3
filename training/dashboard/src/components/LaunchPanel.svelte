@@ -294,8 +294,9 @@
       </p>
     {:else}
       <p class="muted">
-        The first offer is launched; if it fails, the next ones in order, at the same price or
-        lower. Confirming approves this launch of commit {plan.commit},
+        The offers of one region and GPU go in one request, in which AWS launches the one with
+        the most spare capacity at the lowest price; if none starts, the next ones in order, at
+        the same price or lower. Confirming approves this launch of commit {plan.commit},
         {plan.loop_args.join(" ")}, for {plan.hours} h and up to {plan.relaunches} relaunches
         after a spot reclaim.
       </p>

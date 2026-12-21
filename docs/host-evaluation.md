@@ -114,7 +114,12 @@ days. What helps:
   g6.4xlarge (0.174) are still cheaper per game than the T4, and are tried after the g6.xlarge;
 - saving the moves of the games that are being played, since 0.7.112: the next host goes on from
   them, so that a reclaim costs the start and the move being searched, 12 seconds at size 13 on
-  the T4, instead of up to a whole game.
+  the T4, instead of up to a whole game;
+- letting AWS choose among the L4 offers, since 0.7.115: one EC2 Fleet request for all of a
+  region's L4 offers, which launches the one with the most spare capacity at the lowest price.
+  On 2026-12-21 three run-instances failed in a row with `InsufficientInstanceCapacity` at
+  placement score 9, each AWS answer suggesting the zone that had just failed; AWS knows which
+  pools are free, the launcher learned it only by failing.
 
 ## Other providers
 
