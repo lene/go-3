@@ -71,15 +71,16 @@ export function chains(runs: readonly Run[]): Chain[] {
   });
 }
 
-/** The attempt column: the latest run's place in its chain of the most it can have; none for a
- * local run, which is not relaunched. */
+/** The runs column: the latest run's place in its chain of relaunches of the most it can have,
+ * "run 1 of 4", not to be taken for a promotion match's attempt; none for a local run, which is
+ * not relaunched. */
 export function attemptText(chain: Chain): string {
-  return chain.latest.relaunch ? `attempt ${chain.attempt} of ${chain.attempts}` : NONE;
+  return chain.latest.relaunch ? `run ${chain.attempt} of ${chain.attempts}` : NONE;
 }
 
-/** The attempt column of the earlier run at `index` of a chain, latest first. */
+/** The runs column of the earlier run at `index` of a chain, latest first. */
 export function earlierAttemptText(chain: Chain, index: number): string {
-  return `attempt ${chain.attempt - 1 - index}`;
+  return `run ${chain.attempt - 1 - index}`;
 }
 
 /** The chain under whose latest run `runId` is hidden, an earlier run of it; none if the run is

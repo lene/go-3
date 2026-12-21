@@ -147,8 +147,9 @@
       <Help panel="the runs list">
         <p>
           The cloud runs of the ledger and the local runs of runs/, newest first. A run that a
-          spot reclaim relaunched shows as one row of its latest run, "attempt n of m" of the most
-          its relaunches allow; "earlier" shows the runs before it. Of each kind and size, the two
+          spot reclaim relaunched shows as one row of its latest run, "run n of m" of the most its
+          relaunches allow (the attempts of a promotion match are in the run's details and the
+          generations); "earlier" shows the runs before it. Of each kind and size, the two
           latest such chains show, and the latest running or done one if neither of them is; a
           running or relaunching chain and the selected run always show, unless a filter leaves
           them out. "archived" holds the older ones; the ledger and runs/ keep every run, and

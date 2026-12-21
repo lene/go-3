@@ -25,15 +25,15 @@ function relaunchedTwice() {
 }
 
 describe("chains", () => {
-  it("shows a run relaunched twice as one chain of its latest run, attempt 3 of 3", () => {
+  it("shows a run relaunched twice as one chain of its latest run, run 3 of 3", () => {
     const [chain, other] = chains(relaunchedTwice());
     expect(chain.latest.run_id).toBe(THIRD);
     expect(chain.earlier.map((run) => run.run_id)).toEqual([SECOND, FIRST]);
     expect(chain.key).toBe(FIRST);
-    expect(attemptText(chain)).toBe("attempt 3 of 3");
+    expect(attemptText(chain)).toBe("run 3 of 3");
     expect(chain.earlier.map((_, index) => earlierAttemptText(chain, index))).toEqual([
-      "attempt 2",
-      "attempt 1",
+      "run 2",
+      "run 1",
     ]);
     expect(other.latest.run_id).toBe("20261210T140000Z-7-abcdef0");
     expect(other.earlier).toEqual([]);
@@ -50,12 +50,12 @@ describe("chains", () => {
 
   it("counts the relaunches used when the earlier runs are not listed", () => {
     const [chain] = chains([cloudRun({ relaunch: relaunch({ allowed: 3, used: 2, parent: "gone" }) })]);
-    expect([chain.earlier.length, attemptText(chain)]).toEqual([0, "attempt 3 of 4"]);
+    expect([chain.earlier.length, attemptText(chain)]).toEqual([0, "run 3 of 4"]);
   });
 
-  it("counts the relaunches the chain may still use in its attempts", () => {
+  it("counts the relaunches the chain may still use in its runs", () => {
     const [chain] = chains([cloudRun({ relaunch: relaunch({ allowed: 3, used: 0 }) })]);
-    expect(attemptText(chain)).toBe("attempt 1 of 4");
+    expect(attemptText(chain)).toBe("run 1 of 4");
   });
 
   it("links a chain by either end, and ignores links to runs not listed", () => {

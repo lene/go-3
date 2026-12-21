@@ -4,6 +4,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.117] - 2026-12-21
+
+### Fixed
+
+- `--max-rejections` counts all rejections of the candidate, also those of earlier runs, not
+  only the ones in a row of the current run; a run started past the limit plays one attempt.
+- The runs list's column of a relaunch chain is "runs", "run 1 of 4", instead of "attempt",
+  which read like the attempt of a promotion match.
+
 ## [0.7.116] - 2026-12-21
 
 ### Changed
@@ -442,6 +451,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.117]: https://github.com/lene/go-3/compare/0.7.116...0.7.117
 [0.7.116]: https://github.com/lene/go-3/compare/0.7.115...0.7.116
 [0.7.115]: https://github.com/lene/go-3/compare/0.7.114...0.7.115
 [0.7.114]: https://github.com/lene/go-3/compare/0.7.113...0.7.114
