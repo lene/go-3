@@ -20,6 +20,7 @@ from go3d_training.runs import (
     DEADLINE,
     DONE,
     EPOCHS,
+    EXCEEDED_REJECTIONS,
     FAILED,
     GAMES,
     LOCAL,
@@ -89,6 +90,9 @@ BOOT = [
     host_line("08:05:00", "promotion-loop"),
     "promotion-loop: pid 4242 started at 2026-12-10T08:05:01Z: --size 9 --promotions 1 --log x",
 ]
+
+
+REJECTED = 'candidate 30 was rejected 5 times in a row, last match: {"size": 5}'
 
 
 def log(*lines: str) -> str:
@@ -287,6 +291,15 @@ def test_the_last_line_of_the_host_is_the_outcome(lines, outcome):
     assert run.ended == datetime.strptime(lines[-1][:20], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
 
 
+def test_a_host_that_failed_because_the_loop_gave_up_exceeded_its_rejections():
+    rejected = f"promotion-loop: exceeded rejections: {REJECTED}"
+    failed = host_line("09:00:00", "failed: promotion-loop, exit code 1")
+    run = run_of(log(SELF_PLAY, rejected, failed), state=None)
+    assert run.outcome == EXCEEDED_REJECTIONS
+    assert not run.running
+    assert run.end_line == rejected
+
+
 def test_the_cost_of_an_ended_run_stops_at_its_last_line():
     run = run_of(
         log(host_line("09:00:00", "done: promotion-loop finished")), now=LAUNCHED + timedelta(1)
@@ -427,6 +440,9 @@ def local(lines: list[str], alive: bool):
         ("promotion-loop: 1 promoted, generation 1 is the latest", DONE),
         ("promotion-loop: error: training of candidate 1 failed with exit code 2", FAILED),
         ("promotion-loop: stopped by TERM: the next run goes on from here", STOPPED),
+        (f"promotion-loop: exceeded rejections: {REJECTED}", EXCEEDED_REJECTIONS),
+        # as a loop before 0.7.116 said it
+        (f"promotion-loop: error: {REJECTED}", EXCEEDED_REJECTIONS),
     ],
 )
 def test_the_last_line_of_a_local_run_is_its_outcome(last, outcome):

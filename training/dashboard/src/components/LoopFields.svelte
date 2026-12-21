@@ -21,6 +21,10 @@
     if (missing) values = startValues(options, values);
   });
 
+  // the fields outside the advanced options: the goal and how many rejections of one
+  // promotion the run allows before it gives up
+  const FRONT = [PROMOTIONS, "max_rejections"];
+
   // "max_rejections" as "max rejections"
   function label(option: LoopOption): string {
     return option.name.replaceAll("_", " ");
@@ -54,7 +58,7 @@
   </label>
 {/snippet}
 <div class="loop-fields">
-  {#each options.filter((option) => option.name === PROMOTIONS) as option (option.name)}
+  {#each options.filter((option) => FRONT.includes(option.name)) as option (option.name)}
     {@render numberField(option)}
   {/each}
 </div>
@@ -65,7 +69,7 @@
 >
   <summary>advanced options</summary>
   <div class="loop-fields">
-    {#each options.filter((option) => option.name !== PROMOTIONS) as option (option.name)}
+    {#each options.filter((option) => !FRONT.includes(option.name)) as option (option.name)}
       {@render numberField(option)}
     {/each}
   </div>

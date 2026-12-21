@@ -4,6 +4,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.116] - 2026-12-21
+
+### Changed
+
+- A run gives up after 5 rejections in a row of one promotion by default, not 3, and the launch
+  and local forms show the "max rejections" field next to the promotions instead of in the
+  folded advanced options.
+- A run that gives up after its rejections ends with the outcome "exceeded rejections" in the
+  dashboard instead of "failed", also for the runs of earlier loops.
+
 ## [0.7.115] - 2026-12-21
 
 ### Changed
@@ -432,6 +442,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.116]: https://github.com/lene/go-3/compare/0.7.115...0.7.116
 [0.7.115]: https://github.com/lene/go-3/compare/0.7.114...0.7.115
 [0.7.114]: https://github.com/lene/go-3/compare/0.7.113...0.7.114
 [0.7.113]: https://github.com/lene/go-3/compare/0.7.112...0.7.113
