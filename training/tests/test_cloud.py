@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from go3d_training import cloud as cloud_module
 from go3d_training import runs
 from go3d_training.cloud import (
     ACTIVE_STATES,
@@ -1347,6 +1348,26 @@ def test_the_ledger_keeps_the_offer_that_aws_chose_in_place_of_the_group(aws, ca
     [entry] = ledger_entries(aws)
     assert entry == chosen
     assert "cloud-run: AWS chose g6.xlarge in us-west-2b" in capsys.readouterr().out
+
+
+def test_a_failed_record_of_the_chosen_offer_keeps_the_host_and_the_higher_reservation(
+    aws, capsys, monkeypatch
+) -> None:
+    three_zones(aws)
+
+    def failing(*args: Any) -> None:
+        raise CloudError("aws s3api put-object: SlowDown")
+
+    monkeypatch.setattr(cloud_module, "_record_chosen", failing)
+    run(aws, *launch_args())
+    # the host has its termination schedule and is not terminated
+    assert len(aws.operations("create-schedule")) == 1
+    assert not aws.operations("terminate-instances")
+    [entry] = ledger_entries(aws)
+    assert entry["availability_zone"] == "us-west-2b"
+    output = capsys.readouterr().out
+    assert "the ledger keeps the group's higher reservation: aws s3api put-object" in output
+    assert f"launched {INSTANCE}" in output
 
 
 def test_a_fleet_request_without_capacity_moves_on_to_the_next_group(aws, capsys) -> None:

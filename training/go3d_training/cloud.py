@@ -1201,14 +1201,20 @@ def start_host(
         group = [(offer, reserve(offer, options)) for offer in offers]
         where = "; ".join(offer.describe() for offer in offers)
         try:
-            offer, instance_id = _launch_group(options, aws, plan, run, (index, group))
+            offer, instance_id, chosen = _launch_group(options, aws, plan, run, (index, group))
             _schedule_or_terminate(options, aws, (plan, run), offer.region, instance_id, out)
         except LaunchFailed as failure:
             attempts.append(f"{where} in {offers[0].region}: {failure}")
             out(f"{PROGRAM}: launch failed: {attempts[-1]}")
             continue
-        if len(offers) > 1:
+        if chosen is not None:
             out(f"{PROGRAM}: AWS chose {offer.describe()}")
+            # only now that the host has its termination schedule: a failure here leaves the
+            # group's reservation, which is at least the chosen one, and no host without an end
+            try:
+                _record_chosen(aws, plan, run, chosen)
+            except CloudError as error:
+                out(f"{PROGRAM}: the ledger keeps the group's higher reservation: {error}")
         for line in launched_text(instance_id, offer.region, plan.bucket, run_id, deadline):
             out(line)
         return instance_id
@@ -1221,10 +1227,11 @@ def _launch_group(
     plan: Plan,
     run: Run,
     attempt: tuple[int, Sequence[tuple[Offer, Reservation]]],
-) -> tuple[Offer, str]:
+) -> tuple[Offer, str, dict[str, Any] | None]:
     """Record the reservation of a group of offers, the highest of them, launch one host on
-    any of them with a fleet request and return the offer AWS chose and the instance id. The
-    ledger then gets the chosen offer's reservation instead."""
+    any of them with a fleet request and return the offer AWS chose, the instance id and, for a
+    group of more than one offer, the chosen offer's ledger entry, which `start_host` puts in
+    place of the group's once the host has its termination schedule."""
     index, group = attempt
     first, region = group[0][0], group[0][0].region
     tags = _tags(options, run.run_id)
@@ -1258,9 +1265,8 @@ def _launch_group(
     offer, reservation = next(
         ((o, r) for o, r in group if (o.spec.name, o.subnet) == picked), group[0]
     )
-    if len(group) > 1:
-        _record_chosen(aws, plan, run, _ledger_entry(run, offer, reservation, options))
-    return offer, str(instance_ids[0])
+    chosen_entry = _ledger_entry(run, offer, reservation, options) if len(group) > 1 else None
+    return offer, str(instance_ids[0]), chosen_entry
 
 
 def create_launch_template(
