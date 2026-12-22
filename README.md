@@ -197,6 +197,11 @@ liberties of an opponent's stone. If there are multiple stones with an equal num
 will choose among those which are closest to the center ("on the inside"). And if multiple of those 
 remain, it will prefer those positions that give itself more liberties.
 
+#### Trained models
+An AlphaZero engine learns to play each board size by self-play on cloud GPU hosts. How to train
+a size and judge its generations: [`docs/training-guide.md`](docs/training-guide.md); the commands
+and options: [`docs/development.md`](docs/development.md).
+
 # Development notes
 
 ## Installing `sbt`

@@ -148,7 +148,7 @@
         <strong>Spot bid</strong>: the most a host may cost per hour, its spot max price; without
         one, the max price is the offer's price times the price factor.
         <strong>GPU</strong>: only hosts with this GPU, for the launch and its relaunches;
-        without one, the cheapest host per game up to size 9 and per hour above. Each GPU shows
+        without one, the cheapest host per game. Each GPU shows
         its cheapest price and best placement score of the last spot survey.
       </li>
       <li>

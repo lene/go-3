@@ -826,7 +826,8 @@ their latest runs, the chains that always show too, after the archive is chosen;
 across the polls until the page is reloaded. With no chain left the list says "no run matches",
 and with only archived ones left, how many are archived. A row is labelled with the run's start
 (UTC), size and commit, the run id on hover, and shows its kind, outcome
-(booting, running, done, stopped, reclaimed, failed or deadline), the step it is at (the loop's
+(booting, running, done, stopped, reclaimed, failed, deadline or exceeded rejections), the step
+it is at (the loop's
 last step line), the games of that step (from `N of M games played` and a resumed self-play's
 `playing N of M games, K recorded already`; the epochs of a training), the elapsed time, the
 cost so far (elapsed hours times the max
