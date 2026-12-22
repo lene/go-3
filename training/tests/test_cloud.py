@@ -2068,7 +2068,8 @@ def test_bootstrap_pulls_the_state_after_the_generations_and_pushes_it_at_the_en
     # the small store first, the generations promoted but not published yet included
     assert pushes(calls) == [
         f"aws s3 sync --delete {region} --exclude * --include [0-9]*/* --include candidates/* "
-        f"--include rejected/* --include matches.jsonl {hidden} {work}/models/5/ {STATE}/models/",
+        f"--include rejected/* --include matches.jsonl --include tests.jsonl {hidden} "
+        f"{work}/models/5/ {STATE}/models/",
         f"aws s3 sync --delete {region} {hidden} {work}/selfplay/5/ {STATE}/selfplay/",
     ]
     # the state goes up before the last line of the log

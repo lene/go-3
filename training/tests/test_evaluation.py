@@ -250,6 +250,23 @@ def test_the_local_store_and_the_bucket_give_the_generations(models: Path) -> No
     assert [row["generation"] for row in sizes[7]["generations"]] == [0]
 
 
+def test_the_bot_series_of_a_host_in_the_cloud_state_shows_with_the_local_tests(
+    models: Path,
+) -> None:
+    fake_model(models, 0)
+    local = a_test_line(0, {"strategy": "random"}, 5)
+    write_lines(log_of_tests(models, SIZE), [local])
+    aws = BucketAws()
+    aws.objects[f"s3://{BUCKET}/5/1/model.onnx"] = "model"
+    hosts = [a_test_line(1, {"strategy": bot}, 9) for bot in series.BOTS]
+    state = f"s3://{BUCKET}/training/state/5/models/tests.jsonl"
+    # a line in both logs counts once
+    aws.objects[state] = "".join(json.dumps(line) + "\n" for line in [local, *hosts])
+    size = Generations(models, lambda: bucket_of(aws)).view()["sizes"][0]
+    assert [row["bot_win_rate"] for row in size["generations"]] == [0.5, 0.9]
+    assert len(size["tests"]) == 1 + len(series.BOTS)
+
+
 def test_every_training_size_is_listed_with_where_its_generation_zero_is(models: Path) -> None:
     fake_model(models, 0, size=11)
     sizes = {
@@ -263,6 +280,18 @@ def test_every_training_size_is_listed_with_where_its_generation_zero_is(models:
     assert sizes[13]["generation_zero"] == {"local": False, "bucket": False}
     # a size without any generation has an empty panel, no error
     assert (sizes[13]["generations"], sizes[13]["bots"], sizes[13]["tests"]) == ([], [], [])
+
+
+def test_the_state_test_log_is_read_from_the_bucket_and_empty_without_it(models: Path) -> None:
+    aws = BucketAws()
+    aws.objects[f"s3://{BUCKET}/training/state/5/models/tests.jsonl"] = "a line\n"
+    assert Generations(models, lambda: bucket_of(aws)).state_tests(5) == "a line\n"
+    assert Generations(models, lambda: bucket_of(aws)).state_tests(7) == ""
+
+    def unreadable() -> Bucket:
+        raise CloudError("no credentials")
+
+    assert Generations(models, unreadable).state_tests(5) == ""
 
 
 def test_without_the_bucket_it_is_not_known_whether_it_has_generation_zero(models: Path) -> None:
@@ -381,6 +410,16 @@ def test_the_series_queues_a_test_match_per_bot_of_the_offered_generation_once(
     }
     # started again while they are under way, it queues none
     assert matches.start_series(SIZE)["jobs"] == []
+
+
+def test_the_series_leaves_out_the_bots_that_a_host_played(models, runs) -> None:
+    fake_model(models, 0)
+    fake_model(models, 1)
+    played = json.dumps(a_test_line(1, {"strategy": series.BOTS[0]}, 9)) + "\n"
+    states = {SIZE: played}
+    matches = matches_of(models, runs, state_tests=lambda size: states.get(size, ""))
+    requests = [job["request"] for job in matches.start_series(SIZE)["jobs"]]
+    assert [r["opponent"]["strategy"] for r in requests] == list(series.BOTS[1:])
 
 
 def test_the_series_is_refused_where_none_is_offered(models, runs) -> None:

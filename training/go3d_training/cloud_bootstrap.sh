@@ -75,6 +75,8 @@ STOP_REQUESTED=$WORK/stop-requested
 MODELS=$CHECKOUT/models/$SIZE
 RECORDS=$CHECKOUT/selfplay/$SIZE
 MATCH_LOG=matches.jsonl
+# the test log, of the bot series that --bot-series plays: in the state, which the pull brings back
+TEST_LOG=tests.jsonl
 STATE_URI=s3://$BUCKET/training/state/$SIZE
 # there once the state is pulled: before that, a push with --delete would empty the state
 STATE_PULLED=$WORK/state-pulled
@@ -145,16 +147,16 @@ mirror() {
 }
 
 # mirrors the store's part that is not published yet (a generation promoted but not published,
-# candidates, rejected candidates, the match log), then the larger records, to the state. Hidden
-# files and directories are partial: a record being written, the staging directory of training.
-# A failed push is logged, and the next one catches up.
+# candidates, rejected candidates, the match and test logs), then the larger records, to the
+# state. Hidden files and directories are partial: a record being written, the staging directory
+# of training. A failed push is logged, and the next one catches up.
 push_state() {
   local hidden=(--exclude '.*' --exclude '*/.*') bucket_copies=() generation
   if [ ! -e "$STATE_PULLED" ]; then return 0; fi
   while read -r generation; do bucket_copies+=(--exclude "$generation/*"); done <"$PUBLISHED"
   mirror "$MODELS/" "$STATE_URI/models/" --exclude '*' --include '[0-9]*/*' \
-    --include 'candidates/*' --include 'rejected/*' --include "$MATCH_LOG" "${bucket_copies[@]}" \
-    "${hidden[@]}" ||
+    --include 'candidates/*' --include 'rejected/*' --include "$MATCH_LOG" --include "$TEST_LOG" \
+    "${bucket_copies[@]}" "${hidden[@]}" ||
     log "the push of the store to $STATE_URI/models/ failed"
   mirror "$RECORDS/" "$STATE_URI/selfplay/" "${hidden[@]}" ||
     log "the push of the records to $STATE_URI/selfplay/ failed"

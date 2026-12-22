@@ -4,6 +4,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.119] - 2026-12-22
+
+### Added
+
+- `docs/training-guide.md`: how to train a board size with the training dashboard, launch,
+  queue, follow, relaunch and resume a run, the outcomes, the budget and judging strength, with
+  the success signal of 0.8.0 as checked from the published match logs. The README links it.
+
+### Fixed
+
+- The bot series that a cloud host plays with `--bot-series` was lost with the host: its test log
+  now goes into the size's state in the bucket with every push, the next host pulls it back, and
+  the dashboard's generations panel and charts show its lines with the local ones. A local loop
+  never pulls that log over the local test log.
+- The launch form's help said the cheapest host is chosen per hour above size 9; it is chosen
+  per game for every size since 0.7.118. The reference lists the outcome "exceeded rejections".
+
 ## [0.7.118] - 2026-12-21
 
 ### Changed
@@ -462,6 +479,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.119]: https://github.com/lene/go-3/compare/0.7.118...0.7.119
 [0.7.118]: https://github.com/lene/go-3/compare/0.7.117...0.7.118
 [0.7.117]: https://github.com/lene/go-3/compare/0.7.116...0.7.117
 [0.7.116]: https://github.com/lene/go-3/compare/0.7.115...0.7.116

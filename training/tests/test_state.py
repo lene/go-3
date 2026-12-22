@@ -166,6 +166,19 @@ def test_a_local_run_after_a_cloud_run_resumes_its_records_and_generations(s3, t
     assert said == ["state: 2 self-play records, 1 interrupted matches"]
 
 
+def test_the_pull_keeps_this_machines_test_log_and_the_push_leaves_the_hosts(s3, tmp_path) -> None:
+    cloud_run_left(s3)
+    s3.objects[f"{STATE}/models/tests.jsonl"] = "the host's bot series\n"
+    local = tmp_path / "models" / "5" / "tests.jsonl"
+    local.parent.mkdir(parents=True)
+    local.write_text("this machine's test matches\n")
+    sync = state_sync(s3, tmp_path)
+    sync.pull(lambda line: None)
+    sync.push(lambda line: None)
+    assert local.read_text() == "this machine's test matches\n"
+    assert s3.objects[f"{STATE}/models/tests.jsonl"] == "the host's bot series\n"
+
+
 def test_a_new_size_finds_no_state_runs_and_pushes(s3, tmp_path) -> None:
     sync = state_sync(s3, tmp_path)
     sync.pull(lambda line: None)

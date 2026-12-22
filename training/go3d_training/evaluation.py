@@ -54,7 +54,14 @@ from go3d_training.launches import (
     run_job,
 )
 from go3d_training.records import BLACK_SYMBOL, WHITE_SYMBOL
-from go3d_training.sources import Bucket, DashboardError, iso, state_match_log_key, utc_now
+from go3d_training.sources import (
+    Bucket,
+    DashboardError,
+    iso,
+    state_match_log_key,
+    state_test_log_key,
+    utc_now,
+)
 from go3d_training.store import (
     MATCH_LOG_FILE_NAME,
     METRICS_FILE_NAME,
@@ -157,6 +164,15 @@ def merged_matches(*logs: str) -> list[dict[str, Any]]:
                 (line.get("generation"), line.get("attempt"), line.get("finished")), line
             )
     return sorted(seen.values(), key=lambda line: str(line.get("finished")))
+
+
+def merged_tests(*logs: str) -> list[dict[str, Any]]:
+    """The test lines of this machine's test log and a host's in the cloud state, each once."""
+    found: list[dict[str, Any]] = []
+    for log in logs:
+        # ponytail: a scan per line, fine for test logs of a few hundred lines
+        found += [line for line in jsonl(log) if line not in found]
+    return found
 
 
 def opponent_player(opponent: Any) -> str | None:
@@ -341,22 +357,23 @@ class Generations:
 
         def remote_of(
             size: int,
-        ) -> tuple[dict[int, StoredGeneration] | None, list[str], str | None]:
+        ) -> tuple[dict[int, StoredGeneration] | None, list[str], str, str | None]:
             if bucket is None:
-                return None, [], None
+                return None, [], "", None
             try:
                 return *self._bucket(bucket, size), None
             except cloud.CloudError as failure:
-                return None, [], str(failure)
+                return None, [], "", str(failure)
 
         # the sizes' bucket reads at once: each AWS CLI call takes about a second
         with ThreadPoolExecutor(len(TRAINING_SIZES)) as pool:
             remotes = list(pool.map(remote_of, TRAINING_SIZES))
         sizes = []
-        for size, (remote, remote_logs, problem) in zip(TRAINING_SIZES, remotes, strict=True):
+        for size, remote_of_size in zip(TRAINING_SIZES, remotes, strict=True):
+            remote, remote_logs, remote_tests, problem = remote_of_size
             error = problem or error
             matches = merged_matches(_read(match_log_path(self.models, size)), *remote_logs)
-            tests = jsonl(_read(test_log_path(self.models, size)))
+            tests = merged_tests(_read(test_log_path(self.models, size)), remote_tests)
             view = size_view(size, self.local(size), remote, matches, tests)
             sizes.append({**view, "generation_zero": self.generation_zero(size, remote)})
         return {"sizes": sizes, "bucket_error": error}
@@ -398,9 +415,11 @@ class Generations:
             self.komis[path] = (modified, komi)
         return komi
 
-    def _bucket(self, bucket: Bucket, size: int) -> tuple[dict[int, StoredGeneration], list[str]]:
-        """The generations of a size in the bucket, and its match log there and in the cloud
-        state."""
+    def _bucket(
+        self, bucket: Bucket, size: int
+    ) -> tuple[dict[int, StoredGeneration], list[str], str]:
+        """The generations of a size in the bucket, its match log there and in the cloud state,
+        and the test log of the state."""
         keys = bucket.listing(f"{size}/")
         found = {}
         for key in keys:
@@ -410,7 +429,16 @@ class Generations:
                 text = bucket.read(metrics_key, keys) if metrics_key in keys else None
                 found[int(parts[1])] = StoredGeneration(_object(text or ""))
         published = bucket.read(f"{size}/{MATCH_LOG_FILE_NAME}") or ""
-        return found, [published, bucket.read(state_match_log_key(size)) or ""]
+        state_logs = [bucket.read(state_match_log_key(size)) or ""]
+        return found, [published, *state_logs], bucket.read(state_test_log_key(size)) or ""
+
+    def state_tests(self, size: int) -> str:
+        """The test log of a size's cloud state, empty if the bucket cannot be read: then the
+        view has no host's lines either."""
+        try:
+            return self.bucket().read(state_test_log_key(size)) or ""
+        except cloud.CloudError:
+            return ""
 
 
 def _read(path: Path) -> str:
@@ -514,9 +542,12 @@ class TestMatches:
         parallel: int = loop.DEFAULT_PARALLEL,
         jvm: Sequence[str] | None = None,
         clock: Callable[[], datetime] | None = None,
+        state_tests: Callable[[int], str] = lambda size: "",
     ) -> None:
         self.models = models
         self.runs = runs
+        # the test log of a size's cloud state, which a host's bot series writes to
+        self.state_tests = state_tests
         self.repository = repository
         self.sbt = sbt
         self.device = device
@@ -611,7 +642,8 @@ class TestMatches:
         test match per bot that the generation has not played and that is not queued or running
         for it. Only the user starts it, since the games load the machine."""
         size = _whole(size_text, "size", min(TRAINING_SIZES), max(TRAINING_SIZES))
-        tests = jsonl(_read(test_log_path(self.models, size)))
+        # with a host's bot series, as the panel that offers it has them
+        tests = merged_tests(_read(test_log_path(self.models, size)), self.state_tests(size))
         generation = series.offer(tests, promoted_generations(self.models, size))
         if generation is None:
             raise DashboardError(f"no bot series is offered for size {size}")
