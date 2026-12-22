@@ -14,6 +14,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 
 ### Fixed
 
+- The bot series that a cloud host plays with `--bot-series` was lost with the host: its test log
+  now goes into the size's state in the bucket with every push, the next host pulls it back, and
+  the dashboard's generations panel and charts show its lines with the local ones. A local loop
+  never pulls that log over the local test log.
 - The launch form's help said the cheapest host is chosen per hour above size 9; it is chosen
   per game for every size since 0.7.118. The reference lists the outcome "exceeded rejections".
 

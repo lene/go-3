@@ -10,7 +10,8 @@ run goes on from a cloud run of its size and the other way round:
   and fails before anything is written to the store if neither the local one, the published one
   nor the state's continues the others: the match log only grows, so the longest is the latest
   if every other is its start. Then it syncs the published generations (`<size>/<g>/`) into the
-  store, the state's records and store over the local ones, and keeps the longest match log. A
+  store, the state's records and store over the local ones but the test log (a host's bot series,
+  which the dashboard reads from the state), and keeps the longest match log. A
   sync that fails ends the pull, after what the syncs before it wrote: the match log is written
   last, and a rerun pulls again;
 - the push mirrors the store's unpublished part (`[0-9]*/`, `candidates/`, `rejected/` and the
@@ -34,6 +35,8 @@ from typing import Protocol
 
 STATE_PREFIX = "training/state"
 MATCH_LOG = "matches.jsonl"
+# the test log: a host's in the state is never pulled over this machine's, nor pushed over it
+TEST_LOG = "tests.jsonl"
 # a candidate's record of the games of its match that finished (go3d.engine.MatchProgress)
 PROGRESS_FILE = "match-progress.jsonl"
 QUIET = "--only-show-errors"
@@ -171,7 +174,8 @@ class StateSync:
         only_generations = ("--exclude", "*", "--include", GENERATIONS)
         self._sync(f"{self.published_uri}/", f"{self.store}/", *only_generations)
         self._sync(f"{self.state_uri}/selfplay/", f"{self.size_records}/")
-        self._sync(f"{self.state_uri}/models/", f"{self.store}/", "--exclude", MATCH_LOG)
+        state_store = ("--exclude", MATCH_LOG, "--exclude", TEST_LOG)
+        self._sync(f"{self.state_uri}/models/", f"{self.store}/", *state_store)
         if latest is not None and latest != logs[str(local_log)]:
             local_log.write_text(latest)
         self.pulled, self.published = True, published

@@ -95,7 +95,8 @@ higher max rejections, so that further batches are played for it, or with more g
 ## Reclaims, relaunches and resuming
 
 A host saves the size's state to the bucket (`training/state/<size>/`: self-play records,
-candidates, matches in progress, promoted generations not yet published) every 5 minutes, on a
+candidates, matches in progress, promoted generations not yet published, the bot series' test
+log) every 5 minutes, on a
 spot interruption notice (2 minutes ahead), 3 minutes before its deadline and when it ends.
 Games in progress are saved move by move, and a resumed match or self-play batch goes on from
 their saved moves.
@@ -133,8 +134,9 @@ The rules: [Training dashboard](development.md#training-dashboard) (Relaunches) 
 - **Bot series**: 10 games at 100 simulations against each of three fixed bots, the measure the
   win-rate chart uses. The Generations panel offers "play bot series" for the newest local
   generation that has not played it; it plays on this machine. A cloud run with `--bot-series` in
-  its other options plays it on the host for the size's latest generation and after each
-  promotion; its results stay in the host's log for now and do not reach the charts.
+  its other options plays it on the host, first for the size's latest generation if it has not
+  played it, then after each promotion. Its results reach the charts through the size's state in
+  the bucket.
 
 ## Local and cloud
 

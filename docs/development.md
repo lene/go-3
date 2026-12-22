@@ -735,7 +735,8 @@ A spot host can be reclaimed at any time, so the host mirrors the loop's unpubli
 `s3://<bucket>/training/state/<size>/`: `selfplay/` holds the size's self-play records of every
 generation (training reads those of the parent and the grandparent), `models/` a generation
 promoted but not published yet (which the next publish of the size uploads; those the host pulled
-from `<size>/` stay out), the candidates, the rejected candidates and the match log. A resumed
+from `<size>/` stay out), the candidates, the rejected candidates, the match log and the test log
+of the bot series (`--bot-series`, below), which the next host pulls back. A resumed
 self-play prints `playing N of M games, K recorded already` first, and then, like a resumed match,
 `N unfinished games go on from their saved moves` if there are any. `<size>/` keeps only the
 published generations and match log. The push is two `aws s3 sync --delete` calls, the store first, then
@@ -1007,10 +1008,13 @@ played the whole series won 90% of its games against every bot (`SATURATION`), t
 no more and is not offered for later generations; a test match can still be started by hand. The
 panel charts, per size, the rating (Elo: 400 points apart is 10 to 1 odds, generation 0 at 0), the
 final loss (policy plus value loss on held-out games after the last epoch) and the win rate
-against the bots, over the generations. A cloud host plays the series after each promotion with
-`promotion-loop --bot-series`, which a launch passes in its other options; its lines stay in the
-host's test log, and the dashboard does not read them from the bucket. A local run started from
-the dashboard refuses `--bot-series`.
+against the bots, over the generations. A cloud host plays the series with `promotion-loop
+--bot-series`, which a launch passes in its other options: first for the size's latest promoted
+generation if it has not played every bot, then after each promotion. Its lines go into the
+host's test log, which the host keeps in the size's state (`training/state/<size>/models/
+tests.jsonl`); the panel and the charts take them in with this machine's test log, each line
+once. A local loop never pulls that log over this machine's, nor pushes over it. A local run
+started from the dashboard refuses `--bot-series`.
 
 Test matches run one at a time, in a worker of their own, with the output of their processes in
 `runs/tests/<job id>.log`, whose last lines the page shows. A stop sends TERM to the process group

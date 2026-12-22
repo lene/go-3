@@ -250,6 +250,23 @@ def test_the_local_store_and_the_bucket_give_the_generations(models: Path) -> No
     assert [row["generation"] for row in sizes[7]["generations"]] == [0]
 
 
+def test_the_bot_series_of_a_host_in_the_cloud_state_shows_with_the_local_tests(
+    models: Path,
+) -> None:
+    fake_model(models, 0)
+    local = a_test_line(0, {"strategy": "random"}, 5)
+    write_lines(log_of_tests(models, SIZE), [local])
+    aws = BucketAws()
+    aws.objects[f"s3://{BUCKET}/5/1/model.onnx"] = "model"
+    hosts = [a_test_line(1, {"strategy": bot}, 9) for bot in series.BOTS]
+    state = f"s3://{BUCKET}/training/state/5/models/tests.jsonl"
+    # a line in both logs counts once
+    aws.objects[state] = "".join(json.dumps(line) + "\n" for line in [local, *hosts])
+    size = Generations(models, lambda: bucket_of(aws)).view()["sizes"][0]
+    assert [row["bot_win_rate"] for row in size["generations"]] == [0.5, 0.9]
+    assert len(size["tests"]) == 1 + len(series.BOTS)
+
+
 def test_every_training_size_is_listed_with_where_its_generation_zero_is(models: Path) -> None:
     fake_model(models, 0, size=11)
     sizes = {
