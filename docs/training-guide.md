@@ -158,3 +158,8 @@ generation beat its parent, with more wins than the threshold, and no generation
 | 9 | 1 to 9 | 56 of 100 |
 | 11 | 1 | 95 of 100 |
 | 13 | 1 | 74 of 100 |
+
+The latest generation of size 7, 24, played a full game on the staging API (the Lambda at
+0.7.118) through `BotClient` on 2026-12-22: `--strategy model:24 --simulations 100` as Black
+against `--strategy maximizeOwnLiberties` as White, at the generation's komi of -0.5. The game
+ended normally on the server, with the model as Black ahead 180 to 129 in area.
