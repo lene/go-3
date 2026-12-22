@@ -3,13 +3,15 @@
 Written on 2026-12-20 for story 22 (#265). It answers four questions: is there a better GPU for
 the training on AWS, a better provider than AWS, a reason to use WandB, and a reason to build our
 own machine image? Prices are those of that day in USD, without tax, and change; the sources are
-at the end. The L4 was tested the same day, and sizes up to 9 prefer it since 0.7.111.
+at the end. The L4 was tested the same day; sizes up to 9 prefer it since 0.7.111, every size
+since 0.7.118. Cost per promoted generation and games at a time were measured up to 2026-12-22.
 
 ## Recommendations
 
 | Question | Recommendation |
 |---|---|
-| GPU | Up to size 9 the L4 (g6) in Paris, with the T4 (g4dn) when none is free: it plays 2.9 times as fast for 1.5 times the price. Larger sizes stay on the T4 until a game survives a reclaim |
+| GPU | The L4 (g6) in Paris for every size, with the T4 (g4dn) when none is free: it plays 2.9 times as fast for 1.5 times the price, and a promoted generation of size 9 costs about a sixth (below) |
+| Games at a time | 32 (`--parallel`, the default) on the L4: 64 plays no more games per hour |
 | Provider | Stay on AWS spot. Only Vast.ai has similar prices, on machines that should not get our AWS access |
 | WandB | No. The dashboard already shows what it would, and it adds an account and a secret key on every host |
 | Own machine image | No. It saves about 2.5 minutes per start, 0.15 USD in this month so far, and can cost up to 3.75 USD a month to store |
@@ -121,6 +123,40 @@ days. What helps:
   placement score 9, each AWS answer suggesting the zone that had just failed; AWS knows which
   pools are free, the launcher learned it only by failing.
 
+### Cost per promoted generation
+
+Every cloud run up to 2026-12-22, from the dashboard's runs list: the cost as settled or shown,
+the hours, and the generations each run promoted.
+
+| Size | GPU | Runs | Hours | Cost | Promotions | USD per promotion | Hours per promotion |
+|---|---|---|---|---|---|---|---|
+| 7 | T4 | 18 | 103.8 | 9.68 USD | 21 | 0.46 | 4.9 |
+| 7 | L4 | 3 | 1.5 | 0.24 USD | 3 | 0.08 | 0.5 |
+| 9 | T4 | 34 | 175.4 | 16.01 USD | 3 | 5.34 | 58.5 |
+| 9 | L4 | 3 | 19.9 | 4.08 USD | 5 | 0.82 | 4.0 |
+| 11 | L4 | 5 | 13.1 | 2.22 USD | 1 | 2.22 | 13.1 |
+| 13 | L4 | 1 | 15.0 | 2.75 USD | 1 | 2.75 | 15.0 |
+
+The T4 rows include the runs before 0.7.112, which lost the games being played at each reclaim,
+and size 9 on the T4 lost most of its 34 runs that way; the L4 rows are few runs. The difference
+is still large: on the L4 a promoted generation of size 9 cost a sixth and took a fifteenth of
+the time. The T4 runs of sizes 11 (25.5 h, 2.32 USD) and 13 (23.5 h, 2.50 USD) promoted none.
+
+### Games at a time
+
+The L4's GPU was busy about half of the time at `--parallel` 32, so size 11 ran one self-play
+batch at 32 and one at 64 on a g6.2xlarge in Paris (2026-12-21 and 22):
+
+| `--parallel` | A game | Games per hour | GPU load |
+|---|---|---|---|
+| 32 | about 50 min | 38 | about 55% |
+| 64 | about 100 min | 38 | about 55% |
+
+Twice the games at a time made each game take twice as long: the GPU is not what limits it, and
+the 8 vCPUs that run the searches are the likely limit. 32 stays the default. The run at 64 was
+reclaimed once, which the next run took up from the saved moves, and was stopped once the
+first fresh games had ended.
+
 ## Other providers
 
 The T4 in Paris at 0.079 USD/h is the one to beat.
@@ -202,8 +238,8 @@ Each needs the user's decision; the tests cost money.
    bucket (454 MB, 7 days) and the next ones of the commit take it instead of building it for
    97 s. The transfer from Frankfurt to Paris, 0.02 USD per GB, costs about 0.009 USD per start,
    more than the 97 s of a host at 0.12 USD/h (0.003 USD): the gain is the time, not the money.
-3. **Games at a time:** `--parallel` 32 against 64 on the L4, whose GPU was idle half of the time,
-   as one size 11 run with a batch each (started 2026-12-21).
+3. **Games at a time:** done, 64 plays no more games per hour than 32 on the L4
+   ([Games at a time](#games-at-a-time)); 32 stays the default.
 4. **Look again** when the T4 in Paris costs more than 0.12 USD/h for a week, since other regions
    are then as cheap.
 

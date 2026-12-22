@@ -4,6 +4,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.7.120] - 2026-12-22
+
+### Added
+
+- `docs/host-evaluation.md`: the cost per promoted generation of every size on the T4 and the L4
+  (a generation of size 9 cost a sixth on the L4), and `--parallel` 64 against 32 on the L4: 64
+  plays no more games per hour, so 32 stays the default. The recommendations name the L4 for
+  every size.
+
 ## [0.7.119] - 2026-12-22
 
 ### Added
@@ -479,6 +488,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.7.120]: https://github.com/lene/go-3/compare/0.7.119...0.7.120
 [0.7.119]: https://github.com/lene/go-3/compare/0.7.118...0.7.119
 [0.7.118]: https://github.com/lene/go-3/compare/0.7.117...0.7.118
 [0.7.117]: https://github.com/lene/go-3/compare/0.7.116...0.7.117
