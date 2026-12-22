@@ -19,9 +19,9 @@ GPUs and what they cost: [host-evaluation.md](host-evaluation.md).
 - Relaunches and queued launches start only while a dashboard runs: keep one running for as long
   as a run should be relaunched after a reclaim or a queued launch should start.
 - Sizes 5, 7, 9, 11 and 13 can be trained. A size needs its generation 0 in the model bucket
-  before its first launch: "create generation 0" in the "Launches and generation 0" panel exports
-  and publishes it. Another size is a change to the code, not to a setting
-  ([Training (Python)](development.md#training-python)).
+  before its first launch: "create generation 0" in the Generations panel exports and publishes
+  it, and the "Launches and generation 0" list follows the job. Another size is a change to the
+  code, not to a setting ([Training (Python)](development.md#training-python)).
 
 ## Launch a run
 
@@ -74,8 +74,10 @@ it. Queued launches of one size start in the order you confirmed them.
   while it runs.
 - **Generations**: each size's promoted generations, their matches, ratings and charts.
 - **Status page**: a public read-only page with each size's run, its latest generation and the
-  month's spend, updated every minute by the hosts and the dashboard (Terraform output
-  `status_page_url`; [Public training status](development.md#public-training-status)).
+  month's spend (Terraform output `status_page_url`). It reloads every minute; a host updates
+  its size every 5 minutes and at its end, the dashboard a local run's size and the month when
+  they change, at least every 10 minutes
+  ([Public training status](development.md#public-training-status)).
 
 ## Outcomes and what to do
 
@@ -96,18 +98,19 @@ higher max rejections, so that further batches are played for it, or with more g
 
 A host saves the size's state to the bucket (`training/state/<size>/`: self-play records,
 candidates, matches in progress, promoted generations not yet published, the bot series' test
-log) every 5 minutes, on a
-spot interruption notice (2 minutes ahead), 3 minutes before its deadline and when it ends.
-Games in progress are saved move by move, and a resumed match or self-play batch goes on from
-their saved moves.
+log) every 5 minutes, on a spot interruption notice (2 minutes ahead), 3 minutes before its
+deadline and when it ends. Games in progress are saved move by move, and a resumed match or
+self-play batch goes on from their saved moves. An interrupted training of a candidate starts
+over (about 30 minutes on size 9).
 
 - **Reclaim**: the dashboard relaunches the run with the hours and promotions that are left of the
   chain, its commit, its loop options and its bid, in another zone if one is usable. Without
   capacity it tries again every 20 minutes, 9 times at most. A chain with under half an hour or
   no promotion left is not relaunched.
 - **Resume after a deadline, a stop, a failure or exceeded rejections**: launch the same size
-  again. Every launch of a size goes on from the size's state and its published generations, so
-  nothing is played twice. A host that died without a notice loses at most the last 5 minutes.
+  again. Every launch of a size goes on from the size's state and its published generations. A
+  host that died without a notice loses at most the last 5 minutes of its games, or the training
+  under way.
 
 The rules: [Training dashboard](development.md#training-dashboard) (Relaunches) and
 [Cloud training](development.md#cloud-training).
@@ -115,28 +118,37 @@ The rules: [Training dashboard](development.md#training-dashboard) (Relaunches) 
 ## Budget
 
 - Each launch reserves its hours plus 10 minutes, times its max price plus about 0.016 USD an
-  hour for the disk and the public address. The run is settled at its real cost when it ends.
+  hour for the disk and the public address. Once its end is final (its last log line, or 20
+  minutes after its deadline), the run is settled at its elapsed time at the max price plus that
+  overhead: at least its bill, since AWS bills the spot price up to the max price.
 - The per-run limit (10 USD by default) and the monthly limit are SSM parameters. "Cloud budget
   this month" shows the month's settled and reserved cost and sets the monthly limit.
 - Every reservation and settlement is a line in the ledger, `training/ledger/<yyyy-mm>.jsonl` in
   the model bucket, so the month's cost has no billing lag.
-- "Spot prices" lists the cheapest price and best placement score per GPU of the last survey.
+- "Spot prices" lists the cheapest offers of the last survey, each with its region, zone, host
+  type, price and placement score; the launch form's GPU select shows each GPU's cheapest price
+  and best score.
 
 ## Judge strength
 
 - **Promotion**: a candidate is promoted when it wins more than the threshold (55) of its match
   games (100) against its parent. The run detail and the Generations panel show every match.
-- **Charts** (Generations panel, per size): the rating (Elo, generation 0 at 0), the final
-  training loss and the win rate against the bots, over the generations.
+- **Charts** (Generations panel, per size): the rating (Elo, generation 0 at 0), the final loss
+  (policy plus value loss on held-out games after the last epoch) and the win rate against the
+  bots (every test match against a bot, the bot series' among them), over the generations.
 - **Test matches** ("Test match" panel): a local generation against bots or another local
   generation, on the engine, or on a game server for up to 10 games that you can replay in the
   3D client ([Test matches](development.md#test-matches)).
-- **Bot series**: 10 games at 100 simulations against each of three fixed bots, the measure the
-  win-rate chart uses. The Generations panel offers "play bot series" for the newest local
-  generation that has not played it; it plays on this machine. A cloud run with `--bot-series` in
-  its other options plays it on the host, first for the size's latest generation if it has not
-  played it, then after each promotion. Its results reach the charts through the size's state in
-  the bucket.
+- **Bot series**: 10 games at 100 simulations against each of three fixed bots. The Generations
+  panel offers "play bot series" for the newest local generation that has not played every bot,
+  unless the newest generation that played the whole series won 90% against every bot; it plays
+  on this machine. A cloud
+  run with `--bot-series` in its other options plays it on the host, first for the size's latest
+  generation if it has not played it, then after each promotion. Its results reach the charts
+  and the offer through the size's state in the bucket. A host does not see the series played
+  on this machine, so it plays again those of the latest generation.
+- **Model bots**: `BotClient --strategy model:<g>` plays only a game at the komi its model was
+  made at (the Generations panel shows it) and refuses any other ([Engine](development.md#engine)).
 
 ## Local and cloud
 
@@ -148,8 +160,9 @@ Generations panel instead.
 
 ## Success signal of 0.8.0
 
-Checked on 2026-12-22 from the published match logs (`<size>/matches.jsonl`): every promoted
-generation beat its parent, with more wins than the threshold, and no generation is missing.
+Checked at 0.7.118 on 2026-12-22 from the published match logs (`<size>/matches.jsonl`): every
+promoted generation beat its parent, with more wins than the threshold, and no generation is
+missing.
 
 | Size | Promoted generations | Fewest wins of a promotion |
 |---|---|---|

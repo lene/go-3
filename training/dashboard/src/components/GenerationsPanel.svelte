@@ -117,8 +117,9 @@
       3 to 1 against generation 0, and a bot's rating is on the same scale. The final loss is the
       policy loss plus the value loss on held-out games after the last epoch of training: lower
       is a better fit to those games, not necessarily a stronger player. The win rate is against
-      the bots of the bot series, which plays on this machine only when you start it; once a
-      generation wins 90% of its games against every bot, it tells no more and is not offered.
+      the bots, mostly those of the bot series, which plays on this machine when you start it and
+      on a cloud host launched with --bot-series; once a generation wins 90% of its games against
+      every bot, it tells no more and is not offered.
     </p>
   </Help>
   {#if error}<p class="error">{error}</p>{/if}

@@ -148,9 +148,8 @@ mirror() {
 
 # mirrors the store's part that is not published yet (a generation promoted but not published,
 # candidates, rejected candidates, the match and test logs), then the larger records, to the
-# state. Hidden
-# files and directories are partial: a record being written, the staging directory of training.
-# A failed push is logged, and the next one catches up.
+# state. Hidden files and directories are partial: a record being written, the staging directory
+# of training. A failed push is logged, and the next one catches up.
 push_state() {
   local hidden=(--exclude '.*' --exclude '*/.*') bucket_copies=() generation
   if [ ! -e "$STATE_PULLED" ]; then return 0; fi

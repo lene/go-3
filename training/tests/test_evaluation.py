@@ -282,6 +282,18 @@ def test_every_training_size_is_listed_with_where_its_generation_zero_is(models:
     assert (sizes[13]["generations"], sizes[13]["bots"], sizes[13]["tests"]) == ([], [], [])
 
 
+def test_the_state_test_log_is_read_from_the_bucket_and_empty_without_it(models: Path) -> None:
+    aws = BucketAws()
+    aws.objects[f"s3://{BUCKET}/training/state/5/models/tests.jsonl"] = "a line\n"
+    assert Generations(models, lambda: bucket_of(aws)).state_tests(5) == "a line\n"
+    assert Generations(models, lambda: bucket_of(aws)).state_tests(7) == ""
+
+    def unreadable() -> Bucket:
+        raise CloudError("no credentials")
+
+    assert Generations(models, unreadable).state_tests(5) == ""
+
+
 def test_without_the_bucket_it_is_not_known_whether_it_has_generation_zero(models: Path) -> None:
     def unreadable() -> Bucket:
         raise CloudError("no credentials")
@@ -398,6 +410,16 @@ def test_the_series_queues_a_test_match_per_bot_of_the_offered_generation_once(
     }
     # started again while they are under way, it queues none
     assert matches.start_series(SIZE)["jobs"] == []
+
+
+def test_the_series_leaves_out_the_bots_that_a_host_played(models, runs) -> None:
+    fake_model(models, 0)
+    fake_model(models, 1)
+    played = json.dumps(a_test_line(1, {"strategy": series.BOTS[0]}, 9)) + "\n"
+    states = {SIZE: played}
+    matches = matches_of(models, runs, state_tests=lambda size: states.get(size, ""))
+    requests = [job["request"] for job in matches.start_series(SIZE)["jobs"]]
+    assert [r["opponent"]["strategy"] for r in requests] == list(series.BOTS[1:])
 
 
 def test_the_series_is_refused_where_none_is_offered(models, runs) -> None:

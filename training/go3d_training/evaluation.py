@@ -432,6 +432,14 @@ class Generations:
         state_logs = [bucket.read(state_match_log_key(size)) or ""]
         return found, [published, *state_logs], bucket.read(state_test_log_key(size)) or ""
 
+    def state_tests(self, size: int) -> str:
+        """The test log of a size's cloud state, empty if the bucket cannot be read: then the
+        view has no host's lines either."""
+        try:
+            return self.bucket().read(state_test_log_key(size)) or ""
+        except cloud.CloudError:
+            return ""
+
 
 def _read(path: Path) -> str:
     try:
@@ -534,9 +542,12 @@ class TestMatches:
         parallel: int = loop.DEFAULT_PARALLEL,
         jvm: Sequence[str] | None = None,
         clock: Callable[[], datetime] | None = None,
+        state_tests: Callable[[int], str] = lambda size: "",
     ) -> None:
         self.models = models
         self.runs = runs
+        # the test log of a size's cloud state, which a host's bot series writes to
+        self.state_tests = state_tests
         self.repository = repository
         self.sbt = sbt
         self.device = device
@@ -631,7 +642,8 @@ class TestMatches:
         test match per bot that the generation has not played and that is not queued or running
         for it. Only the user starts it, since the games load the machine."""
         size = _whole(size_text, "size", min(TRAINING_SIZES), max(TRAINING_SIZES))
-        tests = jsonl(_read(test_log_path(self.models, size)))
+        # with a host's bot series, as the panel that offers it has them
+        tests = merged_tests(_read(test_log_path(self.models, size)), self.state_tests(size))
         generation = series.offer(tests, promoted_generations(self.models, size))
         if generation is None:
             raise DashboardError(f"no bot series is offered for size {size}")

@@ -1,7 +1,8 @@
 """The state of a size in the model bucket, pulled and pushed by a loop on this machine.
 
 A cloud host keeps the loop's unpublished state (self-play records, candidates, rejected
-candidates, a generation promoted but not published yet, the match log) in
+candidates, a generation promoted but not published yet, the match log, the test log of its bot
+series) in
 `s3://<bucket>/training/state/<size>/` (`cloud_bootstrap.sh`, `pull_state` and `push_state`).
 A local loop with `--bucket` does the same, with the host's layout and rules, so that a local
 run goes on from a cloud run of its size and the other way round:

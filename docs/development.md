@@ -828,8 +828,8 @@ across the polls until the page is reloaded. With no chain left the list says "n
 and with only archived ones left, how many are archived. A row is labelled with the run's start
 (UTC), size and commit, the run id on hover, and shows its kind, outcome
 (booting, running, done, stopped, reclaimed, failed, deadline or exceeded rejections), the step
-it is at (the loop's
-last step line), the games of that step (from `N of M games played` and a resumed self-play's
+it is at (the loop's last step line), the games of that step (from `N of M games played` and a
+resumed self-play's
 `playing N of M games, K recorded already`; the epochs of a training), the elapsed time, the
 cost so far (elapsed hours times the max
 price plus the overhead of the ledger entry, not the spot price at the launch, since AWS bills each
@@ -1012,9 +1012,10 @@ against the bots, over the generations. A cloud host plays the series with `prom
 --bot-series`, which a launch passes in its other options: first for the size's latest promoted
 generation if it has not played every bot, then after each promotion. Its lines go into the
 host's test log, which the host keeps in the size's state (`training/state/<size>/models/
-tests.jsonl`); the panel and the charts take them in with this machine's test log, each line
-once. A local loop never pulls that log over this machine's, nor pushes over it. A local run
-started from the dashboard refuses `--bot-series`.
+tests.jsonl`); the panel, its offer and the charts take them in with this machine's test log,
+each line once. A local loop never pulls that log over this machine's, nor pushes over it, and a
+host never sees this machine's: it plays again a series that this machine played for the latest
+generation. A local run started from the dashboard refuses `--bot-series`.
 
 Test matches run one at a time, in a worker of their own, with the output of their processes in
 `runs/tests/<job id>.log`, whose last lines the page shows. A stop sends TERM to the process group

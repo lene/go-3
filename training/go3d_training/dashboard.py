@@ -320,6 +320,7 @@ class Dashboard:
             config.device,
             config.parallel,
             clock=clock,
+            state_tests=self.generations.state_tests,
         )
         self.generation_zero = GenerationZero(
             config.models,

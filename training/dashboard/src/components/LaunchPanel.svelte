@@ -148,8 +148,8 @@
         <strong>Spot bid</strong>: the most a host may cost per hour, its spot max price; without
         one, the max price is the offer's price times the price factor.
         <strong>GPU</strong>: only hosts with this GPU, for the launch and its relaunches;
-        without one, the cheapest host per game. Each GPU shows
-        its cheapest price and best placement score of the last spot survey.
+        without one, the cheapest host per game. Each GPU shows its cheapest price and best
+        placement score of the last spot survey.
       </li>
       <li>
         A launch of a size goes on from its state (<code>training/state/&lt;size&gt;/</code>)
