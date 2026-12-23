@@ -177,14 +177,14 @@ class LambdaHandler(service: Option[GameService], coldStart: AtomicBoolean)
     val resp = new APIGatewayProxyResponseEvent()
     resp.setStatusCode(302)
     resp.setBody("")
-    resp.setHeaders(Map("Location" -> url).asJava)
+    resp.setHeaders(Map("Location" -> url, LambdaHandler.NoSniff).asJava)
     resp
 
   private def jsonResponse(statusCode: Int, body: String): APIGatewayProxyResponseEvent =
     val resp = new APIGatewayProxyResponseEvent()
     resp.setStatusCode(statusCode)
     resp.setBody(body)
-    resp.setHeaders(Map("Content-Type" -> "application/json").asJava)
+    resp.setHeaders(Map("Content-Type" -> "application/json", LambdaHandler.NoSniff).asJava)
     resp
 
   /** The URL-decoded path segments; none for a malformed path, which then matches no route. */
@@ -204,6 +204,9 @@ class LambdaHandler(service: Option[GameService], coldStart: AtomicBoolean)
 object LambdaHandler:
   /** The `route` of the access line of a request that matches no route. */
   val UnmatchedRoute = "unmatched"
+
+  /** The header of every response that keeps a browser from guessing another content type. */
+  private val NoSniff = "X-Content-Type-Options" -> "nosniff"
 
   /** Whether no handler in this JVM has been invoked yet. */
   private val ColdStart = AtomicBoolean(true)

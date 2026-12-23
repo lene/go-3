@@ -20,7 +20,7 @@ object GameId:
   def unapply(str: String): Option[String] = Some(str).filter(IdGenerator.isValidId)
 
 object ColorVar:
-  def unapply(str: String): Option[Color] = Color(str.head).toOption
+  def unapply(str: String): Option[Color] = str.headOption.flatMap(Color(_).toOption)
 
 /** The http4s server of the API on `port`, listening on the address `host`. */
 case class GoHttpService(port: Int, host: String) extends LazyLogging:
@@ -53,7 +53,9 @@ case class GoHttpService(port: Int, host: String) extends LazyLogging:
     case GET -> Root / "health" => Ok(1)
   }
 
+  // the header goes on every response, that of an unknown path included, as on the Lambda's
   private[http4s] val httpApp = accessLogged(Router("/" -> goService).orNotFound)
+    .map(_.putHeaders("X-Content-Type-Options" -> "nosniff"))
 
   def server: Resource[IO, org.http4s.server.Server] =
     (Port.fromInt(port), Host.fromString(host)) match

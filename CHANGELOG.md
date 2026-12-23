@@ -4,6 +4,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.8.1] - 2026-12-23
+
+### Fixed
+
+- `/register/<game id>/` with an empty color answered 500 on the http4s server; it is a 404 now, as
+  on the Lambda (#309).
+- A request to the http4s server with an `X-Forwarded-For` header of commas only answered 500 on
+  every path; the header is ignored now.
+- Every response of both servers' routes carries `X-Content-Type-Options: nosniff`, which the ZAP
+  scan found missing (#309).
+
 ## [0.8.0] - 2026-12-22
 
 The AlphaZero engine trains: milestone 0.8.0 (#12) is complete. Every promoted generation of sizes
@@ -507,6 +518,7 @@ No change since 0.7.120 but the version.
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.8.1]: https://github.com/lene/go-3/compare/0.8.0...0.8.1
 [0.8.0]: https://github.com/lene/go-3/compare/0.7.120...0.8.0
 [0.7.120]: https://github.com/lene/go-3/compare/0.7.119...0.7.120
 [0.7.119]: https://github.com/lene/go-3/compare/0.7.118...0.7.119
