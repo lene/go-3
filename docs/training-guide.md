@@ -176,3 +176,8 @@ The latest generation of size 7, 24, played a full game on the staging API (the 
 0.7.118) through `BotClient` on 2026-12-22: `--strategy model:24 --simulations 100` as Black
 against `--strategy maximizeOwnLiberties` as White, at the generation's komi of -0.5. The game
 ended normally on the server, with the model as Black ahead 180 to 129 in area.
+
+Again for the release on 2026-12-23, with the staging Lambda at the server code of 0.8.0 (master
+at 0.7.120, which differs from 0.8.0 only in its version) and the model loaded from the bucket
+(`--model-store s3://<bucket>`): the same players and settings, game `yz6u0m`, ended normally
+after 342 moves, with the model as Black ahead 179 to 145.
