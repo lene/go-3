@@ -11,7 +11,7 @@ import org.http4s.{HttpApp, Request}
   */
 def clientIp(request: Request[IO]): String =
   val headers = request.headers.headers.map(h => h.name.toString.toLowerCase -> h.value).toMap
-  headers.get("x-forwarded-for").map(_.split(",").head.trim)
+  headers.get("x-forwarded-for").flatMap(_.split(",").headOption).map(_.trim)
     .orElse(headers.get("x-real-ip"))
     .getOrElse(request.remoteAddr.map(_.toString).getOrElse(AccessLog.UnknownIp))
 

@@ -129,7 +129,7 @@ class TestHostileInput:
 
   @Test def testHostileClientAddressHeadersDoNotFailANewGame(): Unit =
     for
-      value <- All
+      value <- "," :: All
       name <- List("X-Forwarded-For", "X-Real-IP")
     do
       val response = run("/new/3", Headers((name, value)))
