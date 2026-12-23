@@ -12,7 +12,7 @@ import go3d.server.{
 }
 import io.circe.parser.decode
 import org.http4s.{Headers, MediaType, Method, Request, Response, Status, Uri}
-import org.junit.jupiter.api.{Assertions, BeforeEach, Disabled, Test}
+import org.junit.jupiter.api.{Assertions, BeforeEach, Test}
 
 /** Hostile path segments, komi queries and headers (issue #99) against the http4s routes: each one
   * answers a client error, never a server error, and a JSON body carries the input as text only.
@@ -67,21 +67,19 @@ class TestHostileInput:
   private def authentication(value: String): Headers = Headers(("Authentication", value))
 
   /** Every path parameter of every http4s path in `docs/openapi.json`, the others valid, with
-    * Black's token: the empty color is left to [[testEmptyColorIsRejected]].
+    * Black's token.
     */
   @Test def testHostilePathParameterIsRejected(): Unit =
     val (gameId, black) = startedGame()
     for
       open <- openPaths(Http4sRouter.Name, validParameters(gameId))
       value <- valuesFor(open.parameter)
-      if open.parameter != "color" || value.nonEmpty
     do
       val path = open.path(percentEncoded(value))
       val response = assertRejected(path, authentication(s"Bearer $black"), value)
       val routed = !(response.status == Status.NotFound && bodyOf(response) == NotRoutedBody)
       open.assertDocumented(response.status.code, routed, shown(path))
 
-  @Disabled("ColorVar in GoHttpService.scala takes the head of an empty segment and throws")
   @Test def testEmptyColorIsRejected(): Unit =
     Assertions.assertEquals(
       Status.NotFound,

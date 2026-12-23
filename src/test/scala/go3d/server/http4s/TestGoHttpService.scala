@@ -66,6 +66,12 @@ class TestGoHttpService extends LazyLogging:
     val expectedBody = "1"
     Assertions.assertTrue(check(actual, Status.Ok, Some(expectedBody)))
 
+  @Test def testResponsesForbidContentSniffing(): Unit =
+    for path <- List("/health", "/openGames", "/nonexistent") do
+      val headers = runRequest(path).unsafeRunSync().headers.headers
+      val values = headers.filter(_.name.toString == "X-Content-Type-Options").map(_.value)
+      Assertions.assertEquals(List("nosniff"), values, path)
+
   @Test def testNew(): Unit =
     createGameWithId()
 

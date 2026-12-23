@@ -115,6 +115,10 @@ class TestLambdaHandler:
     val resp = handler.handleRequest(request("/health"), null)
     Assertions.assertEquals("application/json", resp.getHeaders.get("Content-Type"))
 
+  @Test def testResponsesForbidContentSniffing(): Unit =
+    for path <- List("/health", "/nonexistent") do
+      Assertions.assertEquals("nosniff", call(path).getHeaders.get("X-Content-Type-Options"), path)
+
   @Test def testStatusNotFoundWithoutDynamoDB(): Unit =
     val resp = handler.handleRequest(request(StatusPath), null)
     Assertions.assertEquals(404, resp.getStatusCode)
@@ -552,6 +556,7 @@ class TestLambdaHandler:
     val resp = call(archivedPath(gameId))
     Assertions.assertEquals(302, resp.getStatusCode)
     Assertions.assertTrue(resp.getHeaders.get("Location").contains(gameId))
+    Assertions.assertEquals("nosniff", resp.getHeaders.get("X-Content-Type-Options"))
 
   @Test def testArchivedRunningGameReturns404(): Unit =
     val (gameId, _, _) = startedGame()
