@@ -4,6 +4,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.8.0] - 2026-12-22
+
+The AlphaZero engine trains: milestone 0.8.0 (#12) is complete. Every promoted generation of sizes
+5, 7, 9, 11 and 13 beat its predecessor, and the latest plays a full game on the server through
+`BotClient`. Since 0.7.0:
+
+- **Engine** (`engine/`): a neural network over ONNX Runtime with a search, self-play, promotion
+  matches and test matches; `BotClient --strategy model:<g>` plays a generation, at its komi.
+- **Training** (`training/`): training, export and the promotion loop in Python, locally or on
+  AWS spot GPU hosts (L4 and T4, by cost per game), which save their state and games in progress
+  to the bucket and go on from them after a reclaim.
+- **Training dashboard**: launches, queues, relaunches and stops runs, keeps the run and month
+  limits, follows their logs, and shows each size's generations with ratings, training metrics,
+  test matches and the bot series; a public status page.
+- **Docs**: `docs/training-guide.md` for operators, `docs/host-evaluation.md` for the choice of
+  hosts.
+
+No change since 0.7.120 but the version.
+
 ## [0.7.120] - 2026-12-22
 
 ### Added
@@ -488,6 +507,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.8.0]: https://github.com/lene/go-3/compare/0.7.120...0.8.0
 [0.7.120]: https://github.com/lene/go-3/compare/0.7.119...0.7.120
 [0.7.119]: https://github.com/lene/go-3/compare/0.7.118...0.7.119
 [0.7.118]: https://github.com/lene/go-3/compare/0.7.117...0.7.118
