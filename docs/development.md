@@ -214,7 +214,9 @@ uv run train-generation --size 5 --generation 1   # writes ../models/5/candidate
 
 Options: `--models DIR` (default `../models`), `--records DIR` (default `../selfplay`),
 `--window N` (default 2), `--epochs N` (default 10), `--batch-size N` (default 256),
-`--learning-rate X` (default 0.001, AdamW with weight decay 1e-4), `--seed N` (default 0) and
+`--learning-rate X` (AdamW with weight decay 1e-4; default 0.0001 on size 9, else 0.001),
+`--policy-head flat|convolutional` (default convolutional on size 9, else the parent's; see The
+recipe of a size below), `--seed N` (default 0) and
 `--device cuda|cpu` (default cuda, the CPU when CUDA is not available). Each move of a record is
 a sample, trained under a random one of the cube's 48 symmetries; the loss is the policy
 cross-entropy against the search's visit shares plus the value's mean squared error. Each epoch
@@ -246,6 +248,40 @@ the `model.onnx`), a checkpoint that is not the network of the
 none of `g - 1`, a record that is not valid, or an existing candidate or promoted generation `g`
 writes nothing and exits with code 2. The candidate only becomes generation `g` in
 `models/<size>/g/` once it beats `g - 1` in a promotion match (see Promotion below).
+
+#### The recipe of a size
+
+The flat policy head has weights of its own for every pair of a point and an action; the
+convolutional one makes each point's logit from that point's features, with the same weights
+everywhere, so what it learns at one point holds for all. A candidate whose recipe has another kind
+of head than its parent starts from the parent's weights and a new head. `RECIPES` in `train.py`
+holds the sizes with settings of their own, which is size 9: with the usual recipe its policy was
+still uniform after 9 generations, and candidate 10 was rejected 8 times.
+
+`bakeoff.py` compares recipes on the records of a generation. It trains each of its `VARIANTS` from
+that generation with two seeds, measures all of them on the same 160 games, which no training has
+seen, and gives the gain over a network that knows nothing with a bootstrap interval over the games:
+
+```bash
+cd training
+uv run python -m go3d_training.bakeoff --size 9 --parent 9 --cache <dir> --out <dir>/results.json
+```
+
+On the 1696 games of generation 9 (8 GB laptop GPU, 15 to 25 minutes per variant and seed; the
+cache keeps the samples on disk), measured before size 9 had its own recipe, the last row, which is
+its variant `default` now:
+
+| Recipe | Policy gain | Value gain |
+|---|---|---|
+| learning rate 1e-3, flat head | -0.002 [-0.006, 0.003] | 0.010 [-0.036, 0.054] |
+| learning rate 1e-4, flat head | 0.076 [0.072, 0.080] | 0.018 [-0.025, 0.062] |
+| learning rate 1e-3, convolutional head | 0.093 [0.089, 0.096] | 0.010 [-0.036, 0.055] |
+| learning rate 1e-4, convolutional head | 0.088 [0.084, 0.091] | 0.027 [-0.017, 0.070] |
+
+A weight of 0.25 for the value loss and a third head that predicts each point's owner gained nothing
+worth having and are not in the code. The network of the last row (seed 1) won 93 of 100 games
+against generation 9 at 200 simulations. The match was played with that recipe only, so it does not
+say how much either part of it adds, and no recipe has a value gain that is clearly above 0.
 
 ### Engine
 
@@ -473,7 +509,9 @@ rejections" (the error line of a loop before 0.7.116 too); it stops with an erro
 step that fails.
 
 Options: `--selfplay-games N` (default 200 per batch: keep it the same across runs, the batches
-are counted by it), `--match-games N` (default 100), `--threshold N` (default 55),
+are counted by it), `--match-games N` (default 100), `--threshold N` (default 55; from
+the second attempt on, a match has twice the games and the threshold: an equal player wins more than
+55 of 100 games in 14% of the matches, more than 110 of 200 in 7%),
 `--simulations N` (default 200, for self-play and the match), `--parallel N` (games at the same
 time in the JVM, default 32; 1 to reproduce a run on the CPU), `--device cuda|cpu` (default
 cuda), `--models DIR` (default `../models`), `--records DIR` (default `../selfplay`),

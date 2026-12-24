@@ -17,7 +17,7 @@ import sys
 import time
 import uuid
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -42,7 +42,7 @@ from go3d_training.export import (
     model_metadata,
     write_model,
 )
-from go3d_training.network import PolicyValueNetwork
+from go3d_training.network import CONVOLUTIONAL, POLICY_HEADS, PolicyValueNetwork, adapted
 from go3d_training.records import (
     Record,
     RecordError,
@@ -84,6 +84,20 @@ class TrainingError(Exception):
 
 
 @dataclass(frozen=True)
+class Recipe:
+    """The training settings that a size may have of its own."""
+
+    learning_rate: float = DEFAULT_LEARNING_RATE
+    policy_head: str | None = None  # None: the parent's
+
+
+# With the usual recipe the policy of size 9 was still uniform after 9 generations, and candidate
+# 10 was rejected 8 times. On the same games this one learned a policy, and its candidate won 93 of
+# 100 games against generation 9 (`bakeoff.py`). It is not tested on the other sizes.
+RECIPES = {9: Recipe(learning_rate=1e-4, policy_head=CONVOLUTIONAL)}
+
+
+@dataclass(frozen=True)
 class TrainingOptions:
     size: int
     generation: int
@@ -92,7 +106,8 @@ class TrainingOptions:
     window: int = DEFAULT_WINDOW
     epochs: int = DEFAULT_EPOCHS
     batch_size: int = DEFAULT_BATCH_SIZE
-    learning_rate: float = DEFAULT_LEARNING_RATE
+    learning_rate: float | None = None  # None, as for the policy head: the size's
+    policy_head: str | None = None
     validation_share: float = DEFAULT_VALIDATION_SHARE
     sample_share: float = DEFAULT_SAMPLE_SHARE
     komi_step: int = DEFAULT_KOMI_STEP
@@ -103,6 +118,14 @@ class TrainingOptions:
     @property
     def parent(self) -> int:
         return self.generation - 1
+
+    @property
+    def recipe(self) -> Recipe:
+        """The recipe of the size, with the settings that the options name in place of its own."""
+        usual = RECIPES.get(self.size, Recipe())
+        return Recipe(
+            self.learning_rate or usual.learning_rate, self.policy_head or usual.policy_head
+        )
 
     @property
     def record_generations(self) -> list[int]:
@@ -162,6 +185,7 @@ class TrainingMetrics:
     patience: int
     best_epoch: int
     batch_size: int
+    policy_head: str
     learning_rate: float
     weight_decay: float
     seed: int
@@ -207,7 +231,7 @@ def fit(
     rng = np.random.default_rng(options.seed)
     network.to(device)
     optimizer = torch.optim.AdamW(
-        network.parameters(), lr=options.learning_rate, weight_decay=WEIGHT_DECAY
+        network.parameters(), lr=options.recipe.learning_rate, weight_decay=WEIGHT_DECAY
     )
     history: list[EpochLosses] = []
     best: tuple[float, int, dict[str, torch.Tensor]] | None = None
@@ -343,6 +367,13 @@ def _check_same_network(
             raise TrainingError(f"{names} are not the same network: {message}")
 
 
+def successor(parent: PolicyValueNetwork, options: TrainingOptions) -> PolicyValueNetwork:
+    """The network to train: the parent's weights, with a new policy head from the seed if the
+    recipe has another kind than the parent."""
+    head = options.recipe.policy_head or parent.config.policy_head
+    return adapted(parent, replace(parent.config, policy_head=head), options.seed)
+
+
 def _records(options: TrainingOptions) -> list[Record]:
     """The records of the generations of `options`; those of the parent must be among them."""
     records = load_records(options.records, options.size, options.record_generations)
@@ -392,7 +423,8 @@ def train_generation(options: TrainingOptions) -> Path:
     or a RecordError leaves the model store as it was."""
     started = time.monotonic()
     _check_free(options)
-    network, old_komi = _parent(options)
+    parent, old_komi = _parent(options)
+    network = successor(parent, options)
     data = _training_data(options, old_komi)
     device = resolve_device(options.device)
     held_out = data.validation
@@ -415,7 +447,8 @@ def train_generation(options: TrainingOptions) -> Path:
         patience=options.patience,
         best_epoch=best_epoch,
         batch_size=options.batch_size,
-        learning_rate=options.learning_rate,
+        policy_head=network.config.policy_head,
+        learning_rate=options.recipe.learning_rate,
         weight_decay=WEIGHT_DECAY,
         seed=options.seed,
         device=device.type,
@@ -500,7 +533,15 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--epochs", type=_positive_int, default=DEFAULT_EPOCHS)
     parser.add_argument("--batch-size", type=_positive_int, default=DEFAULT_BATCH_SIZE)
-    parser.add_argument("--learning-rate", type=_positive_float, default=DEFAULT_LEARNING_RATE)
+    parser.add_argument(
+        "--learning-rate", type=_positive_float, help="default: 0.0001 on size 9, else 0.001"
+    )
+    parser.add_argument(
+        "--policy-head",
+        choices=POLICY_HEADS,
+        help="default: convolutional on size 9, else the parent's; another kind than the "
+        "parent's starts from new weights",
+    )
     parser.add_argument(
         "--validation-share",
         type=_held_out_share,

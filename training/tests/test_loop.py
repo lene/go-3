@@ -251,14 +251,20 @@ def test_other_sizes_are_refused_naming_the_sizes(capsys):
 
 
 def test_match_command_has_the_attempt_as_seed_and_resumes_its_games(options):
-    run = command(MatchStep(1, 3), options)
+    run = command(MatchStep(1, 1), options)
     assert run.cwd == options.repository
     expected = (
         "engine/runMain go3d.engine.Match --size 5 --generation 1 --games 4 --threshold 2 "
-        f"--seed 3 --simulations 200 --parallel 32 --model-store {options.models.resolve()} "
+        f"--seed 1 --simulations 200 --parallel 32 --model-store {options.models.resolve()} "
         "--device cpu --resume"
     )
     assert run.args == ["sbt", expected]
+
+
+@pytest.mark.parametrize("attempt", [2, 3])
+def test_a_match_after_a_rejection_has_twice_the_games_and_the_threshold(options, attempt):
+    [arguments] = command(MatchStep(1, attempt), options).args[1:]
+    assert f"--games 8 --threshold 4 --seed {attempt} " in arguments
 
 
 def test_publish_command_runs_publish_models_on_the_store(options):

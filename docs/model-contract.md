@@ -88,7 +88,8 @@ these defaults, with no shape, komi or seed of its own: 6 blocks of 64 channels,
 none in the bucket.
 
 Next to `model.onnx`, `model.pt` is the PyTorch checkpoint that training goes on from: a dict
-with `config` (`size`, `blocks`, `channels`) and `state_dict`, the weights and batch-norm
+with `config` (`size`, `blocks`, `channels` and, since 0.8.4, `policy_head`: `flat`, as before, or
+`convolutional`; the ONNX model's inputs and outputs are the same) and `state_dict`, the weights and batch-norm
 statistics. `<store>/<s>/<g>/` holds only promoted generations. `uv run train-generation --size
 5 --generation g` writes a candidate for generation `g` to `<store>/<s>/candidates/<g>/`, with
 `model.onnx` (its `generation` is `g`, its `komi` the candidate's), `model.pt` and
@@ -103,7 +104,7 @@ statistics. `<store>/<s>/<g>/` holds only promoted generations. `uv run train-ge
 | `records`, `validation_records` | how many records, and how many of them were held out of training |
 | `samples`, `validation_samples` | the samples (one per move) of the training records and of the held-out ones |
 | `epochs`, `sample_share`, `patience`, `best_epoch` | the most epochs, the share of the training samples each trains on, the epochs without a lower held-out total loss after which training stops (0: never), and the epoch whose weights are kept: the lowest held-out total loss, the last without held-out records; `losses` has one entry per epoch trained |
-| `batch_size`, `learning_rate`, `weight_decay`, `seed`, `device` | the training settings |
+| `batch_size`, `policy_head`, `learning_rate`, `weight_decay`, `seed`, `device` | the training settings; `policy_head` is missing before 0.8.4 (`flat`) |
 | `uniform_policy`, `value_baseline` | the losses on the held-out samples of a network that knows nothing: a policy that finds every empty point and the pass equally likely, and the best constant value; null without held-out records, missing before 0.8.3. The policy gain and the value gain are these less the kept epoch's `validation_policy` and `validation_value` |
 | `losses` | per epoch: `{"epoch", "policy", "value", "total"}`, means over the samples trained on, and `validation_policy`, `validation_value`, `validation_total` over the held-out samples (null without) |
 | `duration_seconds` | the wall-clock time of the run |

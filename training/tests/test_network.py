@@ -1,8 +1,10 @@
+import numpy as np
 import pytest
 import torch
 
 from go3d_training.encoding import INPUT_PLANES
-from go3d_training.network import NetworkConfig, build_network
+from go3d_training.network import CONVOLUTIONAL, NetworkConfig, adapted, build_network
+from go3d_training.symmetry import SYMMETRIES
 
 BATCH = 3
 
@@ -61,3 +63,34 @@ def test_building_does_not_change_the_global_generator():
 def test_bad_config(size, blocks, channels):
     with pytest.raises(ValueError):
         NetworkConfig(size, blocks, channels)
+
+
+def test_the_convolutional_policy_head_treats_every_point_alike():
+    """Its logits under a symmetry of the features are the logits under that symmetry: so the
+    points are in the order of the actions, too."""
+    head = build_network(NetworkConfig(5, 1, 8, policy_head=CONVOLUTIONAL), seed=0).policy_head
+    features = torch.rand(2, 8, 5, 5, 5, generator=torch.Generator().manual_seed(1))
+    symmetry = SYMMETRIES[13]
+    with torch.no_grad():
+        logits = head(features).numpy()
+        moved = head(torch.from_numpy(symmetry.planes(features.numpy()))).numpy()
+    assert logits.shape == (2, 126)
+    np.testing.assert_allclose(moved, symmetry.policy(logits, 5), atol=1e-5)
+
+
+def test_an_adapted_network_keeps_the_weights_of_the_parts_it_shares():
+    parent = build_network(NetworkConfig(5, 1, 8), seed=0)
+    child = adapted(parent, NetworkConfig(5, 1, 8, policy_head=CONVOLUTIONAL), seed=1)
+    boards = random_boards(5)
+    with torch.no_grad():
+        policy, value = child(boards)
+        assert torch.equal(value, parent(boards)[1])
+        assert not torch.equal(policy, parent(boards)[0])
+    same = adapted(parent, parent.config, seed=1)
+    with torch.no_grad():
+        assert torch.equal(same(boards)[0], parent(boards)[0])
+
+
+def test_an_unknown_policy_head_is_refused():
+    with pytest.raises(ValueError, match="policy_head"):
+        NetworkConfig(5, policy_head="round")
