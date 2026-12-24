@@ -954,8 +954,9 @@ What the page does, through `cloud.py`:
 The generations panel lists, per training size, every promoted generation of the local store and of
 the bucket (`<size>/<g>/`), and where it is: its promotion match (the candidate's wins, the games
 and the attempt) and its rejected attempts, from the match logs of the store, the bucket and the
-cloud state; the losses of the last training epoch, the records and the komi from its
-`training.json` (the komi of generation 0 from its model; "—" where there is none); its test
+cloud state; the losses of the last training epoch, the policy and value gain (how far the kept
+epoch's held-out losses are below those of a network that knows nothing), the records and the komi
+from its `training.json` (the komi of generation 0 from its model; "—" where there is none); its test
 matches; and its rating. The rating is a Bradley–Terry fit on the Elo scale, made again on every
 refresh, over every game of the match logs and the test logs: the players are the generations, the
 bots (each list of strategies is one) and the rejected candidates (each a network of its own, so
@@ -1007,7 +1008,7 @@ nothing plays by itself on this machine, since the games load it. Once the newes
 played the whole series won 90% of its games against every bot (`SATURATION`), the series tells
 no more and is not offered for later generations; a test match can still be started by hand. The
 panel charts, per size, the rating (Elo: 400 points apart is 10 to 1 odds, generation 0 at 0), the
-final loss (policy plus value loss on held-out games after the last epoch) and the win rate
+final loss (policy plus value loss on the games trained on, in the last epoch) and the win rate
 against the bots, over the generations. A cloud host plays the series with `promotion-loop
 --bot-series`, which a launch passes in its other options: first for the size's latest promoted
 generation if it has not played every bot, then after each promotion. Its lines go into the

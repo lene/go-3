@@ -90,6 +90,8 @@ export function trainingSummary(changes: Partial<TrainingSummary> = {}): Trainin
   return {
     epochs: 2,
     final_loss: { policy: 3.9, value: 0.7, total: 4.6 },
+    policy_gain: 0.5,
+    value_gain: 0.25,
     records: 400,
     samples: 42000,
     record_generations: [0, 1],

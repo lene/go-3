@@ -14,7 +14,7 @@ from go3d_training.checkpoint import load_checkpoint
 from go3d_training.encoding import encode
 from go3d_training.export import export_generation, write_model
 from go3d_training.network import NetworkConfig
-from go3d_training.records import load_record, refit_komi
+from go3d_training.records import load_record, refit_komi, samples
 from go3d_training.runs import EPOCH
 from go3d_training.store import candidate_dir, checkpoint_path, generation_dir, model_path
 from go3d_training.symmetry import IDENTITY, SYMMETRIES, augment
@@ -182,6 +182,8 @@ def test_metrics_keys_and_types(store, fixture_records):
         "weight_decay": float,
         "seed": int,
         "device": str,
+        "uniform_policy": type(None),  # one record: none held out
+        "value_baseline": type(None),
         "losses": list,
         "duration_seconds": float,
     }
@@ -400,6 +402,11 @@ def test_held_out_games_are_measured_and_the_best_epoch_kept(store, fixture_reco
             epoch["validation_policy"] + epoch["validation_value"]
         )
     assert metrics["best_epoch"] == 1 + totals.index(min(totals))
+    # the four records are one game, so the held-out one has the baselines of that game
+    record = load_record(fixture_record_path, SIZE, 0)
+    held_out = samples(record, record.komi)
+    assert metrics["uniform_policy"] == pytest.approx(held_out.uniform_policy_loss())
+    assert metrics["value_baseline"] == pytest.approx(held_out.constant_value_loss())
 
 
 def test_the_kept_epoch_is_the_one_measured_best(store, fixture_record_path, tmp_path):

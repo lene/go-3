@@ -141,7 +141,9 @@ class TrainingData:
 
 @dataclass(frozen=True)
 class TrainingMetrics:
-    """The content of `training.json`, in the order of its keys."""
+    """The content of `training.json`, in the order of its keys. `uniform_policy` and
+    `value_baseline` are the losses on the held-out samples of a network that knows nothing
+    (None without held-out games)."""
 
     size: int
     generation: int
@@ -164,6 +166,8 @@ class TrainingMetrics:
     weight_decay: float
     seed: int
     device: str
+    uniform_policy: float | None
+    value_baseline: float | None
     losses: list[EpochLosses]
     duration_seconds: float
 
@@ -391,7 +395,8 @@ def train_generation(options: TrainingOptions) -> Path:
     network, old_komi = _parent(options)
     data = _training_data(options, old_komi)
     device = resolve_device(options.device)
-    history, best_epoch = fit(network, data.samples, options, device, data.validation)
+    held_out = data.validation
+    history, best_epoch = fit(network, data.samples, options, device, held_out)
     metrics = TrainingMetrics(
         size=options.size,
         generation=options.generation,
@@ -404,7 +409,7 @@ def train_generation(options: TrainingOptions) -> Path:
         records=data.records,
         validation_records=data.validation_records,
         samples=len(data.samples),
-        validation_samples=len(data.validation) if data.validation is not None else 0,
+        validation_samples=len(held_out) if held_out is not None else 0,
         epochs=options.epochs,
         sample_share=options.sample_share,
         patience=options.patience,
@@ -414,6 +419,8 @@ def train_generation(options: TrainingOptions) -> Path:
         weight_decay=WEIGHT_DECAY,
         seed=options.seed,
         device=device.type,
+        uniform_policy=held_out.uniform_policy_loss() if held_out is not None else None,
+        value_baseline=held_out.constant_value_loss() if held_out is not None else None,
         losses=history,
         duration_seconds=time.monotonic() - started,
     )

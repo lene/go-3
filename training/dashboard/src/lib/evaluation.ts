@@ -40,6 +40,18 @@ export function finalLoss(training: TrainingSummary | null): string {
   return `policy ${loss.policy.toFixed(2)}, value ${loss.value.toFixed(2)}`;
 }
 
+function signed(value: number): string {
+  return `${value < 0 ? "" : "+"}${value.toFixed(2)}`;
+}
+
+/** What the network learned over knowing nothing, e.g. "policy +0.50, value +0.25". */
+export function gains(training: TrainingSummary | null): string {
+  const policy = training?.policy_gain ?? null;
+  const value = training?.value_gain ?? null;
+  if (policy === null || value === null) return NONE;
+  return `policy ${signed(policy)}, value ${signed(value)}`;
+}
+
 export function count(value: number | null | undefined): string {
   return value === null || value === undefined ? NONE : String(value);
 }

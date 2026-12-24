@@ -46,7 +46,7 @@ export function strengthCharts(rows: readonly GenerationRow[]): Chart[] {
       key: "loss",
       title: "Final loss",
       explanation:
-        "Policy loss plus value loss on the held-out games after the last epoch of training: " +
+        "Policy loss plus value loss on the games trained on, in the last epoch of training: " +
         "lower is a better fit, but a loss is not strength, since the games change.",
       points: points(rows, (row) => row.training?.final_loss?.total ?? null),
       format: (value) => value.toFixed(2),

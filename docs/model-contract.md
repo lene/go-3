@@ -104,6 +104,7 @@ statistics. `<store>/<s>/<g>/` holds only promoted generations. `uv run train-ge
 | `samples`, `validation_samples` | the samples (one per move) of the training records and of the held-out ones |
 | `epochs`, `sample_share`, `patience`, `best_epoch` | the most epochs, the share of the training samples each trains on, the epochs without a lower held-out total loss after which training stops (0: never), and the epoch whose weights are kept: the lowest held-out total loss, the last without held-out records; `losses` has one entry per epoch trained |
 | `batch_size`, `learning_rate`, `weight_decay`, `seed`, `device` | the training settings |
+| `uniform_policy`, `value_baseline` | the losses on the held-out samples of a network that knows nothing: a policy that finds every empty point and the pass equally likely, and the best constant value; null without held-out records, missing before 0.8.3. The policy gain and the value gain are these less the kept epoch's `validation_policy` and `validation_value` |
 | `losses` | per epoch: `{"epoch", "policy", "value", "total"}`, means over the samples trained on, and `validation_policy`, `validation_value`, `validation_total` over the held-out samples (null without) |
 | `duration_seconds` | the wall-clock time of the run |
 

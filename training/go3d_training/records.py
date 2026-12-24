@@ -110,6 +110,17 @@ class Samples:
         """The input planes `[b, 5, s, s, s]`, float32, of the samples `batch` (default all)."""
         return expand(self.stones[batch], self.moves_played[batch], self.previous_pass[batch])
 
+    def uniform_policy_loss(self) -> float:
+        """The policy loss of a player that knows nothing: every empty point and the pass
+        equally likely. It counts the few empty points where a move is illegal."""
+        points = self.stones[0, 0].size
+        empty = points - self.stones.sum(axis=(1, 2, 3, 4), dtype=np.int64)
+        return float(np.mean(np.log(empty + 1)))
+
+    def constant_value_loss(self) -> float:
+        """The value loss of the best constant, the mean value: their variance."""
+        return float(np.var(self.values, dtype=np.float64))
+
 
 @dataclass(frozen=True)
 class Position:

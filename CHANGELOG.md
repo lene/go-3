@@ -4,6 +4,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.8.3] - 2026-12-24
+
+### Added
+
+- `training.json` holds `uniform_policy` and `value_baseline`, the losses on the held-out games of
+  a network that knows nothing, and the training dashboard shows each generation's policy and value
+  gain over them. The policy of size 9 was still almost uniform after nine generations, which the
+  losses alone did not show.
+
+### Fixed
+
+- The training dashboard and the docs said that the final loss is measured on held-out games; it is
+  the loss on the games trained on.
+
 ## [0.8.1] - 2026-12-23
 
 ### Fixed
@@ -518,6 +532,7 @@ No change since 0.7.120 but the version.
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.8.3]: https://github.com/lene/go-3/compare/0.8.2...0.8.3
 [0.8.1]: https://github.com/lene/go-3/compare/0.8.0...0.8.1
 [0.8.0]: https://github.com/lene/go-3/compare/0.7.120...0.8.0
 [0.7.120]: https://github.com/lene/go-3/compare/0.7.119...0.7.120
