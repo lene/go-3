@@ -28,6 +28,7 @@ from test_cloud import (
     REGIONS,
     FakeAws,
     etag,
+    fleets,
     generation_zero,
     launched_host,
     three_zones,
@@ -1155,7 +1156,7 @@ def subnets(aws: BucketAws) -> list[str]:
     return [json.loads(call[call.index("--cli-input-json") + 1])["SubnetId"] for call in calls]
 
 
-def test_every_try_of_a_relaunch_leaves_out_the_zone_of_the_reclaim(board, aws, clock) -> None:
+def test_every_try_of_a_relaunch_leaves_out_the_offer_of_the_reclaim(board, aws, clock) -> None:
     # the reclaimed zone has the best score, at the same price
     three_zones(aws, scores=(9, 8, 8))
     reclaimed_in(aws, board, "us-west-2a", 1)
@@ -1180,12 +1181,29 @@ def test_every_try_of_a_relaunch_leaves_out_the_zone_of_the_reclaim(board, aws, 
         for call in aws.operations("create-fleet")
     ]
     assert offered == [["subnet-us-west-2b", "subnet-us-west-2c"]] * 2
-    left_out = "cloud-run: leaves out us-west-2a, the zone the run was reclaimed in"
+    left_out = "cloud-run: leaves out g6.xlarge in us-west-2a, which the run was reclaimed from"
     assert left_out in failed["lines"]
     assert left_out in job["lines"]
 
 
-def test_a_relaunch_goes_to_the_reclaimed_zone_if_it_is_the_only_usable_one(board, aws) -> None:
+def test_a_relaunch_of_a_reclaimed_t4_takes_an_l4_of_the_same_zone(board, aws) -> None:
+    three_zones(aws)
+    aws.prices["us-west-2"] = [("g6.xlarge", "a", "0.1000"), ("g4dn.xlarge", "b", "0.0600")]
+    entry = ledger_entry(
+        region="us-west-2", availability_zone="us-west-2a", instance_type="g4dn.xlarge"
+    )
+    write_ledger(aws, entry)
+    aws.objects[LOG] = RECLAIMED
+    board.set_relaunches(RUN_ID, {"count": 1})
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert job["state"] == "done", job["error"]
+    [sent] = sent_requests(aws)
+    assert (sent["InstanceType"], sent["SubnetId"]) == ("g6.xlarge", "subnet-us-west-2a")
+
+
+def test_a_relaunch_goes_to_the_reclaimed_offer_if_it_is_the_only_usable_one(board, aws) -> None:
     three_zones(aws)
     aws.prices["us-west-2"] = [("g6.xlarge", "a", "0.0615")]
     reclaimed_in(aws, board, "us-west-2a", 1)
@@ -1194,7 +1212,7 @@ def test_a_relaunch_goes_to_the_reclaimed_zone_if_it_is_the_only_usable_one(boar
     [job] = board.jobs_view()["jobs"]
     assert job["state"] == "done", job["error"]
     assert subnets(aws) == ["subnet-us-west-2a"]
-    fallback = "cloud-run: only the reclaimed zone us-west-2a is usable: relaunching there"
+    fallback = "cloud-run: only the reclaimed g6.xlarge in us-west-2a is usable: relaunching there"
     assert fallback in job["lines"]
 
 
@@ -1632,7 +1650,7 @@ def test_a_launch_of_a_busy_size_is_queued_behind_its_run(board, aws) -> None:
             "max_price_usd": None,
             "host_choice": None,
             "relaunches": 2,
-            "reserved_usd": plan["reservation"]["usd"],
+            "reserved_usd": plan["highest_reservation_usd"],
             "queued_at": "2026-12-09T12:00:00Z",
             "queued_behind": plan["queued_behind"],
         }
@@ -1682,7 +1700,8 @@ def test_a_queued_launch_that_fails_to_start_is_a_failed_job_and_leaves_the_queu
 def test_a_queued_launch_that_got_cheaper_starts(board, aws, clock) -> None:
     nine_busy(aws)
     entry = queued(board)
-    assert entry["reserved_usd"] == pytest.approx((9 + 1 / 6) * (0.66 + 0.015959), abs=1e-4)
+    # the dearest offer shown, the T4 at 0.70 USD/h, not the first one
+    assert entry["reserved_usd"] == pytest.approx((9 + 1 / 6) * (0.84 + 0.015959), abs=1e-4)
     nine_ends(aws, clock)
     change_prices(aws, -0.05)
     board.watch()
@@ -1693,16 +1712,42 @@ def test_a_queued_launch_that_got_cheaper_starts(board, aws, clock) -> None:
     assert sent["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"] == "0.6000"
 
 
-def test_a_queued_launch_that_got_dearer_does_not_start(board, aws, clock) -> None:
+def test_a_queued_launch_tries_every_l4_shown_before_the_t4_after_a_price_rise(
+    board, aws, clock
+) -> None:
+    # an L4 costs more per hour than the T4 and less per game: a cap at the first offer's
+    # reservation dropped every L4 as soon as its price rose, and kept the T4
+    nine_busy(aws)
+    aws.prices = {
+        "eu-central-1": [("g6.xlarge", "a", "0.1100"), ("g6.xlarge", "b", "0.1200")],
+        "us-east-1": [("g4dn.xlarge", "a", "0.0600")],
+        "us-west-2": [],
+    }
+    queued(board)
+    nine_ends(aws, clock)
+    aws.prices["eu-central-1"] = [("g6.xlarge", "a", "0.1101"), ("g6.xlarge", "b", "0.1200")]
+    board.watch()
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert job["state"] == "done", job["error"]
+    [fleet] = fleets(aws)
+    overrides = fleet["LaunchTemplateConfigs"][0]["Overrides"]
+    assert [(o["InstanceType"], o["SubnetId"]) for o in overrides] == [
+        ("g6.xlarge", "subnet-eu-central-1a"),
+        ("g6.xlarge", "subnet-eu-central-1b"),
+    ]
+
+
+def test_a_queued_launch_dearer_than_every_offer_shown_does_not_start(board, aws, clock) -> None:
     nine_busy(aws)
     queued(board)
     nine_ends(aws, clock)
-    change_prices(aws, 0.05)
+    change_prices(aws, 0.2)
     board.watch()
     assert board.work_once(timeout=1)
     [job] = board.jobs_view()["jobs"]
     assert job["state"] == "failed"
-    assert "is above the one confirmed, 6.20 USD" in job["error"]
+    assert "is above the highest one confirmed, 7.85 USD" in job["error"]
     assert not aws.operations("run-instances")
     assert waiting(board) == []
 

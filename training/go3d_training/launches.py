@@ -20,11 +20,11 @@ relaunch, or that has launches queued already, is queued when it is confirmed: i
 watcher starts the oldest launch of a size once no host of the size runs and no relaunch of the
 size is due or under way: it takes the entry out of the queue first, then plans the launch
 again, on its branch's head as GitHub has it then if it was planned without a commit, and starts it
-only if its reservation is at most the one confirmed; a launch with a spot bid starts at the
-offers' price then, at or below its bid and within the limits. A relaunch keeps the bid that the
-operator gave its chain, and every try of it leaves out the zone the run was reclaimed in unless
-no other is usable. Launches and relaunches run one at a time, in the order they were queued, by
-`work_once`.
+only on the offers that reserve at most the highest reservation of the offers confirmed; a launch
+with a spot bid starts at the offers' price then, at or below its bid and within the limits. A
+relaunch keeps the bid that the operator gave its chain, and every try of it leaves out the
+instance type and zone the run was reclaimed from unless no other offer is usable. Launches and
+relaunches run one at a time, in the order they were queued, by `work_once`.
 """
 
 import math
@@ -123,7 +123,9 @@ def run_job(job: Job, action: Callable[[], None]) -> None:
 class PendingLaunch:
     """A plan shown to the page, launched or queued when the page confirms it: queued if it
     names what it waits for, `queued_behind`. `commit_given` tells whether the form named the
-    commit; a queued launch without one runs the head of `branch` as it is at its start."""
+    commit; a queued launch without one runs the head of `branch` as it is at its start.
+    `reserved_usd` is the highest reservation of the offers shown, the most a queued launch
+    without a spot bid may reserve at its start."""
 
     options: cloud.RunOptions
     relaunches: int
@@ -284,6 +286,9 @@ class Launches:
         plan = cloud.plan_run(options, self.aws, now, lines.append, queue_ok=True)
         behind = self._queued_behind(options.size, plan.busy, now)
         reservation = cloud.reserve(plan.offers[0], options)
+        # what a queued launch may reserve: the first offer is the cheapest per game, an L4,
+        # which costs more per hour than a T4 and less than the other L4s
+        highest = max(cloud.reserve(offer, options).usd for offer in plan.offers)
         month = cloud.month_cost(plan.ledger).usd
         plan_id = secrets.token_hex(16)
         pending = PendingLaunch(
@@ -292,7 +297,7 @@ class Launches:
             plan.offers,
             now + PLAN_LIFETIME,
             commit_given,
-            reservation.usd,
+            highest,
             behind,
             branch,
         )
@@ -318,6 +323,7 @@ class Launches:
                 "overhead_usd_per_hour": reservation.overhead,
                 "description": reservation.describe(),
             },
+            "highest_reservation_usd": highest,
             "month": {
                 "counted_usd": month,
                 "after_usd": month + reservation.usd,
@@ -536,8 +542,8 @@ class Launches:
 
     def _launch_queued(self, job: Job, entry: dict[str, Any], commit: str) -> None:
         """Plan a launch taken from the queue again and start it, if it fits the limits now and,
-        without a spot bid, its reservation is at most the one confirmed; with a bid, the plan
-        has only offers at or below it, and they start at their price now."""
+        without a spot bid, on the offers that reserve at most the highest reservation confirmed;
+        with a bid, the plan has only offers at or below it, and they start at their price now."""
         options = _queued_options(self.stack, entry, commit)
         reserved = entry.get("reserved_usd")
         confirmed = float(reserved) if _is_number(reserved) else None
@@ -593,7 +599,8 @@ class Launches:
             settings = self.states.get(run.run_id)
             self._claim(job, run, now)
             options = self._relaunch_options(run)
-            plan = cloud.plan_run(options, self.aws, now, job.lines.append, avoid_zone=run.zone)
+            reclaimed = (run.zone, run.instance_type)
+            plan = cloud.plan_run(options, self.aws, now, job.lines.append, reclaimed=reclaimed)
             cloud.start_host(options, self.aws, now, plan, job.lines.append)
         except ClaimedElsewhere:
             raise
@@ -698,12 +705,12 @@ def _is_number(value: Any) -> TypeGuard[int | float]:
 def _confirmed_offers(
     offers: Sequence[cloud.Offer], options: cloud.RunOptions, confirmed: float
 ) -> tuple[cloud.Offer, ...]:
-    """The offers of a queued launch without a spot bid whose reservation is at most the one
-    confirmed; a refusal if there is none."""
+    """The offers of a queued launch without a spot bid whose reservation is at most the highest
+    one confirmed; a refusal if there is none."""
     kept = within_reservation(offers, options, confirmed)
     if not kept:
         usd = cloud.reserve(offers[0], options).usd
-        above = f"the reservation at the start, {usd:.2f} USD, is above the one confirmed"
+        above = f"the reservation at the start, {usd:.2f} USD, is above the highest one confirmed"
         raise DashboardError(f"{above}, {confirmed:.2f} USD: plan again")
     return kept
 

@@ -148,12 +148,16 @@ export function canCancel(job: Job): boolean {
   return job.state === "waiting" && Boolean(job.queue_id);
 }
 
+/** The most a queued plan may reserve at its start. */
+function queuedLimit(plan: Plan): string {
+  return usd(plan.highest_reservation_usd ?? plan.reservation.usd);
+}
+
 /** What confirming a plan does: launch it now, or queue it behind what its size waits for. */
 export function confirmText(plan: Plan): string {
-  const reserve = usd(plan.reservation.usd);
   return plan.queued_behind === null
-    ? `confirm: reserve ${reserve} and launch`
-    : `confirm: queue, to reserve at most ${reserve} at its start`;
+    ? `confirm: reserve ${usd(plan.reservation.usd)} and launch`
+    : `confirm: queue, to reserve at most ${queuedLimit(plan)} at its start`;
 }
 
 /** The commit a plan runs: a queued one without a commit given runs its branch's head at its
@@ -191,11 +195,11 @@ export function hostText(plan: Plan): string | null {
   return `Only ${plan.host_choice} hosts, here and in the relaunches after a spot reclaim.`;
 }
 
-/** When a queued plan starts: with a bid at the offers' price then, without one only if its
- * reservation is at most the one confirmed. */
+/** When a queued plan starts: with a bid at the offers' price then, without one only on offers
+ * that reserve at most the highest reservation confirmed. */
 export function queuedStartText(plan: Plan): string {
   return plan.max_price_usd === null
-    ? "only if its reservation is at most this one and it still fits the limits"
+    ? `only on offers that reserve at most ${queuedLimit(plan)} and still fit the limits`
     : `on the offers at or below the bid of ${price(plan.max_price_usd)}, if it still fits the limits`;
 }
 

@@ -1460,18 +1460,35 @@ def test_a_zone_without_a_score_goes_after_the_scored_zones_of_its_price(aws) ->
         ("a", ["us-west-2a"]),
     ],
 )
-def test_a_relaunch_leaves_out_the_reclaimed_zone_unless_it_is_the_only_one(
+def test_a_relaunch_leaves_out_the_reclaimed_offer_unless_it_is_the_only_one(
     aws, prices: str, expected: list[str]
 ) -> None:
     three_zones(aws, scores=(9, 8, 8))
     aws.prices["us-west-2"] = [("g6.xlarge", zone, "0.0615") for zone in prices]
     lines: list[str] = []
     options = parse_options(launch_args())
-    plan = plan_run(options, aws, NOW, lines.append, avoid_zone="us-west-2a")
+    plan = plan_run(options, aws, NOW, lines.append, reclaimed=("us-west-2a", "g6.xlarge"))
     assert [o.zone for o in plan.offers] == expected
-    fallback = "cloud-run: only the reclaimed zone us-west-2a is usable: relaunching there"
-    left_out = "cloud-run: leaves out us-west-2a, the zone the run was reclaimed in"
+    fallback = "cloud-run: only the reclaimed g6.xlarge in us-west-2a is usable: relaunching there"
+    left_out = "cloud-run: leaves out g6.xlarge in us-west-2a, which the run was reclaimed from"
     assert (fallback in lines, left_out in lines) == (len(prices) == 1, len(prices) > 1)
+
+
+def test_a_relaunch_keeps_the_other_types_of_the_reclaimed_zone(aws) -> None:
+    # each type of a zone has its own spot capacity: a reclaimed T4 says nothing of the L4 there
+    three_zones(aws)
+    aws.prices["us-west-2"] = [
+        ("g6.xlarge", "a", "0.1000"),
+        ("g4dn.xlarge", "a", "0.0600"),
+        ("g4dn.xlarge", "b", "0.0600"),
+    ]
+    options = parse_options(launch_args())
+    reclaimed = ("us-west-2a", "g4dn.xlarge")
+    plan = plan_run(options, aws, NOW, lambda line: None, reclaimed=reclaimed)
+    assert [(o.spec.name, o.zone) for o in plan.offers] == [
+        ("g6.xlarge", "us-west-2a"),
+        ("g4dn.xlarge", "us-west-2b"),
+    ]
 
 
 def test_a_bid_over_the_run_limit_is_refused_and_writes_nothing(aws, capsys) -> None:
