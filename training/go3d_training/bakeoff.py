@@ -81,7 +81,8 @@ def cached_games(paths: list[Path], size: int, cache: Path, workers: int) -> Gam
     index = cache / "games.json"
     names = [path.name for path in paths]
     if not index.is_file() or json.loads(index.read_text())["names"] != names:
-        cache.mkdir(parents=True, exist_ok=True)
+        # a directory of the operator's choice, from their own command line
+        cache.mkdir(parents=True, exist_ok=True)  # NOSONAR
         lengths: list[int] = []
         shapes: dict[str, tuple[list[int], str]] = {}
         files = {field: (cache / f"{field}.bin").open("wb") for field in FIELDS}
@@ -165,6 +166,17 @@ def trained(
     return network, epoch
 
 
+def _versus_default(advantage: np.ndarray) -> str:
+    """The advantage of a variant over the default, from that in each game."""
+    better, low, high = interval(advantage)
+    verdict = "no difference"
+    if low > 0:
+        verdict = "better"
+    elif high < 0:
+        verdict = "worse"
+    return f"  over default {better:+.4f} [{low:+.4f}, {high:+.4f}] {verdict}"
+
+
 def report(results: dict[str, list[np.ndarray]], baselines: tuple[float, float]) -> str:
     """The gain of each variant over knowing nothing, and its advantage over the default."""
     lines = []
@@ -175,9 +187,7 @@ def report(results: dict[str, list[np.ndarray]], baselines: tuple[float, float])
             gain, low, high = interval(baselines[column] - found[:, column])
             line = f"{name:22} {loss:6} gain {gain:+.4f} [{low:+.4f}, {high:+.4f}]"
             if usual is not None and name != DEFAULT:
-                better, low, high = interval(usual[:, column] - found[:, column])
-                verdict = "better" if low > 0 else "worse" if high < 0 else "no difference"
-                line += f"  over default {better:+.4f} [{low:+.4f}, {high:+.4f}] {verdict}"
+                line += _versus_default(usual[:, column] - found[:, column])
             lines.append(line)
     return "\n".join(lines)
 
@@ -225,7 +235,8 @@ def main(args: list[str] | None = None) -> None:
             found = losses_per_game(network, measured, device, options.batch_size)
             save_checkpoint(network, given.out.with_name(f"{name} {seed}.pt"))
             runs[key] = {"epoch": epoch, "losses": found.tolist()}
-            given.out.write_text(json.dumps(runs))
+            # a file of the operator's choice, from their own command line
+            given.out.write_text(json.dumps(runs))  # NOSONAR
     # only seeds that every variant has, so that all are averaged over the same ones
     results = {
         name: [np.array(runs[f"{name}/{seed}"]["losses"]) for seed in given.seeds]
