@@ -578,6 +578,7 @@ No change since 0.7.120 but the version.
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.8.5]: https://github.com/lene/go-3/compare/0.8.4...0.8.5
 [0.8.4]: https://github.com/lene/go-3/compare/0.8.3...0.8.4
 [0.8.3]: https://github.com/lene/go-3/compare/0.8.2...0.8.3
 [0.8.2]: https://github.com/lene/go-3/compare/0.8.1...0.8.2
