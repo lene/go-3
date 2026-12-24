@@ -62,6 +62,7 @@ from go3d_training.sources import (
     state_test_log_key,
     utc_now,
 )
+from go3d_training.stall import gain
 from go3d_training.store import (
     MATCH_LOG_FILE_NAME,
     METRICS_FILE_NAME,
@@ -206,9 +207,13 @@ def rating_results(
     for line in tests:
         player, rival = line.get("player"), opponent_player(line.get("opponent"))
         if isinstance(player, int) and rival is not None:
-            results.append(
-                _result(generation_player(player), rival, line.get("wins"), line.get("games"))
+            attempt = line.get("attempt")
+            name = (
+                candidate_player(player, attempt)
+                if isinstance(attempt, int)
+                else generation_player(player)
             )
+            results.append(_result(name, rival, line.get("wins"), line.get("games")))
     return [result for result in results if result is not None]
 
 
@@ -227,18 +232,6 @@ class StoredGeneration:
     komi: float | None = None
 
 
-def _gain(metrics: dict[str, Any], baseline: str, loss: str) -> float | None:
-    """How far the kept epoch's held-out `loss` of a `training.json` is below its `baseline`,
-    the loss of a network that knows nothing; None if either was not measured."""
-    kept = metrics.get("best_epoch")
-    for epoch in metrics.get("losses") or []:
-        if isinstance(epoch, dict) and epoch.get("epoch") == kept:
-            worst, reached = metrics.get(baseline), epoch.get(loss)
-            if isinstance(worst, int | float) and isinstance(reached, int | float):
-                return worst - reached
-    return None
-
-
 def training_summary(metrics: dict[str, Any] | None) -> dict[str, Any] | None:
     """What the generations panel shows of a `training.json`: the training losses of the last
     epoch and the held-out gains of the kept one."""
@@ -251,8 +244,8 @@ def training_summary(metrics: dict[str, Any] | None) -> dict[str, Any] | None:
         "final_loss": (
             {key: final.get(key) for key in ("policy", "value", "total")} if final else None
         ),
-        "policy_gain": _gain(metrics, "uniform_policy", "validation_policy"),
-        "value_gain": _gain(metrics, "value_baseline", "validation_value"),
+        "policy_gain": gain(metrics, "uniform_policy", "validation_policy"),
+        "value_gain": gain(metrics, "value_baseline", "validation_value"),
         "records": metrics.get("records"),
         "samples": metrics.get("samples"),
         "record_generations": metrics.get("record_generations"),
@@ -327,7 +320,7 @@ def _generation_row(
         "komi": komi,
         "rating": fitted.get(generation_player(generation)),
         "bot_win_rate": series.bot_win_rate(tests, generation),
-        "tests": [line for line in tests if line.get("player") == generation],
+        "tests": [line for line in tests if series.played_by(line, generation)],
     }
 
 

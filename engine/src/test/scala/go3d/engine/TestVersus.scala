@@ -43,7 +43,7 @@ class TestVersus:
   private val bot: Opponent.Strategies = Opponent.Strategies(Seq("closestToCenter"))
 
   private def options(opponent: Opponent, games: Int): VersusOptions =
-    VersusOptions(5, 2, opponent, games, 1, 1L, 1, store.toString, Device.Cpu)
+    VersusOptions(5, 2, None, opponent, games, 1, 1L, 1, store.toString, Device.Cpu)
 
   private def logLines(dir: Path): List[Json] =
     val log = Versus.logPath(dir, 5)
@@ -212,6 +212,20 @@ class TestVersus:
     Assertions.assertEquals(0, code, error)
     Assertions.assertTrue(report.contains("generation 1 against generation 0 of size 5"), report)
     Assertions.assertEquals(1, logLines(store).length)
+
+  @Test def testRejectedCandidatePlaysAndIsLoggedWithItsAttempt(): Unit =
+    withFixtureModels(store, 0)
+    val rejected = Match.rejectedDir(store, 5, 2, 3)
+    val _ = Files.createDirectories(rejected)
+    val _ = Files.copy(fixtureModelPath, rejected.resolve(OnnxModel.FileName))
+    val (code, report, error) =
+      executed(versus(store, 2, "0", gamesFlag, "2", "--attempt", "3")*)
+    Assertions.assertEquals(0, code, error)
+    Assertions.assertTrue(report.contains("candidate 2-3 against generation 0 of size 5"), report)
+    val line = logLines(store).head
+    Assertions.assertEquals(2, field[Int](line, "player"))
+    Assertions.assertEquals(3, field[Int](line, "attempt"))
+    Assertions.assertTrue(Files.exists(rejected.resolve(OnnxModel.FileName)))
 
   @Test def testSameSeedGivesTheSameTestMatchOnTheCpu(): Unit =
     val stores = Seq("first", "second").map(store.resolve)

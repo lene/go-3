@@ -254,7 +254,7 @@ writes nothing and exits with code 2. The candidate only becomes generation `g` 
 The flat policy head has weights of its own for every pair of a point and an action; the
 convolutional one makes each point's logit from that point's features, with the same weights
 everywhere, so what it learns at one point holds for all. A candidate whose recipe has another kind
-of head than its parent starts from the parent's weights and a new head. `RECIPES` in `train.py`
+of head than its parent starts from the parent's weights and a new head. `RECIPES` in `common.py`
 holds the sizes with settings of their own, which is size 9: with the usual recipe its policy was
 still uniform after 9 generations, and candidate 10 was rejected 8 times.
 
@@ -471,7 +471,8 @@ half the games, every game starts at the player's komi with area scoring, and a 
 as in a promotion match (sampled opening, then the most visited moves). The result goes as one
 line to the test log `models/<size>/tests.jsonl` ([model-contract.md](model-contract.md), The
 test log) once every game is played; an interrupted or failed run logs nothing, and the match log
-is never written. The report ends with `player won W of N games: ...`. Options: `--games N`
+is never written. With `--attempt A` the rejected candidate `rejected/<g>-<A>` plays in place of
+generation `g`. The report ends with `player won W of N games: ...`. Options: `--games N`
 (default 10, even), `--simulations N` (default 200, per move of a generation), `--seed N` (default
 1), `--parallel N` (default 32), `--model-store DIR` and `--device cuda|cpu`. Options that are not
 valid, the same generation twice among them, exit with code 2; a generation that is not in the
@@ -500,13 +501,37 @@ batches of records (batch `k` has seed `k` and `--resume`); else training of `g`
 rejection, `p` thus plays another batch, which adds to its records, and `g` is retrained on the
 larger set; the match's seed is the attempt. A rerun after an interruption therefore goes on
 with the step that was interrupted; only an interrupted training starts over. It stops after
-`--promotions N` promotions; once a match rejects the candidate for the `--max-rejections K`th
+`--promotions N` promotions; once the candidates have stalled (below); once a match rejects the
+candidate for the `--max-rejections K`th
 time (default 5), counting its rejections in earlier runs too (attempt `k` rejected is the `k`th;
 a run started past the limit plays one attempt), it gives up with exit code 1 and the line
 `promotion-loop: exceeded rejections: …`, naming
 the candidate and the last match, which the dashboard shows as the outcome "exceeded
 rejections" (the error line of a loop before 0.7.116 too); it stops with an error at the first
 step that fails.
+
+The candidates for a generation have **stalled** (`stall.py`) once more games with the same recipe
+are not expected to promote one other than by luck: at least 3 were rejected, and the one-sided 95%
+upper bound of the share of games that they won together is below the threshold, which with three
+matches of 100 games is 150 wins or fewer. Only candidates trained with the recipe in use count (the
+learning rate and the policy head of their `training.json`), so a new recipe starts afresh. On the
+matches of sizes 5, 7 and 9 up to 0.8.4 the rule holds for 6 of the generations, always at the third
+rejection; in 5 of them a later attempt was promoted, after about 3 more. The best of the rejected
+candidates then plays its grandparent, generation `g - 2`, in a test match of 100 games
+(`Versus --attempt`), and the loop gives up with exit code 1 and the line
+`promotion-loop: stalled: …`, the outcome "stalled" of the dashboard, which names the causes that
+the numbers point to:
+
+| Cause | Shown by |
+|---|---|
+| the policy learns next to nothing | a policy gain under 0.05, the mean of the rejected candidates |
+| the value does not hold for games it has not seen | a value gain under 0.05, likewise |
+| self-play repeats itself | under half of the first 6 moves distinct in the parent's newest 100 games |
+| strength goes in a circle or is forgotten | the upper bound of the wins against the grandparent is under half |
+
+A number that was not measured names no cause. The loop changes nothing by itself: compare recipes
+with `bakeoff.py` and set the better one in `RECIPES`. A run started after a stall plays one more
+attempt, which may still be promoted.
 
 Options: `--selfplay-games N` (default 200 per batch: keep it the same across runs, the batches
 are counted by it), `--match-games N` (default 100), `--threshold N` (default 55; from
@@ -865,7 +890,8 @@ their latest runs, the chains that always show too, after the archive is chosen;
 across the polls until the page is reloaded. With no chain left the list says "no run matches",
 and with only archived ones left, how many are archived. A row is labelled with the run's start
 (UTC), size and commit, the run id on hover, and shows its kind, outcome
-(booting, running, done, stopped, reclaimed, failed, deadline or exceeded rejections), the step
+(booting, running, done, stopped, reclaimed, failed, deadline, exceeded rejections or stalled), the
+step
 it is at (the loop's last step line), the games of that step (from `N of M games played` and a
 resumed self-play's
 `playing N of M games, K recorded already`; the epochs of a training), the elapsed time, the

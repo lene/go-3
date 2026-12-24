@@ -13,6 +13,7 @@
     recentGenerations,
     rejections,
     seriesText,
+    testPlayer,
     testResult,
     where,
   } from "../lib/evaluation";
@@ -198,7 +199,7 @@
               {#each size.tests as line, index (index)}
                 <tr>
                   <td>{time(line.finished)}</td>
-                  <td>{line.player}</td>
+                  <td>{testPlayer(line)}</td>
                   <td>{testResult(line)}</td>
                   <td>{line.wins_as_black} as Black, {line.wins_as_white} as White</td>
                   <td>{line.simulations}</td>

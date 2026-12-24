@@ -300,6 +300,13 @@ def test_a_host_that_failed_because_the_loop_gave_up_exceeded_its_rejections():
     assert run.end_line == rejected
 
 
+def test_a_host_whose_loop_stalled_shows_the_diagnosis():
+    stalled = "promotion-loop: stalled: candidate 10 won 141 of 300 games. Causes: x"
+    failed = host_line("09:00:00", "failed: promotion-loop, exit code 1")
+    run = run_of(log(SELF_PLAY, stalled, failed), state=None)
+    assert (run.outcome, run.end_line, run.running) == ("stalled", stalled, False)
+
+
 def test_the_cost_of_an_ended_run_stops_at_its_last_line():
     run = run_of(
         log(host_line("09:00:00", "done: promotion-loop finished")), now=LAUNCHED + timedelta(1)

@@ -1,5 +1,6 @@
 package go3d.engine
 
+import cats.syntax.all.*
 import go3d.engine.Cli.check
 import org.rogach.scallop.*
 
@@ -31,14 +32,15 @@ object Opponent:
       Left(s"opponent '$argument' is neither a generation nor strategies with commas in between")
     else Right(Strategies(names))
 
-/** What a test match does: `games` games of the promoted generation `generation` of size `size`
-  * against `opponent`, with `simulations` per move for each generation, from the model store
+/** What a test match does: `games` games of the promoted generation `generation` of size `size`,
+  * or of the candidate for it that a match rejected at `attempt`, against `opponent`, with `simulations` per move for each generation, from the model store
   * `modelStore` on `device`. `seed` and the game number make each game; `parallel` games are
   * played at the same time.
   */
 final case class VersusOptions(
     size: Int,
     generation: Int,
+    attempt: Option[Int],
     opponent: Opponent,
     games: Int,
     simulations: Int,
@@ -46,7 +48,10 @@ final case class VersusOptions(
     parallel: Int,
     modelStore: String,
     device: Device
-)
+):
+  /** The player as the report names it. */
+  def player: String =
+    attempt.fold(s"generation $generation")(number => s"candidate $generation-$number")
 
 object VersusOptions:
   val DefaultGames: Int = 10
@@ -55,6 +60,7 @@ object VersusOptions:
     s"""Usage: sbt "engine/runMain go3d.engine.Versus --size S --generation G --opponent O [opts]"
       |${Cli.SizeUsage}
       |  --generation G       the promoted generation in <store>/<size>/G/ that plays
+      |  --attempt A          the rejected candidate in <store>/<size>/rejected/G-A/ plays instead
       |  --opponent O         another promoted generation, e.g. 0, or SetStrategy bots with
       |                       commas in between, e.g. closestToCenter,maximizeOwnLiberties
       |  --games N            games, an even number: each side is Black in half (default 10)
@@ -75,9 +81,10 @@ object VersusOptions:
       for
         size <- Cli.size(arguments.size())
         generation <- check(arguments.generation(), _ >= 0, "generation must be 0 or more")
+        attempt <- arguments.attempt.toOption.traverse(Cli.positive(_, "attempt"))
         opponent <- Opponent.parse(arguments.opponent())
         _ <- opponent match
-          case Opponent.Generation(other) if other == generation =>
+          case Opponent.Generation(other) if other == generation && attempt.isEmpty =>
             Left(s"generation $generation cannot play itself")
           case _ => Right(())
         games <- Cli.evenGames(arguments.games())
@@ -87,6 +94,7 @@ object VersusOptions:
       yield VersusOptions(
         size,
         generation,
+        attempt,
         opponent,
         games,
         simulations,
@@ -99,6 +107,7 @@ object VersusOptions:
 
   /** The command line as scallop reads it; an error is thrown, for [[parse]] to return it. */
   private class Arguments(arguments: Seq[String]) extends GameArguments(arguments):
+    val attempt = opt[Int]()
     val opponent = opt[String](required = true)
     val games = opt[Int](default = Some(DefaultGames))
     verify()

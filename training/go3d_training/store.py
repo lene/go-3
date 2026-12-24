@@ -7,8 +7,11 @@ of the test matches `<store>/<s>/tests.jsonl`, and the records of generation `g`
 `<records>/<s>/<g>/`. The JVM's `OnnxModel`, `Match` and `Versus` use the same layout.
 """
 
+import contextlib
+import json
 import re
 from pathlib import Path
+from typing import Any
 
 MODEL_FILE_NAME = "model.onnx"
 CHECKPOINT_FILE_NAME = "model.pt"
@@ -17,6 +20,18 @@ CANDIDATES_DIR_NAME = "candidates"
 REJECTED_DIR_NAME = "rejected"
 MATCH_LOG_FILE_NAME = "matches.jsonl"
 TEST_LOG_FILE_NAME = "tests.jsonl"
+
+
+def json_lines(path: Path) -> list[dict[str, Any]]:
+    """The JSON objects of the log at `path`, one per line, none if it does not exist; a line
+    that is not one, such as a last line being written, is left out."""
+    found: list[dict[str, Any]] = []
+    for text in path.read_text().splitlines() if path.is_file() else []:
+        with contextlib.suppress(ValueError):
+            value = json.loads(text)
+            if isinstance(value, dict):
+                found.append(value)
+    return found
 
 
 def generation_dir(store: Path, size: int, generation: int) -> Path:

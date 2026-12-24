@@ -14,13 +14,11 @@ against every bot, the models trounce the bots and the series tells no more: it 
 for later generations (`saturated`); the Test match panel still starts any match by hand.
 """
 
-import contextlib
-import json
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from go3d_training.store import test_log_path
+from go3d_training.store import json_lines, test_log_path
 
 # the bots of the series, weakest first, spread over the ratings that generations 0, 1 and 2 of
 # size 5 measured for all eight bots (20 games each at 100 simulations, so about 100 points of
@@ -37,16 +35,13 @@ SATURATION = 0.9
 
 
 def test_lines(models: Path, size: int) -> list[dict[str, Any]]:
-    """The lines of the size's test log; a line that is not a JSON object, such as a last line
-    being written, is left out."""
-    path = test_log_path(models, size)
-    found: list[dict[str, Any]] = []
-    for text in path.read_text().splitlines() if path.is_file() else []:
-        with contextlib.suppress(ValueError):
-            value = json.loads(text)
-            if isinstance(value, dict):
-                found.append(value)
-    return found
+    """The lines of the size's test log."""
+    return json_lines(test_log_path(models, size))
+
+
+def played_by(line: dict[str, Any], generation: int) -> bool:
+    """Whether `generation` played the test match of `line`, not a rejected candidate for it."""
+    return line.get("player") == generation and line.get("attempt") is None
 
 
 def bot_lines(tests: Sequence[dict[str, Any]], generation: int, bot: str) -> list[dict[str, Any]]:
@@ -54,7 +49,7 @@ def bot_lines(tests: Sequence[dict[str, Any]], generation: int, bot: str) -> lis
     return [
         line
         for line in tests
-        if line.get("player") == generation
+        if played_by(line, generation)
         and isinstance(line.get("opponent"), dict)
         and line["opponent"].get("strategy") == bot
     ]
@@ -83,7 +78,7 @@ def bot_win_rate(tests: Sequence[dict[str, Any]], generation: int) -> float | No
     lines = [
         line
         for line in tests
-        if line.get("player") == generation
+        if played_by(line, generation)
         and isinstance(line.get("opponent"), dict)
         and isinstance(line["opponent"].get("strategy"), str)
     ]
