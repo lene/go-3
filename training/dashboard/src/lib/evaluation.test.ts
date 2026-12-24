@@ -5,6 +5,7 @@ import {
   SERVER_MAX_GAMES,
   count,
   finalLoss,
+  gains,
   generationZeroEnded,
   generationZeroText,
   jobResult,
@@ -53,6 +54,15 @@ describe("evaluation", () => {
     expect(finalLoss(generationRow().training)).toBe("policy 3.90, value 0.70");
     expect(finalLoss(null)).toBe(NONE);
     expect(finalLoss({ ...trainingSummary(), final_loss: null })).toBe(NONE);
+  });
+
+  it("gives the gains over knowing nothing, or none without held-out games", () => {
+    expect(gains(trainingSummary({ policy_gain: 0.014, value_gain: -0.04 }))).toBe(
+      "policy +0.01, value -0.04",
+    );
+    expect(gains(trainingSummary({ policy_gain: null }))).toBe(NONE);
+    expect(gains(trainingSummary({ value_gain: null }))).toBe(NONE);
+    expect(gains(null)).toBe(NONE);
   });
 
   it("gives counts, komi and ratings, none when missing", () => {

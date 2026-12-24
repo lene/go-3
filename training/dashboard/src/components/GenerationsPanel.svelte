@@ -3,6 +3,7 @@
   import {
     count,
     finalLoss,
+    gains,
     generationZeroText,
     komi,
     offersGenerationZero,
@@ -75,6 +76,7 @@
         <th>promotion</th>
         <th>rejected</th>
         <th>final loss</th>
+        <th>gain</th>
         <th>records</th>
         <th>komi</th>
         <th>rating</th>
@@ -89,6 +91,7 @@
           <td>{promotion(row.promotion)}</td>
           <td class="wrap">{rejections(row.rejections)}</td>
           <td>{finalLoss(row.training)}</td>
+          <td>{gains(row.training)}</td>
           <td>{count(row.training?.records)}</td>
           <td>{komi(row.komi)}</td>
           <td>{rating(row.rating)}</td>
@@ -115,8 +118,11 @@
     <p>
       The rating is Elo: 400 points apart is 10 to 1 odds of winning a game, so +200 means about
       3 to 1 against generation 0, and a bot's rating is on the same scale. The final loss is the
-      policy loss plus the value loss on held-out games after the last epoch of training: lower
-      is a better fit to those games, not necessarily a stronger player. The win rate is against
+      policy loss plus the value loss on the games trained on, in the last epoch: lower is a
+      better fit to those games, not necessarily a stronger player. The gain is how far the kept
+      epoch's losses on held-out games are below those of a network that knows nothing, which
+      finds every move equally likely and every position even: near 0, the network has learned
+      nothing that holds for games it has not seen. The win rate is against
       the bots, mostly those of the bot series, which plays on this machine when you start it and
       on a cloud host launched with --bot-series; once a generation wins 90% of its games against
       every bot, it tells no more and is not offered.

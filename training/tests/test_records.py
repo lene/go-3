@@ -165,6 +165,23 @@ def test_all_samples_concatenates_in_order_and_empties_the_records(
         assert getattr(both, field).dtype == expected.dtype
 
 
+def test_baselines_are_the_losses_of_a_uniform_policy_and_of_the_best_constant_value(
+    fixture_record_path,
+):
+    record = load_record(fixture_record_path, SIZE, 0)
+    planes = replayed_planes(raw(fixture_record_path))
+    result = samples(record, record.komi)
+    # each sample's legal-looking actions: the empty points and the pass, each equally likely
+    actions = [SIZE**3 - int(plane[0].sum() + plane[1].sum()) + 1 for plane in planes]
+    uniform = [
+        -float(policy.sum()) * np.log(1 / n)
+        for policy, n in zip(result.policies, actions, strict=True)
+    ]
+    mean = result.values.mean()
+    assert result.uniform_policy_loss() == pytest.approx(np.mean(uniform), rel=1e-6)
+    assert result.constant_value_loss() == pytest.approx(np.mean((result.values - mean) ** 2))
+
+
 def _drop_last_visits(record):
     record["visits"].pop()
 

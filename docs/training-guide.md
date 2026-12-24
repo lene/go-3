@@ -135,8 +135,11 @@ The rules: [Training dashboard](development.md#training-dashboard) (Relaunches) 
 - **Promotion**: a candidate is promoted when it wins more than the threshold (55) of its match
   games (100) against its parent. The run detail and the Generations panel show every match.
 - **Charts** (Generations panel, per size): the rating (Elo, generation 0 at 0), the final loss
-  (policy plus value loss on held-out games after the last epoch) and the win rate against the
+  (policy plus value loss on the games trained on, in the last epoch) and the win rate against the
   bots (every test match against a bot, the bot series' among them), over the generations.
+- **Gain** (Generations panel, per generation from 0.8.3 on): how far the policy and the value loss
+  on held-out games are below those of a network that knows nothing. A gain near 0 means that the
+  network has learned nothing that holds for games it has not seen, whatever its final loss says.
 - **Test matches** ("Test match" panel): a local generation against bots or another local
   generation, on the engine, or on a game server for up to 10 games that you can replay in the
   3D client ([Test matches](development.md#test-matches)).

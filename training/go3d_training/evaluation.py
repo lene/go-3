@@ -227,8 +227,21 @@ class StoredGeneration:
     komi: float | None = None
 
 
+def _gain(metrics: dict[str, Any], baseline: str, loss: str) -> float | None:
+    """How far the kept epoch's held-out `loss` of a `training.json` is below its `baseline`,
+    the loss of a network that knows nothing; None if either was not measured."""
+    kept = metrics.get("best_epoch")
+    for epoch in metrics.get("losses") or []:
+        if isinstance(epoch, dict) and epoch.get("epoch") == kept:
+            worst, reached = metrics.get(baseline), epoch.get(loss)
+            if isinstance(worst, int | float) and isinstance(reached, int | float):
+                return worst - reached
+    return None
+
+
 def training_summary(metrics: dict[str, Any] | None) -> dict[str, Any] | None:
-    """What the generations panel shows of a `training.json`: the losses of the last epoch."""
+    """What the generations panel shows of a `training.json`: the training losses of the last
+    epoch and the held-out gains of the kept one."""
     if metrics is None:
         return None
     losses = metrics.get("losses") or []
@@ -238,6 +251,8 @@ def training_summary(metrics: dict[str, Any] | None) -> dict[str, Any] | None:
         "final_loss": (
             {key: final.get(key) for key in ("policy", "value", "total")} if final else None
         ),
+        "policy_gain": _gain(metrics, "uniform_policy", "validation_policy"),
+        "value_gain": _gain(metrics, "value_baseline", "validation_value"),
         "records": metrics.get("records"),
         "samples": metrics.get("samples"),
         "record_generations": metrics.get("record_generations"),

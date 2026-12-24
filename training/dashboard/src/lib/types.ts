@@ -265,6 +265,9 @@ export interface Losses {
 export interface TrainingSummary {
   epochs: number;
   final_loss: Losses | null;
+  /** How far the held-out losses are below those of a network that knows nothing. */
+  policy_gain: number | null;
+  value_gain: number | null;
   records: number | null;
   samples: number | null;
   record_generations: number[] | null;

@@ -25,6 +25,7 @@ from go3d_training.evaluation import (
     merged_matches,
     server_line,
     size_view,
+    training_summary,
 )
 from go3d_training.export import export_generation
 from go3d_training.network import NetworkConfig
@@ -138,6 +139,39 @@ def test_each_generation_has_its_promotion_metrics_and_rating() -> None:
     # generation 2 has no training.json: shown as none, not made up
     assert (two["training"], two["komi"]) == (None, None)
     assert 0 < one["rating"] < two["rating"]
+
+
+def test_the_gains_are_those_of_the_kept_epoch_over_the_baselines() -> None:
+    held_out = [
+        {"epoch": 1, "validation_policy": 4.0, "validation_value": 0.75},
+        {"epoch": 2, "validation_policy": 3.0, "validation_value": 1.5},
+    ]
+    metrics = {
+        **METRICS,
+        "best_epoch": 1,
+        "uniform_policy": 4.5,
+        "value_baseline": 1.0,
+        "losses": held_out,
+    }
+    summary = training_summary(metrics)
+    assert summary is not None
+    assert (summary["policy_gain"], summary["value_gain"]) == (0.5, 0.25)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {},  # a training.json from before the baselines
+        {"best_epoch": 1, "uniform_policy": None, "value_baseline": None},  # none held out
+        {"best_epoch": 9, "uniform_policy": 4.5, "value_baseline": 1.0},  # no such epoch
+        {"best_epoch": 1, "uniform_policy": 4.5, "value_baseline": 1.0, "losses": ["x"]},
+        {"best_epoch": 1, "uniform_policy": 4.5, "value_baseline": 1.0},  # no held-out losses
+    ],
+)
+def test_without_baselines_or_held_out_losses_there_are_no_gains(changes: dict[str, Any]) -> None:
+    summary = training_summary({**METRICS, **changes})
+    assert summary is not None
+    assert (summary["policy_gain"], summary["value_gain"]) == (None, None)
 
 
 def test_a_rejected_candidate_does_not_move_the_generations_ratings() -> None:
