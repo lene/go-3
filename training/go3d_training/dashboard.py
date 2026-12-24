@@ -13,8 +13,8 @@ the local run logs (`runs/`) and the local store, and acts through `cloud.py`:
   offer the same hosts at the same or a lower price;
 - one host runs per size: a launch confirmed for a size whose host runs is queued in the bucket,
   `training/control/queue.json`, where every dashboard shows it and can cancel it, and the
-  watcher starts it once that size's host has ended, if its reservation planned again is at
-  most the one confirmed and it still fits the limits;
+  watcher starts it once that size's host has ended, planned again, on the offers that reserve
+  at most the highest reservation confirmed and still fit the limits;
 - a cloud run stops through its stop marker, which its host sees within a minute; a local run
   stops with TERM to its process group; both go on from there in the next run;
 - a local run gets the model bucket, so it pulls and pushes its size's state there and publishes

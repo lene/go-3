@@ -193,6 +193,9 @@ export interface Plan {
     overhead_usd_per_hour: number;
     description: string;
   };
+  /** The highest reservation of the offers, the most a queued launch without a bid may reserve;
+   * missing from an older dashboard process, which allows that of the first offer. */
+  highest_reservation_usd?: number;
   month: { counted_usd: number; after_usd: number; limit_usd: number };
   run_limit_usd: number;
   /** What the launch waits for if its size is busy: confirming it queues it in the bucket. */

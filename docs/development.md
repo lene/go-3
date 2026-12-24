@@ -881,9 +881,9 @@ What the page does, through `cloud.py`:
   of the size waits for its relaunch or is being relaunched, launches of the size are queued
   already, or a queued one started in the last 10 minutes) says what it queues behind, and
   confirming it adds an entry to `training/control/queue.json` in the bucket instead of
-  launching: its options, whether a commit was given, its branch, its relaunches and the reservation
-  confirmed. Every write of the queue is conditional (`cloud.rewrite`), so two dashboards lose
-  no entry. The job list of every dashboard shows the entries ("waiting"), each with a cancel,
+  launching: its options, whether a commit was given, its branch, its relaunches and the highest
+  reservation of the offers shown, which the page names. Every write of the queue is conditional
+  (`cloud.rewrite`), so two dashboards lose no entry. The job list of every dashboard shows the entries ("waiting"), each with a cancel,
   which removes it conditionally (one that has started is "not queued" any more). Every minute
   the watcher takes the oldest entry of each size whose ledger runs have ended, whose relaunches
   are done, and on which no host runs (asked of every region then), out of the queue, by a
@@ -891,10 +891,11 @@ What the page does, through `cloud.py`:
   the next entry of the size waits 10 minutes for its host to show. Then it plans the launch
   again, on its branch's head as GitHub has it then if no commit was given (master for an entry
   queued before entries had a branch; GitHub not answering
-  leaves the entry queued until the next pass), and starts it only on the offers whose
-  reservation is at most the one confirmed, within the limits as the ledger has them then. A
-  launch queued with a spot bid keeps it and starts on the offers at or below it at their price
-  then (each reserved at the bid), within the limits; with none under the bid the job fails with
+  leaves the entry queued until the next pass), and starts it only on the offers that reserve at
+  most that highest reservation, within the limits as the ledger has them then. (Up to 0.8.1 the
+  first offer's reservation was the most: the other L4 offers cost more per hour, so they were
+  left out, the first one too once its price rose, and the T4 was taken.) A launch queued with a
+  spot bid keeps it and starts on the offers at or below it at their price then (each reserved at the bid), within the limits; with none under the bid the job fails with
   the refusal.
   Otherwise the launch is a failed job with the reason, and the entry does not return. Queued
   launches start only while a dashboard runs; `cloud-run` refuses a busy size as before.
@@ -925,10 +926,10 @@ What the page does, through `cloud.py`:
   times the spot price counts as a bid). It gets the hours and `--promotions` of the chain's first
   run less those that the chain's runs used and achieved, so all of them together keep to what
   was launched; with under half an hour or no promotion left there is no relaunch, and the page
-  says why. Every try leaves out the zone the run was reclaimed in, its ledger
-  entry's `availability_zone`, since a reclaim empties a zone, unless it is the only usable one:
-  then its log says "only the reclaimed zone <zone> is usable: relaunching there". A launch that
-  is no relaunch keeps every zone. The new run
+  says why. Every try leaves out the offer the run was reclaimed from, the `instance_type` and
+  `availability_zone` of its ledger entry, unless it is the only usable one: then its log says
+  "only the reclaimed <type> in <zone> is usable: relaunching there". The zone's other types stay,
+  since each has its own spot capacity. A launch that is no relaunch keeps every offer. The new run
   inherits the count with one more used. A run stopped from the page, or one followed by a later
   run of the same size and commit (launched again by hand), is not relaunched. Without capacity
   (or any other refusal or failure) it is tried again every 20 minutes, 9 times at most, then the

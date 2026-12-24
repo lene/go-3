@@ -60,9 +60,10 @@ limit (see [Budget](#budget)). The details are in
 One host runs per size, local or cloud. A launch confirmed for a size that is busy, or waits for
 a relaunch, is queued in the bucket instead: the job list shows it as "waiting", with a cancel.
 Every dashboard on the same bucket sees the queue. Once the size is free, the watcher plans the
-launch again (on the branch's head then, unless a commit was given) and starts it if its
-reservation is at most the one you confirmed. With a bid, it starts only on offers at or below
-it. Queued launches of one size start in the order you confirmed them.
+launch again (on the branch's head then, unless a commit was given) and starts it on the offers
+that reserve at most the amount on the confirm button, that of the dearest offer shown. With a
+bid, it starts only on offers at or below it. Queued launches of one size start in the order you
+confirmed them.
 
 ## Follow a run
 
@@ -104,9 +105,9 @@ self-play batch goes on from their saved moves. An interrupted training of a can
 over (about 30 minutes on size 9).
 
 - **Reclaim**: the dashboard relaunches the run with the hours and promotions that are left of the
-  chain, its commit, its loop options and its bid, in another zone if one is usable. Without
-  capacity it tries again every 20 minutes, 9 times at most. A chain with under half an hour or
-  no promotion left is not relaunched.
+  chain, its commit, its loop options and its bid, on another host type or in another zone if one
+  is usable. Without capacity it tries again every 20 minutes, 9 times at most. A chain with under
+  half an hour or no promotion left is not relaunched.
 - **Resume after a deadline, a stop, a failure or exceeded rejections**: launch the same size
   again. Every launch of a size goes on from the size's state and its published generations. A
   host that died without a notice loses at most the last 5 minutes of its games, or the training
