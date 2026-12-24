@@ -193,6 +193,10 @@ describe("actions", () => {
     expect(confirmText(plan())).toBe("confirm: reserve 3.61 USD and launch");
     const busy = plan({ queued_behind: "training host i-0123 (run r) is running" });
     expect(confirmText(busy)).toBe("confirm: queue, to reserve at most 3.61 USD at its start");
+    // the dearest offer shown, not the first one
+    expect(confirmText({ ...busy, highest_reservation_usd: 7.12 })).toBe(
+      "confirm: queue, to reserve at most 7.12 USD at its start",
+    );
   });
 
   it("names the commit a plan runs: master at its start if queued without one", () => {
@@ -225,7 +229,10 @@ describe("actions", () => {
     expect(bidText(bid)).toMatch(/^Spot bid 0\.6500 USD\/h: only the offers at or below it/);
     expect(bidText(bid)).toMatch(/relaunch after a spot reclaim keeps it/);
     expect(queuedStartText(plan())).toBe(
-      "only if its reservation is at most this one and it still fits the limits",
+      "only on offers that reserve at most 3.61 USD and still fit the limits",
+    );
+    expect(queuedStartText(plan({ highest_reservation_usd: 7.12 }))).toBe(
+      "only on offers that reserve at most 7.12 USD and still fit the limits",
     );
     expect(queuedStartText(bid)).toBe(
       "on the offers at or below the bid of 0.6500 USD/h, if it still fits the limits",

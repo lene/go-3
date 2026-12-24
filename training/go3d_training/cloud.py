@@ -567,15 +567,19 @@ def only_type(surveys: Sequence[Survey], name: str) -> list[Survey]:
     return kept
 
 
-def outside_zone(offers: Sequence[Offer], zone: str, out: Writer) -> list[Offer]:
-    """The offers outside `zone`, where the run that a relaunch relaunches was reclaimed; all of
-    them, in it, if no other zone is usable."""
-    kept = [offer for offer in offers if offer.zone != zone]
+def without_reclaimed(
+    offers: Sequence[Offer], reclaimed: tuple[str | None, str | None], out: Writer
+) -> list[Offer]:
+    """The offers but the `reclaimed` one, the zone and instance type that the run of a relaunch
+    was reclaimed from; that one too if no other is usable. The zone's other types stay, since
+    each has its own spot capacity."""
+    zone, name = reclaimed
+    kept = [offer for offer in offers if (offer.zone, offer.spec.name) != reclaimed]
     if not kept:
-        out(f"{PROGRAM}: only the reclaimed zone {zone} is usable: relaunching there")
+        out(f"{PROGRAM}: only the reclaimed {name} in {zone} is usable: relaunching there")
         return list(offers)
     if len(kept) < len(offers):
-        out(f"{PROGRAM}: leaves out {zone}, the zone the run was reclaimed in")
+        out(f"{PROGRAM}: leaves out {name} in {zone}, which the run was reclaimed from")
     return kept
 
 
@@ -1104,13 +1108,13 @@ def plan_run(
     now: datetime,
     out: Writer = _stdout,
     queue_ok: bool = False,
-    avoid_zone: str | None = None,
+    reclaimed: tuple[str | None, str | None] | None = None,
 ) -> Plan:
     """The usable offers, at or below the spot bid if there is one, if no training host of the
     run's size runs and the limits allow the cheapest one. With `queue_ok`, a running host of
     the size is no refusal but the plan's `busy`, for a launch that waits for it to end (the
-    dashboard's queue). A relaunch after a spot reclaim names the zone of the reclaim as
-    `avoid_zone`, which is left out unless it is the only usable one."""
+    dashboard's queue). A relaunch after a spot reclaim names the zone and instance type of the
+    host as `reclaimed`, an offer that is left out unless it is the only usable one."""
     account = account_id(aws, options)
     bucket = model_bucket(account, options)
     limits = read_limits(aws, options)
@@ -1131,8 +1135,8 @@ def plan_run(
     offers = under_bid(ranked(surveys, scores), options.max_price)
     if options.max_price is not None:
         out(f"{PROGRAM}: spot bid {options.max_price:.4f} USD/h: no dearer offer is tried")
-    if avoid_zone is not None:
-        offers = outside_zone(offers, avoid_zone, out)
+    if reclaimed is not None:
+        offers = without_reclaimed(offers, reclaimed, out)
     for line in offers_text(offers, surveys):
         out(line)
     key = ledger_key(now)

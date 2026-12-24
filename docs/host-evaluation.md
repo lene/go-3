@@ -123,6 +123,13 @@ days. What helps:
   placement score 9, each AWS answer suggesting the zone that had just failed; AWS knows which
   pools are free, the launcher learned it only by failing.
 
+**The L4 is often not to be had.** From the evening of 2026-12-22 to that of 2026-12-23, AWS
+filled 4 of the 51 fleet requests that the account made for an L4 in Paris, all four with a
+g6.2xlarge in eu-west-3b, and all 10 for a T4. No other region has an L4 below 0.63 USD/h, which
+costs more per game than the T4 in Paris. A launch without a chosen GPU then takes a T4 at once
+and keeps it to its end; one with the GPU L4 fails, and a relaunch of it is tried every 20
+minutes, 9 times.
+
 ### Cost per promoted generation
 
 Every cloud run up to 2026-12-22, from the dashboard's runs list: the cost as settled or shown,

@@ -4,6 +4,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.8.2] - 2026-12-24
+
+### Fixed
+
+- A queued launch without a spot bid takes the L4 offers it was shown. It could reserve at most
+  what its first offer, the cheapest L4, did when it was confirmed, which left out every other L4,
+  and the first one too once its price rose, but never the T4. The most is now the reservation of
+  the dearest offer shown, and the launch form names it. A launch that is in the queue already
+  keeps the amount it was confirmed with.
+- A relaunch after a spot reclaim leaves out only the instance type and zone it was reclaimed
+  from, not the whole zone: a reclaimed T4 no longer rules out the L4 hosts of its zone.
+
+### Added
+
+- `docs/host-evaluation.md`: how rarely AWS had an L4 in Paris on 2026-12-22 and 23.
+
 ## [0.8.1] - 2026-12-23
 
 ### Fixed
@@ -518,6 +534,7 @@ No change since 0.7.120 but the version.
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.8.2]: https://github.com/lene/go-3/compare/0.8.1...0.8.2
 [0.8.1]: https://github.com/lene/go-3/compare/0.8.0...0.8.1
 [0.8.0]: https://github.com/lene/go-3/compare/0.7.120...0.8.0
 [0.7.120]: https://github.com/lene/go-3/compare/0.7.119...0.7.120
