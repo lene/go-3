@@ -11,7 +11,7 @@ import json
 import re
 import shlex
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -43,6 +43,8 @@ LOCAL = "local"
 
 BOOTING = "booting"
 RUNNING = "running"
+# a run of a group between two hosts, or before its first one
+WAITING = "waiting"
 DONE = "done"
 STOPPED = "stopped"
 # the host state of a run whose region could not be asked
@@ -59,6 +61,10 @@ EPOCHS = "epochs"
 
 LINE_TIME = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
 HOST_LINE = re.compile(rf"({LINE_TIME}) go3d-training: (.*)")
+# the first line of a host
+HOST_START = re.compile(r"run \S+ of commit .*")
+# what a host of a group costs before its first line and after its last uploaded one
+HOST_MARGIN = timedelta(minutes=10)
 # the time in front of a line of the loop or of its steps; the logs before it have none
 TIMED_LINE = re.compile(rf"({LINE_TIME}) (?:{gpu.FIELD.pattern} )?(.*)")
 # the cause of the end of a host, the last line of its log (cloud_bootstrap.sh)
@@ -154,6 +160,20 @@ class LogSummary:
     loop_args: str | None = None
     match_result: str | None = None
     promotions: int = 0
+    # the hosts that wrote the log, one after the other
+    hosts: int = 0
+    # how long the hosts before the last one ran, and the first and latest line of the last one:
+    # the latest with a time, which a log says no more by
+    earlier_seconds: float = 0.0
+    host_started: datetime | None = None
+    latest: datetime | None = field(default=None, compare=False)
+
+    def host_seconds(self, until: datetime | None = None) -> float:
+        """How long the hosts ran by their lines, the last one up to `until` if it still runs."""
+        end = until or self.latest
+        if self.host_started is None or end is None:
+            return self.earlier_seconds
+        return self.earlier_seconds + max((end - self.host_started).total_seconds(), 0.0)
 
 
 def _time(text: str) -> datetime | None:
@@ -180,16 +200,44 @@ def summarize(text: str) -> LogSummary:
         line = raw.strip()
         host = HOST_LINE.fullmatch(line)
         if host:
-            _host_line(summary, _time(host.group(1)), host.group(2))
+            at, message = _time(host.group(1)), host.group(2)
+            if HOST_START.fullmatch(message):
+                _new_host(summary, at)
+                step = None
+            summary["latest"] = at
+            _host_line(summary, at, message)
             continue
         timed = TIMED_LINE.fullmatch(line)
         at = _time(timed.group(1)) if timed else None
+        summary["latest"] = at or summary.get("latest")
         step = _loop_line(summary, timed.group(2) if timed else line, step, at)
     if step is not None:
         description, progress = step
         summary["stage"] = description
         summary["progress"] = progress.progress(description)
     return LogSummary(**summary)
+
+
+# what a log says of its last host only
+OF_ONE_HOST = (
+    "host_end",
+    "loop_end",
+    "end_line",
+    "spot_interruption",
+    "stop_requested",
+    "deadline_warning",
+    "stage_started",
+)
+
+
+def _new_host(summary: dict[str, Any], at: datetime | None) -> None:
+    """Counts a host that starts, and drops how the one before it ended."""
+    earlier = LogSummary(**summary)
+    summary["hosts"] = earlier.hosts + 1
+    summary["earlier_seconds"] = earlier.host_seconds()
+    summary["host_started"] = at
+    for name in OF_ONE_HOST:
+        summary.pop(name, None)
 
 
 def _host_line(summary: dict[str, Any], at: datetime | None, message: str) -> None:
@@ -302,6 +350,10 @@ class Run:
     promotions: int = 0
     # the spot bid that the operator gave a cloud run, None for the one made from the price
     bid: float | None = None
+    # the Auto Scaling group that starts the hosts of a cloud run, None for a run of one host
+    group: str | None = None
+    # the hosts that wrote to the run's log so far
+    hosts: int = 0
 
     @property
     def running(self) -> bool:
@@ -426,6 +478,42 @@ def _cloud_end(
     return End(outcome, at, note)
 
 
+def is_over(summary: LogSummary) -> bool:
+    """Whether the last host of a log ended its run: any end but an interruption, after which a
+    group starts the next host."""
+    return summary.host_end not in (None, INTERRUPTED)
+
+
+def _group_end(
+    log: HostLog | None, host_state: str | None, deadline: datetime, now: datetime
+) -> End:
+    """The end of a run whose group starts a new host for one that is gone."""
+    summary = log.summary if log is not None else LogSummary()
+    if is_over(summary) or summary.stop_requested or summary.deadline_warning:
+        end = _cloud_end(log, host_state, deadline, now)
+        if end.outcome in ENDED and end.outcome != RECLAIMED:
+            return end
+    if host_state is None or host_state == UNKNOWN_HOST:
+        return End(RUNNING)
+    if host_state in ACTIVE_STATES:
+        # before the first line of a new host, the log ends with the one before it
+        return End(BOOTING if log is None or summary.host_end is not None else RUNNING)
+    if now < deadline:
+        return End(WAITING)
+    return End(DEADLINE, deadline, "no host was left at the deadline")
+
+
+def _group_cost(
+    summary: LogSummary, host_state: str | None, now: datetime, rate: float, reserved: Any
+) -> float:
+    """What the hosts of a group cost by the lines of its log, without the time between them;
+    never 0, which settles a launch that failed."""
+    runs = host_state in ACTIVE_STATES and summary.host_end is None
+    margin = max(summary.hosts, 1) * HOST_MARGIN.total_seconds()
+    usd = (summary.host_seconds(now if runs else None) + margin) / 3600 * rate
+    return usd if reserved is None else min(usd, float(reserved))
+
+
 def cloud_run(
     entry: dict[str, Any],
     log: HostLog | None,
@@ -438,7 +526,9 @@ def cloud_run(
     started = launched_at(entry)
     hours = requested_hours(entry)
     deadline = started + timedelta(hours=hours)
-    end = _cloud_end(log, host_state, deadline, now)
+    group = entry.get("group")
+    find_end = _cloud_end if group is None else _group_end
+    end = find_end(log, host_state, deadline, now)
     elapsed = max(((end.at or now) - started).total_seconds(), 0.0)
     # at the max price, not the spot price at the launch: AWS bills each hour's spot price, up
     # to the max price, so the cost the page shows and settles never falls below the bill
@@ -447,7 +537,10 @@ def cloud_run(
     )
     summary = log.summary if log is not None else LogSummary()
     settled = entry.get("settled_usd")
-    logged_end = summary.host_end is not None
+    cost = elapsed / 3600 * rate
+    if group is not None:
+        cost = _group_cost(summary, host_state, now, rate, entry.get("reserved_usd"))
+    logged_end = summary.host_end is not None and end.at == summary.last_time
     final = end.outcome in ENDED and (logged_end or now >= deadline + HOST_LOOKUP_MARGIN)
     return Run(
         run_id=entry["run_id"],
@@ -462,7 +555,7 @@ def cloud_run(
         elapsed_seconds=elapsed,
         end_line=end.note,
         match_result=summary.match_result,
-        cost_usd=float(settled) if settled is not None else elapsed / 3600 * rate,
+        cost_usd=float(settled) if settled is not None else cost,
         region=entry.get("region"),
         zone=entry.get("availability_zone"),
         instance_type=entry.get("instance_type"),
@@ -479,6 +572,8 @@ def cloud_run(
         settled=settled is not None,
         promotions=summary.promotions,
         bid=given_bid(entry),
+        group=group,
+        hosts=summary.hosts,
     )
 
 

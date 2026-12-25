@@ -27,6 +27,7 @@ from go3d_training.runs import (
     RECLAIMED,
     RUNNING,
     STOPPED,
+    WAITING,
     HostLog,
     Progress,
     cloud_run,
@@ -360,6 +361,104 @@ def test_a_host_gone_before_its_last_line_ended_by_the_cause_it_logged(line, out
     run = run_of(text, state="terminated", now=LAUNCHED + timedelta(hours=12), uploaded=uploaded)
     assert run.outcome == outcome
     assert run.ended == uploaded
+
+
+# runs of a group, whose hosts write one log
+
+
+GROUP = {"group": f"go3d-training-{RUN_ID}"}
+RECLAIM = (
+    host_line("10:00:00", "spot interruption: AWS reclaims the host at 10:02:00Z ({})"),
+    host_line("10:01:00", "interrupted: the host shuts down (deadline or spot interruption)"),
+)
+PROMOTION = "promoted with more than 55 wins: candidate won 60 of 100 games"
+SECOND = host_line("12:00:00", "run 20261210T080000Z-9-be4b25e of commit be4b25e, promotion-loop")
+
+
+def group_run(text: str | None, state: str | None, hours: float, **changes):
+    log = HostLog(summarize(text)) if text is not None else None
+    return cloud_run(entry(**GROUP, **changes), log, state, LAUNCHED + timedelta(hours=hours))
+
+
+def test_a_new_host_clears_the_end_of_the_one_before():
+    summary = summarize(log(MATCH, PROMOTION, *RECLAIM, SECOND))
+    assert summary.hosts == 2
+    assert (summary.host_end, summary.end_line, summary.spot_interruption) == (None, None, False)
+    assert (summary.stage, summary.promotions) == (None, 1)
+    again = summarize(log(MATCH, PROMOTION, *RECLAIM, SECOND, MATCH, PROMOTION))
+    assert again.promotions == 2
+
+
+def test_the_cost_of_a_group_run_leaves_out_the_time_without_a_host():
+    text = log(*RECLAIM, SECOND, host_line("13:00:00", "done: promotion-loop finished"))
+    run = group_run(text, None, 6)
+    # the hosts ran from 8:01 to 10:01 and from 12:00 to 13:00, each with 10 minutes on top
+    assert run.cost_usd == pytest.approx((3 + 1 / 3) * (0.072 + OVERHEAD), abs=1e-5)
+    assert (run.outcome, run.hosts, run.final) == (DONE, 2, True)
+    assert run.elapsed_seconds == 5 * 3600
+    assert group_run(text, None, 6, reserved_usd=0.1).cost_usd == 0.1
+
+
+def test_the_time_of_a_host_without_a_last_line_goes_to_the_last_line_of_its_loop():
+    text = log(SELF_PLAY, "2026-12-10T09:31:00Z 20 of 200 games played", SECOND)
+    run = group_run(text, "running", 5)
+    # 90 minutes, and the hour since the second host started
+    assert run.cost_usd == pytest.approx((2.5 + 1 / 3) * (0.072 + OVERHEAD), abs=1e-5)
+
+
+@pytest.mark.parametrize("lines", [RECLAIM, (), RECLAIM[:1]])
+def test_a_group_run_between_two_hosts_is_waiting(lines):
+    run = group_run(log(SELF_PLAY, *lines), "terminated", 3)
+    assert (run.outcome, run.running, run.final, run.ended) == (WAITING, True, False, None)
+
+
+def test_a_group_run_whose_first_host_is_to_come_is_waiting():
+    run = group_run(None, "terminated", 1)
+    assert (run.outcome, run.hosts) == (WAITING, 0)
+
+
+def test_a_group_run_with_a_new_host_is_booting_until_its_first_line():
+    assert group_run(log(*RECLAIM), "running", 3).outcome == BOOTING
+    assert group_run(log(*RECLAIM, SECOND), "running", 5).outcome == RUNNING
+
+
+@pytest.mark.parametrize("text", [log(SELF_PLAY, *RECLAIM), None])
+def test_a_group_run_after_its_deadline_has_ended(text):
+    early = group_run(text, "terminated", 9.1)
+    assert (early.outcome, early.final) == (DEADLINE, False)
+    late = group_run(text, "terminated", 9.5)
+    assert (late.outcome, late.final) == (DEADLINE, True)
+    assert late.ended == LAUNCHED + timedelta(hours=9)
+    # never 0, which would be the settlement of a launch that failed
+    assert late.cost_usd > 0
+
+
+@pytest.mark.parametrize(
+    ("lines", "outcome"),
+    [
+        ((host_line("09:00:00", "failed: promotion-loop, exit code 1"),), FAILED),
+        ((host_line("09:00:00", "stopped: the stop marker s3://b/k is set"),), STOPPED),
+        (
+            (host_line("09:00:00", "stop requested: 2026-12-10T08:59:30+00:00"), RECLAIM[1]),
+            STOPPED,
+        ),
+        (
+            (
+                f"promotion-loop: exceeded rejections: {REJECTED}",
+                host_line("09:00:00", "failed: promotion-loop, exit code 1"),
+            ),
+            EXCEEDED_REJECTIONS,
+        ),
+    ],
+)
+def test_a_group_run_that_ended_waits_for_no_host(lines, outcome):
+    run = group_run(log(SELF_PLAY, *lines), "terminated", 3)
+    assert (run.outcome, run.final) == (outcome, True)
+
+
+def test_a_run_without_a_group_ends_as_before():
+    run = run_of(log(SELF_PLAY, *RECLAIM), "terminated", LAUNCHED + timedelta(hours=3))
+    assert (run.outcome, run.hosts) == (RECLAIMED, 1)
 
 
 def test_an_unknown_host_state_counts_as_running():
