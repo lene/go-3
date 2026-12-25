@@ -33,9 +33,9 @@ object Opponent:
     else Right(Strategies(names))
 
 /** What a test match does: `games` games of the promoted generation `generation` of size `size`,
-  * or of the candidate for it that a match rejected at `attempt`, against `opponent`, with `simulations` per move for each generation, from the model store
-  * `modelStore` on `device`. `seed` and the game number make each game; `parallel` games are
-  * played at the same time.
+  * or of the candidate for it that a match rejected at `attempt`, against `opponent`, with
+  * `simulations` per move for each generation, from the model store `modelStore` on `device`.
+  * `seed` and the game number make each game; `parallel` games are played at the same time.
   */
 final case class VersusOptions(
     size: Int,

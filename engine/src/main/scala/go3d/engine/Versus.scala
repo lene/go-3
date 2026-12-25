@@ -10,7 +10,8 @@ import java.time.Instant
 import scala.util.{Failure, Success, Try, Using}
 
 /** A test match: a promoted generation, or a rejected candidate, plays `SetStrategy` bots or
-  * another promoted generation, to measure it; nothing is promoted or moved (`docs/model-contract.md`, The test log).
+  * another promoted generation, to measure it; nothing is promoted or moved
+  * (`docs/model-contract.md`, The test log).
   *
   * {{{
   * sbt "engine/runMain go3d.engine.Versus --size 5 --generation 2 --opponent closestToCenter"
