@@ -2,8 +2,11 @@
 
 A launch is planned first: `plan_run` checks the running hosts, generation 0, the offers and
 the limits, and the page shows the offers and the reservation. A confirmed plan is planned again
-and launched on the offers shown at the same or a lower price only. A reclaimed run, one whose
-log has the spot interruption line, is relaunched with the commit and loop arguments of its
+and launched on the offers shown at the same or a lower price only. A launch with relaunches is
+an Auto Scaling group (`cloud.start_group`), in which AWS starts the next host after a reclaim:
+the dashboard relaunches none of its hosts, and need not run for it. A reclaimed run without a
+group, as every run before 0.8.7, whose log has the spot interruption line, is relaunched with
+the commit and loop arguments of its
 ledger entry while its chain has relaunches left, for the hours and promotions that the runs of
 the chain left of those of its first run; without capacity it is tried again every
 `RELAUNCH_RETRY`, `RELAUNCH_TRIES` times at most. Before anything is spent, the relaunch is
@@ -285,7 +288,7 @@ class Launches:
         lines: list[str] = []
         plan = cloud.plan_run(options, self.aws, now, lines.append, queue_ok=True)
         behind = self._queued_behind(options.size, plan.busy, now)
-        reservation = cloud.reserve(plan.offers[0], options)
+        reservation = cloud.run_reservation(plan.offers, options)
         # what a queued launch may reserve: the first offer is the cheapest per game, an L4,
         # which costs more per hour than a T4 and less than the other L4s
         highest = max(cloud.reserve(offer, options).usd for offer in plan.offers)
@@ -400,7 +403,7 @@ class Launches:
         offers = approved(plan.offers, pending.offers)
         if not offers:
             raise DashboardError("the offers shown are gone or dearer now: plan again")
-        cloud.start_host(options, self.aws, now, replace(plan, offers=offers), job.lines.append)
+        cloud.start(options, self.aws, now, replace(plan, offers=offers), job.lines.append)
         job.run_id = cloud.host_run_id(now, options.size, options.commit)
         self.states.update(job.run_id, relaunches=pending.relaunches, used=0)
 
@@ -554,7 +557,7 @@ class Launches:
         plan = cloud.plan_run(options, self.aws, now, job.lines.append)
         if options.max_price is None:
             plan = replace(plan, offers=_confirmed_offers(plan.offers, options, confirmed))
-        cloud.start_host(options, self.aws, now, plan, job.lines.append)
+        cloud.start(options, self.aws, now, plan, job.lines.append)
         job.run_id = cloud.host_run_id(now, options.size, options.commit)
         self.states.update(job.run_id, relaunches=entry.get("relaunches", 0), used=0)
 
@@ -742,6 +745,7 @@ def _queued_options(
         size=size,
         max_price=None if bid is None else float(bid),
         instance_type=choice,
+        relaunches=int(entry.get("relaunches", 0)),
     )
 
 

@@ -107,8 +107,22 @@ export function relaunchStatus(relaunch: Relaunch | undefined): string | null {
 /** The stage column: the step, or why there is none. */
 export function stage(run: Run): string {
   if (run.stage) return run.stage;
+  if (run.outcome === "waiting") return "waiting for a host";
   if (run.outcome === "booting") return "booting";
   return run.running ? "setting up" : NONE;
+}
+
+/** The host of a cloud run and, in a group, which of the hosts it can have. */
+export function hostLine(run: Run): string {
+  const place = run.zone ?? run.region;
+  // the log counts the hosts: one that boots or is waited for is not in it yet
+  const coming = run.outcome === "waiting" || run.outcome === "booting";
+  const which = `host ${run.hosts + (coming ? 1 : 0)} of ${(run.relaunch?.allowed ?? 0) + 1}`;
+  if (run.outcome === "waiting") return `waiting for ${which} in ${place}`;
+  const instance = run.instance_id ? `, ${run.instance_id}` : "";
+  const state = run.host_state ? ` (${run.host_state})` : "";
+  const host = `${run.instance_type ?? "any type"} in ${place}${instance}${state}`;
+  return run.group ? `${which}: ${host}` : host;
 }
 
 /** When the run's current step is expected to end, at the pace it has had since it began; null

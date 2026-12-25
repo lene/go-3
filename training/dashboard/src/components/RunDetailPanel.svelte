@@ -4,6 +4,7 @@
     POLL_MS,
     POLL_SECONDS,
     duration,
+    hostLine,
     outcomeClass,
     plural,
     relaunchCountProblem,
@@ -127,9 +128,10 @@
     <Help panel="the run details">
       <p>
         The selected run: its outcome, host, commit, deadline and cost so far, the promotion
-        matches of its size that it played, and its log below. The relaunch count is how many
-        times a spot reclaim relaunches the run's chain; it cannot go below what the chain has
-        used. The panel refreshes every {POLL_SECONDS} s.
+        matches of its size that it played, and its log below. A run launched with relaunches has
+        an Auto Scaling group: after a spot reclaim AWS starts its next host as soon as there is
+        one, and all its hosts write to one log. The relaunch count of a run from before 0.8.7
+        can be changed, but not below what its chain has used. The panel refreshes every {POLL_SECONDS} s.
       </p>
     </Help>
     {#if error}<p class="error">{error}</p>{/if}
@@ -145,12 +147,7 @@
           {#if run.kind === "cloud"}
             <tr>
               <th>host</th>
-              <td>
-                {run.instance_type} in {run.zone ?? run.region}{run.instance_id
-                  ? `, ${run.instance_id}`
-                  : ""}
-                {run.host_state ? `(${run.host_state})` : ""}
-              </td>
+              <td>{hostLine(run)}</td>
             </tr>
             <tr><th>commit</th><td>{run.commit}</td></tr>
             <tr><th>deadline</th><td>{time(run.deadline)} ({run.hours} h)</td></tr>
@@ -165,7 +162,12 @@
         </tbody>
       </table>
       {#if run.stop_note}<p class="note">{run.stop_note}</p>{/if}
-      {#if run.relaunch}
+      {#if run.relaunch && run.group}
+        <p>
+          relaunches after a spot reclaim: {run.relaunch.used} of {run.relaunch.allowed} used
+          <span class="muted">, fixed at the launch: AWS starts the next host</span>
+        </p>
+      {:else if run.relaunch}
         <p>
           <label>
             relaunches after a spot reclaim

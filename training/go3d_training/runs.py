@@ -478,6 +478,11 @@ def _cloud_end(
     return End(outcome, at, note)
 
 
+def has_ended(summary: LogSummary) -> bool:
+    """Whether the last host of a log wrote its last line."""
+    return summary.host_end is not None
+
+
 def is_over(summary: LogSummary) -> bool:
     """Whether the last host of a log ended its run: any end but an interruption, after which a
     group starts the next host."""

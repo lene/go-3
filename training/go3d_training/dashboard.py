@@ -136,7 +136,9 @@ REQUEST_HEADER = "X-Training-Dashboard"
 MAX_BODY = 64 * 1024
 # the kind of the job that exports and publishes a size's generation 0
 GENERATION_ZERO_JOB = "generation 0"
-AUTO_RELAUNCH_NOTE = "auto-relaunch and queued launches work only while a dashboard runs"
+AUTO_RELAUNCH_NOTE = (
+    "queued launches, and relaunches of runs from before 0.8.7, work only while a dashboard runs"
+)
 # the loop options that the launch and local forms show as fields, by their LoopOptions names
 LOOP_FIELDS = (
     "promotions",
@@ -433,7 +435,7 @@ class Dashboard:
         if run.kind == runs.CLOUD:
             fields["relaunch"] = {
                 "allowed": settings.get("relaunches", 0),
-                "used": settings.get("used", 0),
+                "used": settings.get("used", 0) if run.group is None else max(run.hosts - 1, 0),
                 "tries": settings.get("tries", 0),
                 "max_tries": RELAUNCH_TRIES,
                 "next_try": settings.get("next_try"),
@@ -602,6 +604,7 @@ class Dashboard:
             size=size,
             max_price=bid,
             instance_type=choice,
+            relaunches=relaunches,
         )
         return options, relaunches, bool(given), branch
 
@@ -610,7 +613,12 @@ class Dashboard:
         if not run.running:
             raise DashboardError(f"run {run_id} has ended: {run.outcome}")
         now = self.clock()
-        if run.kind == runs.CLOUD:
+        if run.outcome == runs.WAITING:
+            bucket = self.bucket()
+            waiting = cloud.Host(str(run.region), str(run.group), "", run.outcome, run_id)
+            written = cloud.end_waiting_run(self.aws, bucket.name, bucket.region, waiting, now)
+            bucket.wrote(cloud.log_key(run_id), written)
+        elif run.kind == runs.CLOUD:
             bucket = self.bucket()
             cloud.request_stop(self.aws, bucket.name, bucket.region, run_id, now)
         elif run.pid is not None:
@@ -627,6 +635,8 @@ class Dashboard:
         run, _ = self.sources.find(run_id)
         if run.kind != runs.CLOUD:
             raise DashboardError("only a cloud run is relaunched")
+        if run.group is not None:
+            raise DashboardError("the relaunches of a run with a group are fixed at its launch")
         count = _count(form.get("count"), "relaunches", MAX_RELAUNCHES)
         used = self.run_states.get(run_id).get("used", 0)
         if count < used:

@@ -47,6 +47,8 @@ export function cloudRun(changes: Partial<Run> = {}): Run {
     pid: null,
     final: false,
     settled: false,
+    group: null,
+    hosts: 1,
     relaunch: relaunch(),
     ...changes,
   };

@@ -1,3 +1,4 @@
+import base64
 import http.client
 import io
 import json
@@ -40,7 +41,13 @@ from test_loop import SLEEPER, add_records, make_model
 
 from go3d_training import dashboard as dashboard_module
 from go3d_training import loop, series
-from go3d_training.cloud import BID_REFUSAL, DEFAULT_STACK_REGION, CloudError, RunOptions
+from go3d_training.cloud import (
+    BID_REFUSAL,
+    DEFAULT_STACK_REGION,
+    RUN_TAG,
+    CloudError,
+    RunOptions,
+)
 from go3d_training.dashboard import (
     BRANCHES_SECONDS,
     GITHUB_BRANCH_PAGES,
@@ -76,6 +83,8 @@ class BucketAws(FakeAws):
     """The fake AWS CLI, whose bucket lists every key under a prefix, with its ETag."""
 
     def list_objects_v2(self, region: str, args: list[str]) -> Any:
+        if "--delimiter" in args:
+            return super().list_objects_v2(region, args)
         bucket, prefix = (args[args.index(option) + 1] for option in ("--bucket", "--prefix"))
         root = f"s3://{bucket}/"
         keys = [uri[len(root) :] for uri in self.objects if uri.startswith(root + prefix)]
@@ -230,8 +239,8 @@ def test_a_cloud_run_shows_the_stage_and_games_of_its_log(board, aws, clock) -> 
     assert run["host_state"] == "running"
     assert run["instance_id"] == INSTANCE
     assert run["cost_usd"] == pytest.approx((1 + 31 / 3600) * (0.66 + 0.015959))
-    note = "auto-relaunch and queued launches work only while a dashboard runs"
-    assert board.runs_view()["note"] == note
+    note = "queued launches, and relaunches of runs from before 0.8.7, work only while a dashboard"
+    assert board.runs_view()["note"] == f"{note} runs"
 
 
 def test_a_region_that_cannot_be_asked_leaves_its_runs_unknown(board, aws) -> None:
@@ -778,7 +787,7 @@ def test_branch_order_puts_master_first_once() -> None:
 
 
 def test_a_confirmed_plan_launches_as_cloud_run_does(board, aws, clock) -> None:
-    plan = board.plan_launch(launch_form(relaunches=2))
+    plan = board.plan_launch(launch_form(relaunches=0))
     assert plan["offers"][0]["description"].startswith("g6.xlarge in us-east-1a")
     assert plan["reservation"]["usd"] == pytest.approx((9 + 1 / 6) * (0.66 + 0.015959), abs=1e-4)
     assert plan["month"] == {
@@ -804,7 +813,122 @@ def test_a_confirmed_plan_launches_as_cloud_run_does(board, aws, clock) -> None:
     assert aws.operations("run-instances") == reference.operations("run-instances")
     assert aws.objects[LEDGER] == reference.objects[LEDGER]
     assert aws.operations("create-schedule") == reference.operations("create-schedule")
+    assert board.run_states.get(RUN_ID) == {"relaunches": 0, "used": 0}
+
+
+# runs of an Auto Scaling group
+
+
+GROUP = f"go3d-training-{RUN_ID}"
+FIRST_LINE = host_line("12:03:00", f"run {RUN_ID} of commit {COMMIT}, promotion-loop --size 7")
+
+
+def group_run(aws: BucketAws, board: Dashboard, log: str | None = None, **changes: Any) -> None:
+    """A group run of 3 relaunches, with its log and its group, but no host."""
+    of_group = {"group": GROUP, "instance_type": None, "availability_zone": None}
+    write_ledger(aws, ledger_entry(**{**of_group, **changes}))
+    if log is not None:
+        aws.objects[LOG] = log
+    board.run_states.update(RUN_ID, relaunches=3, used=0)
+    aws.scaling_groups["us-east-1"] = [
+        {
+            "AutoScalingGroupName": GROUP,
+            "DesiredCapacity": 1,
+            "Instances": [],
+            "Tags": [{"Key": RUN_TAG, "Value": RUN_ID}],
+        }
+    ]
+
+
+def test_a_launch_with_relaunches_starts_a_group(board, aws, clock) -> None:
+    aws.prices["us-east-1"] = [("g6.xlarge", "a", "0.5500"), ("g6.xlarge", "b", "0.5600")]
+    plan = board.plan_launch(launch_form(relaunches=2))
+    # AWS may take the dearer of the two for any host of the run
+    assert plan["reservation"]["max_price_usd"] == 0.672
+    assert "reserves 6.31 USD" in "\n".join(plan["lines"])
+    board.confirm_launch(plan["plan_id"])
+    assert board.work_once(timeout=1)
+    [job] = board.jobs_view()["jobs"]
+    assert (job["state"], job["run_id"]) == ("done", RUN_ID), job["error"]
+    assert not aws.operations("run-instances")
+    [group] = aws.scaling_groups["us-east-1"]
+    assert group["AutoScalingGroupName"] == GROUP
+    [entry] = ledger_entries([aws.objects[LEDGER]])
+    assert entry["reserved_usd"] == pytest.approx(plan["reservation"]["usd"], abs=1e-4)
     assert board.run_states.get(RUN_ID) == {"relaunches": 2, "used": 0}
+    # the listings of the bucket are read again
+    clock.advance(seconds=31)
+    [run] = board.runs_view()["runs"]
+    assert (run["outcome"], run["group"], run["hosts"]) == ("waiting", GROUP, 0)
+
+
+def test_the_dashboard_never_relaunches_a_group_run(board, aws, clock) -> None:
+    group_run(aws, board, FIRST_LINE + RECLAIMED)
+    for _ in range(3):
+        clock.advance(hours=2)
+        board.watch()
+        assert not board.work_once(timeout=0.01)
+    run = view(board)
+    assert (run["outcome"], run["running"], run["settled"]) == ("waiting", True, False)
+    assert (run["relaunch"]["allowed"], run["relaunch"]["used"]) == (3, 0)
+
+
+def test_a_waiting_group_run_is_settled_only_once_it_ended(board, aws, clock) -> None:
+    group_run(aws, board, FIRST_LINE + RECLAIMED)
+    clock.advance(hours=2)
+    board.watch()
+    assert not view(board)["settled"]
+    aws.objects[LOG] += "".join(
+        [
+            host_line("14:10:00", f"run {RUN_ID} of commit {COMMIT}, promotion-loop --size 7"),
+            host_line("15:10:00", "done: promotion-loop finished"),
+        ]
+    )
+    clock.advance(hours=2)
+    board.watch()
+    clock.advance(minutes=1)
+    run = view(board)
+    assert (run["outcome"], run["settled"], run["hosts"]) == ("done", True, 2)
+    assert run["relaunch"]["used"] == 1
+    # 12:03:00 to 13:00:40, 14:10 to 15:10, and 10 minutes for each host
+    hours = (57 * 60 + 40 + 3600 + 1200) / 3600
+    assert run["cost_usd"] == pytest.approx(hours * (0.66 + 0.015959), abs=1e-3)
+
+
+def test_a_group_run_shows_the_host_it_has(board, aws, clock) -> None:
+    group_run(aws, board, FIRST_LINE + RECLAIMED)
+    aws.hosts["us-east-1"] = [launched_host(INSTANCE, RUN_ID, "g6.2xlarge")]
+    clock.advance(hours=2)
+    run = view(board)
+    assert (run["outcome"], run["host_state"]) == ("booting", "running")
+    assert (run["instance_id"], run["instance_type"]) == (INSTANCE, "g6.2xlarge")
+
+
+@pytest.mark.parametrize("log", [FIRST_LINE + RECLAIMED, None])
+def test_stopping_a_waiting_group_run_deletes_its_group(board, aws, clock, log) -> None:
+    group_run(aws, board, log)
+    clock.advance(hours=2)
+    board.stop(RUN_ID)
+    assert aws.scaling_groups["us-east-1"] == []
+    clock.advance(minutes=1)
+    run = view(board)
+    # it ends at once, so that its size is free
+    assert (run["outcome"], run["running"], run["final"]) == ("stopped", False, True)
+    assert "no host ran" in run["end_line"]
+
+
+def test_stopping_a_group_run_with_a_host_writes_the_marker(board, aws) -> None:
+    group_run(aws, board, FIRST_LINE + SELF_PLAY)
+    aws.hosts["us-east-1"] = [launched_host(INSTANCE, RUN_ID)]
+    board.stop(RUN_ID)
+    assert MARKER in aws.objects
+    assert aws.scaling_groups["us-east-1"] != []
+
+
+def test_the_relaunches_of_a_group_run_are_fixed(board, aws) -> None:
+    group_run(aws, board, FIRST_LINE)
+    with pytest.raises(DashboardError, match="fixed at its launch"):
+        board.set_relaunches(RUN_ID, {"count": 5})
 
 
 def test_a_refused_plan_launches_nothing(board, aws) -> None:
@@ -1669,9 +1793,11 @@ def test_a_queued_launch_starts_once_the_host_of_its_size_has_ended(board, aws, 
     [job] = board.jobs_view()["jobs"]
     assert job["state"] == "done", job["error"]
     assert job["run_id"] == "20261209T120031Z-9-be4b25e"
-    # the commit given, not master's head
-    [sent] = sent_requests(aws)
-    assert f"COMMIT={COMMIT}\n" in sent["UserData"]
+    # the commit given, not master's head, for each host of the group
+    [template] = aws.templates.values()
+    script = base64.b64decode(template["UserData"]).decode()
+    assert f"COMMIT={COMMIT}\n" in script
+    assert "MAX_HOSTS=3\n" in script
     assert board.run_states.get(job["run_id"]) == {"relaunches": 2, "used": 0}
     assert json.loads(aws.objects[QUEUE])["entries"] == []
     clock.advance(minutes=11)
@@ -2843,7 +2969,7 @@ def test_main_serves_until_interrupted(monkeypatch, tmp_path, capsys) -> None:
     dashboard_module.main(["--port", str(port), "--runs", str(runs)], aws_factory=lambda p: aws)
     assert served == [("127.0.0.1", port)]
     output = capsys.readouterr().out
-    assert "auto-relaunch and queued launches work only while a dashboard runs" in output
+    assert "queued launches, and relaunches of runs from before 0.8.7, work only while" in output
     assert f"copied the state of {RUN_ID} to the bucket" in output
     assert json.loads(aws.objects[STATE]) == {"relaunches": 3}
 

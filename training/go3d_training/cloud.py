@@ -1094,6 +1094,15 @@ def reserve(offer: Offer, options: RunOptions) -> Reservation:
     return Reservation(hours, max_price(offer.price, options.price_factor) if bid is None else bid)
 
 
+def run_reservation(offers: Sequence[Offer], options: RunOptions) -> Reservation:
+    """What a run on `offers` reserves first: with relaunches, at the dearest offer of its Auto
+    Scaling group, any of which AWS may take, else at the first offer."""
+    if not options.relaunches:
+        return reserve(offers[0], options)
+    of_group = [reserve(offer, options) for offer in fleet_groups(offers)[0]]
+    return max(of_group, key=lambda reservation: reservation.usd)
+
+
 def survey(aws: Aws, regions: Sequence[str], now: datetime) -> list[Survey]:
     """The surveys of `regions`, made at the same time."""
     with ThreadPoolExecutor(max_workers=max(len(regions), 1)) as pool:
@@ -1158,12 +1167,11 @@ def plan_run(
     key = ledger_key(now)
     ledger, _ = read_ledger(aws, bucket, options.stack_region, key)
     month = month_cost(ledger).usd
-    offers = within_limits(offers, options, limits, month)
-    reservation = reserve(offers[0], options)
+    top = tuple(within_limits(offers, options, limits, month)[:LAUNCH_OFFERS])
+    reservation = run_reservation(top, options)
     month_text = f"{month + reservation.usd:.2f} of {limits.month_usd:.2f} USD this month"
-    out(f"{PROGRAM}: choice: {offers[0].describe()} in {offers[0].region}")
+    out(f"{PROGRAM}: choice: {top[0].describe()} in {top[0].region}")
     out(f"{PROGRAM}: reserves {reservation.describe()}, {month_text}")
-    top = tuple(offers[:LAUNCH_OFFERS])
     status = _status_bucket_or_none(aws, options, out)
     return Plan(
         account, bucket, options.stack_region, top, limits, key, ledger, tuple(hosts), status
@@ -1790,6 +1798,16 @@ def claim_relaunch(
     written = rewrite(aws, bucket, region, relaunch_claim_key(run_id), change)
     held = read_claim(written.text) if written.etag is None else None
     return held or mine
+
+
+def end_waiting_run(
+    aws: Aws, bucket: str, stack_region: str, group: Host, now: datetime
+) -> Rewritten:
+    """End a run whose group waits for a host: delete the group, and end the run's log, which
+    no host does then, as a host would, so that the run shows as stopped and its size is free."""
+    delete_group(aws, group.region, group.instance_id)
+    end = f"{now:{loop.LOG_TIME}} go3d-training: stopped: by the dashboard, while no host ran\n"
+    return rewrite(aws, bucket, stack_region, log_key(group.run_id), lambda log: f"{log}{end}")
 
 
 def request_stop(aws: Aws, bucket: str, region: str, run_id: str, now: datetime) -> None:
