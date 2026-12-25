@@ -44,6 +44,7 @@ from go3d_training.loop import (
     run_loop,
     run_with_state,
     stamped,
+    until_generation,
     with_promotions,
 )
 from go3d_training.runs import summarize
@@ -408,6 +409,36 @@ def test_loop_goes_on_to_the_next_generation(options):
         TrainStep(2),
         MatchStep(2, 1),
     ]
+
+
+def test_the_loop_stops_at_its_target_generation(options):
+    make_model(generation_dir(options.models, SIZE, 1))
+    make_model(generation_dir(options.models, SIZE, 2))
+    add_records(options, 2, GAMES)
+    target = LoopOptions(**{**vars(options), "promotions": 5, "until_generation": 3})
+    steps = FakeSteps(target, [True])
+    assert run_loop(target, steps) == 3
+    assert steps.steps == [TrainStep(3), MatchStep(3, 1)]
+
+
+def test_a_loop_that_starts_at_its_target_plays_nothing_but_a_pending_bot_series(options):
+    target = LoopOptions(**{**vars(options), "promotions": 5, "until_generation": 1})
+    add_records(options, 0, GAMES)
+    run_loop(target, FakeSteps(target, [True]))
+    again = FakeSteps(target, [])
+    assert run_loop(target, again) == 1
+    assert again.steps == []
+    asked = LoopOptions(**{**vars(target), "bot_series": True})
+    series_left = FakeSteps(asked, [])
+    assert run_loop(asked, series_left) == 1
+    assert series_left.steps == [BotSeriesStep(1, bot) for bot in series.BOTS]
+
+
+@pytest.mark.parametrize("given", [[], ["--until-generation", "12"], ["--until-generation=12"]])
+def test_the_target_is_added_to_the_loop_arguments(given):
+    args = until_generation(["--size", "9", *given, "--promotions", "5"], 15)
+    assert args == ("--size", "9", "--promotions", "5", "--until-generation", "15")
+    assert parse_loop_options(args).until_generation == 15
 
 
 def with_bucket(options: LoopOptions, **changes) -> LoopOptions:
@@ -923,7 +954,9 @@ def start_sleeping_loop(options: LoopOptions, **popen) -> tuple[subprocess.Popen
     )
     log = log_path(options)
     started = time.monotonic()
-    while not (log.is_file() and "Z step " in log.read_text()):
+    # the GPU's load may stand between the time and the text of a line
+    step = re.compile(rf"Z (?:{FIELD.pattern} )?step \d+\n")
+    while not (log.is_file() and step.search(log.read_text())):
         assert time.monotonic() - started < 60, "the step did not start"
         time.sleep(0.1)
     lines = untimed(log.read_text())

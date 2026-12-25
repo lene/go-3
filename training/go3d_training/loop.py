@@ -129,6 +129,9 @@ class Stopped(Exception):
 class LoopOptions:
     size: int
     promotions: int
+    # the generation at which the loop ends even with fewer promotions: the hosts of a cloud
+    # run, each with a loop of its own, share it
+    until_generation: int | None = None
     max_rejections: int = DEFAULT_MAX_REJECTIONS
     models: Path = DEFAULT_MODELS
     records: Path = DEFAULT_RECORDS
@@ -450,13 +453,22 @@ def run_loop(
     output: LoopOutput | None = None,
     after_step: Callable[[], None] | None = None,
 ) -> int:
-    """Run steps until `options.promotions` promotions; return the latest promoted generation.
+    """Run steps until `options.promotions` promotions, or the generation
+    `options.until_generation` if it comes first; return the latest promoted generation.
     `after_step` runs after each step that succeeded."""
     out = LoopOutput() if output is None else output
     done = after_step or (lambda: None)
     promotions = 0
+
+    def reached() -> bool:
+        target = options.until_generation
+        latest = promoted_generations(options.models, options.size)
+        return promotions >= options.promotions or (
+            target is not None and bool(latest) and latest[-1] >= target
+        )
+
     # the bot series of the last promotion plays after it, and of an interrupted run on its restart
-    while promotions < options.promotions or isinstance(next_step(options), BotSeriesStep):
+    while not reached() or isinstance(next_step(options), BotSeriesStep):
         step = next_step(options)
         _run(command(step, options), runner, out)
         done()
@@ -549,6 +561,11 @@ def option_parser(
     sizes = ", ".join(map(str, TRAINING_SIZES))
     parser.add_argument("--size", type=int, required=True, choices=TRAINING_SIZES, help=sizes)
     parser.add_argument("--promotions", type=positive_int, required=True, help="1 or more")
+    parser.add_argument(
+        "--until-generation",
+        type=positive_int,
+        help="end once this generation is promoted, even with fewer promotions (default: none)",
+    )
     parser.add_argument(
         "--max-rejections",
         type=positive_int,
@@ -643,10 +660,19 @@ def parse_loop_options(args: Sequence[str]) -> LoopOptions:
 
 def with_promotions(args: Sequence[str], promotions: int) -> tuple[str, ...]:
     """The loop arguments `args` with `promotions` in place of their `--promotions`."""
+    return _with_option(args, "--promotions", promotions)
+
+
+def until_generation(args: Sequence[str], generation: int) -> tuple[str, ...]:
+    """The loop arguments `args` with `generation` as their `--until-generation`."""
+    return _with_option(args, "--until-generation", generation)
+
+
+def _with_option(args: Sequence[str], option: str, value: int) -> tuple[str, ...]:
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--promotions")
+    parser.add_argument(option)
     _, others = parser.parse_known_args(args)
-    return (*others, "--promotions", str(promotions))
+    return (*others, option, str(value))
 
 
 def invalid_options(options: LoopOptions) -> str | None:
