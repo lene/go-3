@@ -54,7 +54,7 @@ RELAUNCH_RETRY = timedelta(minutes=20)
 RELAUNCH_TRIES = 9
 # a relaunch claim that its holder did not refresh for this long, two tries, is taken over
 CLAIM_STALE = 2 * RELAUNCH_RETRY
-MAX_RELAUNCHES = 20
+MAX_RELAUNCHES = cloud.MAX_RELAUNCHES
 # a chain with fewer hours left is not relaunched: a host needs minutes to start its loop
 RELAUNCH_MIN_HOURS = 0.5
 # a launch without a commit or branch runs the head of this one, as GitHub has it when it starts

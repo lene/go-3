@@ -163,6 +163,7 @@ class FakeAws:
         self.templates: dict[str, Any] = {}
         self.fleet_pick = 0
         self.no_capacity: set[str] = set()
+        self.scaling_groups: dict[str, list[dict[str, Any]]] = {}
 
     def __call__(self, args: Sequence[str], stdin: str | None = None) -> str:
         args = list(args)
@@ -220,7 +221,9 @@ class FakeAws:
         }
 
     def describe_instance_types(self, region: str, args: list[str]) -> Any:
-        return {"InstanceTypes": TYPES}
+        return {"InstanceTypes": self.types}
+
+    types = TYPES
 
     def describe_subnets(self, region: str, args: list[str]) -> Any:
         subnets = [
@@ -260,6 +263,11 @@ class FakeAws:
     def list_objects_v2(self, region: str, args: list[str]) -> Any:
         bucket, key = (args[args.index(option) + 1] for option in ("--bucket", "--prefix"))
         uri = f"s3://{bucket}/{key}"
+        if "--delimiter" in args:
+            under = [each.removeprefix(uri) for each in self.objects if each.startswith(uri)]
+            directories = sorted({each.split("/")[0] for each in under if "/" in each})
+            found = {"CommonPrefixes": [{"Prefix": f"{key}{name}/"} for name in directories]}
+            return found if directories else {}
         return (
             {"Contents": [{"Key": key, "ETag": etag(self.objects[uri])}]}
             if uri in self.objects
@@ -397,6 +405,34 @@ class FakeAws:
 
     def terminate_instances(self, region: str, args: list[str]) -> Any:
         return {"TerminatingInstances": []}
+
+    # the Auto Scaling groups by region, as describe-auto-scaling-groups gives them
+
+    def describe_auto_scaling_groups(self, region: str, args: list[str]) -> Any:
+        return {"AutoScalingGroups": self.scaling_groups.get(region, [])}
+
+    def create_auto_scaling_group(self, region: str, args: list[str]) -> Any:
+        sent = json.loads(args[args.index("--cli-input-json") + 1])
+        self.scaling_groups.setdefault(region, []).append({**sent, "Instances": []})
+        return {}
+
+    def delete_auto_scaling_group(self, region: str, args: list[str]) -> Any:
+        assert "--force-delete" in args
+        name = args[args.index("--auto-scaling-group-name") + 1]
+        kept = [g for g in self.scaling_groups.get(region, []) if g["AutoScalingGroupName"] != name]
+        if len(kept) == len(self.scaling_groups.get(region, [])):
+            raise CloudError("aws autoscaling: ValidationError: AutoScalingGroup name not found")
+        self.scaling_groups[region] = kept
+        return {}
+
+    def suspend_processes(self, region: str, args: list[str]) -> Any:
+        return {}
+
+    def put_scheduled_update_group_action(self, region: str, args: list[str]) -> Any:
+        return {}
+
+    def set_desired_capacity(self, region: str, args: list[str]) -> Any:
+        return {}
 
 
 def launched_host(instance_id: str, run_id: str, region_type: str = "g4dn.xlarge") -> Any:
@@ -1597,6 +1633,205 @@ def test_bad_options_print_the_usage_and_launch_nothing(aws, argv: list[str], ca
     assert run_failing(aws, *argv) == 2
     assert "usage:" in capsys.readouterr().err
     assert aws.calls == []
+
+
+# runs of an Auto Scaling group
+
+
+GROUP = f"go3d-training-{RUN_ID}"
+
+
+def group_args(relaunches: int = 3, *loop: str) -> list[str]:
+    return ["--relaunches", str(relaunches), *launch_args("9", *loop)]
+
+
+def paris(aws: FakeAws) -> None:
+    """L4 offers of two types and two zones, and a dearer T4, all in eu-central-1."""
+    aws.types = [*TYPES, gpu_type("g6.2xlarge", vcpus=8, memory_mib=32768)]
+    aws.prices = {
+        "eu-central-1": [
+            ("g6.xlarge", "a", "0.1100"),
+            ("g6.xlarge", "b", "0.1200"),
+            ("g6.2xlarge", "b", "0.1500"),
+            ("g4dn.xlarge", "c", "0.0700"),
+        ],
+        "us-east-1": [],
+        "us-west-2": [],
+    }
+
+
+def option_of(call: list[str], name: str) -> str:
+    return call[call.index(name) + 1]
+
+
+def group_requests(aws: FakeAws) -> list[dict[str, Any]]:
+    calls = aws.operations("create-auto-scaling-group")
+    return [json.loads(option_of(call, "--cli-input-json")) for call in calls]
+
+
+def test_a_launch_with_relaunches_creates_a_group_of_one_host(aws, capsys) -> None:
+    paris(aws)
+    run(aws, *group_args())
+    [sent] = group_requests(aws)
+    assert sent["AutoScalingGroupName"] == GROUP
+    assert (sent["MinSize"], sent["MaxSize"], sent["DesiredCapacity"]) == (0, 1, 0)
+    # off by default: it would start the next host before the reclaimed one is gone
+    assert "CapacityRebalance" not in sent
+    policy = sent["MixedInstancesPolicy"]
+    assert policy["InstancesDistribution"] == {
+        "OnDemandBaseCapacity": 0,
+        "OnDemandPercentageAboveBaseCapacity": 0,
+        "SpotAllocationStrategy": "price-capacity-optimized",
+        "SpotMaxPrice": "0.1800",
+    }
+    # the L4 offers only: AWS would take the T4, which is cheaper by the hour and not by the game
+    types = [each["InstanceType"] for each in policy["LaunchTemplate"]["Overrides"]]
+    assert types == ["g6.xlarge", "g6.2xlarge"]
+    subnets = sent["VPCZoneIdentifier"].split(",")
+    assert subnets == ["subnet-eu-central-1a", "subnet-eu-central-1b"]
+    tags = {tag["Key"]: tag for tag in sent["Tags"]}
+    assert tags[RUN_TAG]["Value"] == RUN_ID
+    assert tags[RUN_TAG]["ResourceType"] == "auto-scaling-group"
+    [entry] = ledger_entries(aws)
+    assert (entry["group"], entry["max_price_usd"]) == (GROUP, 0.18)
+    assert entry["reserved_usd"] == pytest.approx((9 + GRACE_HOURS) * (0.18 + OVERHEAD), abs=1e-4)
+    assert (entry["instance_type"], entry["availability_zone"]) == (None, None)
+    # the bid is the one made from the price, not one that the operator gave
+    assert runs.given_bid(entry) is None
+    assert not requests(aws)
+    # the hosts that the group starts later need the template
+    [template] = aws.templates.values()
+    script = base64.b64decode(template["UserData"]).decode()
+    assert f"GROUP={GROUP}\nMAX_HOSTS=4\n" in script
+    assert "InstanceMarketOptions" not in template
+    assert f"launched the group {GROUP} in eu-central-1" in capsys.readouterr().out
+
+
+def test_a_group_gets_its_host_only_after_its_ends_are_set(aws) -> None:
+    run(aws, *group_args())
+    steps = (
+        "put-object",
+        "create-launch-template",
+        "create-auto-scaling-group",
+        "suspend-processes",
+        "create-schedule",
+        "put-scheduled-update-group-action",
+        "set-desired-capacity",
+    )
+    assert [call[1] for call in aws.calls if call[1] in steps] == list(steps)
+    [call] = aws.operations("set-desired-capacity")
+    assert (option_of(call, "--desired-capacity"), option_of(call, "--region")) == (
+        "1",
+        "us-east-1",
+    )
+
+
+def test_the_ends_of_a_group(aws) -> None:
+    run(aws, *group_args())
+    [schedule] = aws.operations("create-schedule")
+    assert option_of(schedule, "--schedule-expression") == "at(2026-12-09T21:10:00)"
+    target = json.loads(option_of(schedule, "--target"))
+    assert target["Arn"] == "arn:aws:scheduler:::aws-sdk:autoscaling:deleteAutoScalingGroup"
+    assert target["RoleArn"] == f"arn:aws:iam::{ACCOUNT}:role/go3d-training-terminate"
+    assert json.loads(target["Input"]) == {"AutoScalingGroupName": GROUP, "ForceDelete": True}
+    [action] = aws.operations("put-scheduled-update-group-action")
+    assert option_of(action, "--start-time") == "2026-12-09T21:00:00Z"
+    sizes = ("--min-size", "--max-size", "--desired-capacity")
+    assert [option_of(action, size) for size in sizes] == ["0", "0", "0"]
+    [suspended] = aws.operations("suspend-processes")
+    assert option_of(suspended, "--scaling-processes") == "AZRebalance"
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "create-launch-template",
+        "create-auto-scaling-group",
+        "suspend-processes",
+        "create-schedule",
+        "put-scheduled-update-group-action",
+        "set-desired-capacity",
+    ],
+)
+def test_a_group_whose_launch_fails_leaves_nothing(aws, capsys, step: str) -> None:
+    aws.failing.add((step, "us-east-1"))
+    assert run_failing(aws, *group_args()) == 1
+    assert step in capsys.readouterr().err
+    assert aws.scaling_groups.get("us-east-1", []) == []
+    assert aws.templates == {}
+    assert month_cost(aws.objects[LEDGER]).usd == 0
+
+
+def test_an_interrupted_launch_of_a_group_deletes_it(aws) -> None:
+    aws.raising["create-schedule", "us-east-1"] = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        run(aws, *group_args())
+    assert aws.scaling_groups["us-east-1"] == []
+    assert month_cost(aws.objects[LEDGER]).usd == 0
+
+
+def test_a_failed_deletion_is_named(aws, capsys) -> None:
+    aws.failing |= {("create-schedule", "us-east-1"), ("delete-auto-scaling-group", "us-east-1")}
+    assert run_failing(aws, *group_args()) == 1
+    assert f"delete the group {GROUP} in us-east-1 by hand" in capsys.readouterr().err
+    assert month_cost(aws.objects[LEDGER]).usd > 0
+
+
+def test_a_group_run_has_a_target_generation(aws) -> None:
+    for generation in range(11):
+        aws.objects[f"s3://{BUCKET}/7/{generation}/model.onnx"] = "model"
+    run(aws, *group_args(3, "--size", "7", "--promotions", "5"))
+    [entry] = ledger_entries(aws)
+    target = ["--size", "7", "--promotions", "5", "--until-generation", "15"]
+    assert entry["loop_args"] == target
+    [template] = aws.templates.values()
+    script = base64.b64decode(template["UserData"]).decode()
+    assert f"set -- {' '.join(target)} --bucket {BUCKET}\n" in script
+
+
+def test_a_promoted_generation_that_is_not_published_yet_counts_for_the_target(aws) -> None:
+    aws.objects[f"s3://{BUCKET}/training/state/7/models/1/model.onnx"] = "model"
+    aws.objects[f"s3://{BUCKET}/training/state/7/models/candidates/2/model.onnx"] = "model"
+    run(aws, *group_args())
+    assert ledger_entries(aws)[0]["loop_args"][-2:] == ["--until-generation", "2"]
+
+
+def test_a_given_target_generation_is_kept(aws) -> None:
+    run(aws, *group_args(1, "--size", "7", "--promotions", "9", "--until-generation", "4"))
+    assert ledger_entries(aws)[0]["loop_args"][-2:] == ["--until-generation", "4"]
+
+
+def scaling_group(run_id: str, desired: int = 1, **changes: Any) -> dict[str, Any]:
+    return {
+        "AutoScalingGroupName": f"go3d-training-{run_id}",
+        "DesiredCapacity": desired,
+        "Instances": [],
+        "Tags": [{"Key": RUN_TAG, "Value": run_id}],
+        **changes,
+    }
+
+
+def test_a_waiting_group_holds_its_size(aws, capsys) -> None:
+    aws.scaling_groups["us-west-2"] = [scaling_group("20261209T110000Z-7-be4b25e")]
+    assert run_failing(aws, *launch_args()) == 1
+    assert "run 20261209T110000Z-7-be4b25e) is waiting" in capsys.readouterr().err
+    aws.scaling_groups["us-west-2"] = [scaling_group("20261209T110000Z-5-be4b25e")]
+    run(aws, *launch_args())
+    assert len(requests(aws)) == 1
+
+
+@pytest.mark.parametrize("changes", [{"desired": 0}, {"Status": "Delete in progress"}])
+def test_a_group_that_starts_no_more_hosts_holds_no_size(aws, changes: dict[str, Any]) -> None:
+    aws.scaling_groups["us-west-2"] = [scaling_group("20261209T110000Z-7-be4b25e", **changes)]
+    run(aws, *launch_args())
+    assert len(requests(aws)) == 1
+
+
+def test_a_launch_without_relaunches_is_one_fleet_host(aws) -> None:
+    run(aws, *launch_args())
+    scaling = {call[1] for call in aws.calls if call[0] == "autoscaling"}
+    assert scaling == {"describe-auto-scaling-groups"}
+    assert "GROUP=''\nMAX_HOSTS=1\n" in request(aws)["UserData"]
 
 
 # the user data and the bootstrap script

@@ -110,6 +110,9 @@ OVERHEAD_USD_PER_HOUR = (
 # the termination outside the host comes this long after the deadline, which the host keeps
 TERMINATE_GRACE = timedelta(minutes=10)
 TERMINATE_TARGET = "arn:aws:scheduler:::aws-sdk:ec2:terminateInstances"
+DELETE_GROUP_TARGET = "arn:aws:scheduler:::aws-sdk:autoscaling:deleteAutoScalingGroup"
+# the most hosts that may follow the first one of a run
+MAX_RELAUNCHES = 20
 
 SECURITY_GROUP = "go3d-training"
 # how an instant EC2 Fleet request picks among its offers: the lowest price among the pools with
@@ -201,6 +204,9 @@ class RunOptions:
     max_price: float | None = None
     # the only instance type or GPU (such as L4) whose offers are tried, every usable one without
     instance_type: str | None = None
+    # how many hosts may follow the first one, each after a spot reclaim; with any, the run is an
+    # Auto Scaling group (`start_group`)
+    relaunches: int = 0
     profile: str | None = None
     dry_run: bool = False
 
@@ -1095,11 +1101,16 @@ def survey(aws: Aws, regions: Sequence[str], now: datetime) -> list[Survey]:
 
 
 def running_hosts(aws: Aws, regions: Sequence[str]) -> list[Host]:
-    """The training hosts of `regions` that are not terminated, asked at the same time."""
+    """The training hosts of `regions` that are not terminated, and the groups that wait for one,
+    asked at the same time."""
+
+    def of_region(region: str) -> list[Host]:
+        hosts = active_hosts(aws, region)
+        runs = {host.run_id for host in hosts}
+        return hosts + [group for group in active_groups(aws, region) if group.run_id not in runs]
+
     with ThreadPoolExecutor(max_workers=max(len(regions), 1)) as pool:
-        return [
-            host for found in pool.map(lambda r: active_hosts(aws, r), regions) for host in found
-        ]
+        return [host for found in pool.map(of_region, regions) for host in found]
 
 
 def same_size(hosts: Iterable[Host], size: int) -> list[Host]:
@@ -1185,20 +1196,7 @@ def start_host(
     checked against the limits on the ledger as the append reads it; a request that starts no
     host settles its entry at 0 USD, and the next group is tried.
     """
-    run_id = host_run_id(now, options.size, options.commit)
-    deadline = int((now + timedelta(hours=options.hours)).timestamp())
-    settings = HostSettings(
-        bucket=plan.bucket,
-        bucket_region=options.stack_region,
-        run_id=run_id,
-        commit=options.commit,
-        repository=options.repository,
-        deadline=deadline,
-        size=options.size,
-        status_bucket=plan.status_bucket,
-    )
-    script = user_data(settings, [*options.loop_args, "--bucket", plan.bucket])
-    run = Run(run_id, now, deadline, script)
+    run = _run(options, now, plan)
     attempts = []
     for index, offers in enumerate(fleet_groups(plan.offers)):
         group = [(offer, reserve(offer, options)) for offer in offers]
@@ -1218,10 +1216,212 @@ def start_host(
                 _record_chosen(aws, plan, run, chosen)
             except CloudError as error:
                 out(f"{PROGRAM}: the ledger keeps the group's higher reservation: {error}")
-        for line in launched_text(instance_id, offer.region, plan.bucket, run_id, deadline):
+        for line in launched_text(instance_id, offer.region, plan.bucket, run):
             out(line)
         return instance_id
     raise CloudError("every launch failed:\n  " + "\n  ".join(attempts))
+
+
+def _run(options: RunOptions, now: datetime, plan: Plan, group: str | None = None) -> Run:
+    """The run that starts at `now`, with the user data of its hosts, those of `group` if any."""
+    run_id = host_run_id(now, options.size, options.commit)
+    deadline = int((now + timedelta(hours=options.hours)).timestamp())
+    settings = HostSettings(
+        bucket=plan.bucket,
+        bucket_region=options.stack_region,
+        run_id=run_id,
+        commit=options.commit,
+        repository=options.repository,
+        deadline=deadline,
+        size=options.size,
+        status_bucket=plan.status_bucket,
+        group=group,
+        max_hosts=options.relaunches + 1,
+    )
+    script = user_data(settings, [*options.loop_args, "--bucket", plan.bucket])
+    return Run(run_id, now, deadline, script)
+
+
+def start(options: RunOptions, aws: Aws, now: datetime, plan: Plan, out: Writer = _stdout) -> str:
+    """Start the run: with relaunches as an Auto Scaling group, else as one host. Returns the
+    name of the group or the instance id."""
+    launcher = start_group if options.relaunches else start_host
+    return launcher(options, aws, now, plan, out)
+
+
+def group_name(run_id: str) -> str:
+    return f"{TEMPLATE_PREFIX}-{run_id}"
+
+
+def group_request(
+    group: Sequence[tuple[Offer, Reservation]], template: str, name: str, tags: list[dict[str, str]]
+) -> dict[str, Any]:
+    """An Auto Scaling group of at most one spot host of the template, of any type and in any
+    zone of the offers of `group`, at their highest max price. It is created empty: it gets its
+    host once its ends are set. Without Capacity Rebalancing (the default), the next host starts
+    after the reclaimed one is gone, so that never two run."""
+    distribution = {
+        "OnDemandBaseCapacity": 0,
+        "OnDemandPercentageAboveBaseCapacity": 0,
+        "SpotAllocationStrategy": FLEET_STRATEGY,
+        "SpotMaxPrice": f"{max(reservation.max_price for _, reservation in group):.4f}",
+    }
+    types = dict.fromkeys(offer.spec.name for offer, _ in group)
+    return {
+        "AutoScalingGroupName": name,
+        "MinSize": 0,
+        "MaxSize": 1,
+        "DesiredCapacity": 0,
+        "VPCZoneIdentifier": ",".join(sorted({offer.subnet for offer, _ in group})),
+        "MixedInstancesPolicy": {
+            "LaunchTemplate": {
+                "LaunchTemplateSpecification": {"LaunchTemplateId": template, "Version": "$Latest"},
+                "Overrides": [{"InstanceType": each} for each in types],
+            },
+            "InstancesDistribution": distribution,
+        },
+        "Tags": [
+            {
+                **tag,
+                "ResourceId": name,
+                "ResourceType": "auto-scaling-group",
+                # the template tags the hosts, and their volumes too
+                "PropagateAtLaunch": False,
+            }
+            for tag in tags
+        ],
+    }
+
+
+def published_generation(aws: Aws, bucket: str, options: RunOptions) -> int:
+    """The size's latest promoted generation in the bucket, also one that the state has and no
+    host published yet."""
+    found = []
+    for prefix in (f"{options.size}/", f"training/state/{options.size}/models/"):
+        given = ("--bucket", bucket, "--prefix", prefix, "--delimiter", "/")
+        answer = call(aws, options.stack_region, "s3api", "list-objects-v2", *given)
+        names = [each["Prefix"].split("/")[-2] for each in answer.get("CommonPrefixes", [])]
+        found += [int(name) for name in names if name.isdecimal()]
+    return max(found, default=0)
+
+
+def _with_target(aws: Aws, bucket: str, options: RunOptions) -> RunOptions:
+    """The options with a target generation in the loop arguments: the hosts of a run each count
+    their own promotions, so they share the generation that the run ends at instead."""
+    given = host_loop_options(options.loop_args)
+    if given.until_generation is not None:
+        return options
+    target = published_generation(aws, bucket, options) + given.promotions
+    return replace(options, loop_args=loop.until_generation(options.loop_args, target))
+
+
+def start_group(
+    options: RunOptions, aws: Aws, now: datetime, plan: Plan, out: Writer = _stdout
+) -> str:
+    """Start the run as an Auto Scaling group of at most one host, which starts a new one for a
+    host that is reclaimed, in any zone of the offers, and return the group's name.
+
+    The group gets the offers of the first region and GPU of the plan (`fleet_groups`). The run
+    is recorded in the ledger first, at the group's highest max price for all its hours: the
+    hosts share one deadline, and the time without a host counts towards it. The group is empty
+    until a schedule deletes it `TERMINATE_GRACE` after the deadline and an action of its own
+    takes it to 0 hosts at the deadline, so that no host runs without an end. A launch that
+    fails before that deletes what it created.
+    """
+    options = _with_target(aws, plan.bucket, options)
+    name = group_name(host_run_id(now, options.size, options.commit))
+    run = _run(options, now, plan, name)
+    offers = [(offer, reserve(offer, options)) for offer in fleet_groups(plan.offers)[0]]
+    first, region = offers[0][0], offers[0][0].region
+    tags = _tags(options, run.run_id)
+    security_group = ensure_security_group(aws, region, first.vpc, tags)
+    dearest, highest = max(offers, key=lambda each: each[1].usd)
+    # AWS chooses the type and zone of each host
+    of_group = {"group": name, "instance_type": None, "availability_zone": None}
+    entry = {**_ledger_entry(run, dearest, highest, options), **of_group}
+    _reserve_in_ledger(aws, plan, entry, highest)
+    template = None
+    try:
+        data = launch_template_data(first, options, security_group, tags, run.script)
+        template = create_launch_template(aws, region, run.run_id, data, tags)
+        request = json.dumps(group_request(offers, template, name, tags))
+        _scaling(aws, region, "create-auto-scaling-group", "--cli-input-json", request)
+        _set_ends(options, aws, (plan, run), region, name)
+        _scaling(aws, region, "set-desired-capacity", *_named(name), *("--desired-capacity", "1"))
+    except BaseException as error:
+        try:
+            delete_group(aws, region, name)
+        except CloudError as left:
+            by_hand = f"delete the group {name} in {region} by hand"
+            raise CloudError(f"the launch failed ({error}): {by_hand}: {left}") from error
+        if template is not None:
+            delete_launch_template(aws, region, template)
+        _settle_at_zero(aws, plan, run)
+        raise
+    # ponytail: the template stays, since the group needs it for every host. It costs nothing,
+    # and a region has room for 5,000: delete those of ended runs once that gets close
+    for line in group_text(name, region, plan.bucket, run, options.relaunches + 1):
+        out(line)
+    return name
+
+
+def _scaling(aws: Aws, region: str, operation: str, *args: str) -> Any:
+    return call(aws, region, "autoscaling", operation, *args)
+
+
+def _named(name: str) -> tuple[str, str]:
+    return ("--auto-scaling-group-name", name)
+
+
+def _set_ends(
+    options: RunOptions, aws: Aws, launch: tuple[Plan, Run], region: str, name: str
+) -> None:
+    """The ends of a group, whatever its hosts do: 0 hosts from the deadline on, and its
+    deletion after it. Balancing the zones, which would replace a running host, is off."""
+    plan, run = launch
+    _scaling(aws, region, "suspend-processes", *_named(name), "--scaling-processes", "AZRebalance")
+    deletion = {"AutoScalingGroupName": name, "ForceDelete": True}
+    _schedule_after_deadline(options, aws, (plan, run), region, (DELETE_GROUP_TARGET, deletion))
+    at = datetime.fromtimestamp(run.deadline, UTC).strftime(loop.LOG_TIME)
+    _scaling(
+        aws,
+        region,
+        "put-scheduled-update-group-action",
+        *_named(name),
+        *("--scheduled-action-name", "deadline", "--start-time", at),
+        *("--min-size", "0", "--max-size", "0", "--desired-capacity", "0"),
+    )
+
+
+def delete_group(aws: Aws, region: str, name: str) -> None:
+    """Delete a group and terminate its host; one that is not there is no error."""
+    try:
+        _scaling(aws, region, "delete-auto-scaling-group", *_named(name), "--force-delete")
+    except CloudError as error:
+        if "not found" not in str(error):
+            raise
+
+
+def active_groups(aws: Aws, region: str) -> list[Host]:
+    """The groups of `region` that start a host as soon as AWS has one, each as the host that it
+    waits for or has; an AWS error is not a 'none'."""
+    try:
+        answer = _scaling(
+            aws,
+            region,
+            "describe-auto-scaling-groups",
+            *("--filters", f"Name=tag-key,Values={RUN_TAG}"),
+        )
+    except CloudError as error:
+        raise CloudError(f"cannot check for a training group in {region}: {error}") from error
+    found = []
+    for group in answer.get("AutoScalingGroups", []):
+        # a group being deleted has a status; one whose run ended wants no host
+        if group.get("DesiredCapacity", 0) > 0 and not group.get("Status"):
+            tags = {tag["Key"]: tag["Value"] for tag in group.get("Tags", [])}
+            name = group["AutoScalingGroupName"]
+            found.append(Host(region, name, "Auto Scaling group", "waiting", tags[RUN_TAG]))
+    return found
 
 
 def _launch_group(
@@ -1405,14 +1605,26 @@ def schedule_termination(
     out: Writer = _stdout,
 ) -> None:
     """A one-time schedule in `region` that terminates the host `TERMINATE_GRACE` after its
-    deadline and then deletes itself."""
+    deadline."""
+    target = (TERMINATE_TARGET, {"InstanceIds": [instance_id]})
+    at = _schedule_after_deadline(options, aws, (plan, run), region, target)
+    out(f"{PROGRAM}: {instance_id} is terminated at {at:%Y-%m-%d %H:%M} UTC at the latest")
+
+
+def _schedule_after_deadline(
+    options: RunOptions,
+    aws: Aws,
+    launch: tuple[Plan, Run],
+    region: str,
+    action: tuple[str, dict[str, Any]],
+) -> datetime:
+    """A one-time schedule in `region` that calls the AWS API of `action` with its input
+    `TERMINATE_GRACE` after the run's deadline and then deletes itself; returns that time."""
+    plan, run = launch
+    arn, given = action
     at = datetime.fromtimestamp(run.deadline, UTC) + TERMINATE_GRACE
     role = f"arn:aws:iam::{plan.account}:role/{options.terminate_role}"
-    target = {
-        "Arn": TERMINATE_TARGET,
-        "RoleArn": role,
-        "Input": json.dumps({"InstanceIds": [instance_id]}),
-    }
+    target = {"Arn": arn, "RoleArn": role, "Input": json.dumps(given)}
     schedule = (
         *("--name", f"go3d-training-{run.run_id}", "--action-after-completion", "DELETE"),
         *("--schedule-expression", f"at({at:%Y-%m-%dT%H:%M:%S})"),
@@ -1420,17 +1632,17 @@ def schedule_termination(
         *("--target", json.dumps(target)),
     )
     call(aws, region, "scheduler", "create-schedule", *schedule)
-    out(f"{PROGRAM}: {instance_id} is terminated at {at:%Y-%m-%d %H:%M} UTC at the latest")
+    return at
 
 
 def launch(options: RunOptions, aws: Aws, clock: Clock, out: Writer = _stdout) -> str | None:
-    """Launch the run's host and return its instance id; None for a dry run."""
+    """Launch the run and return its instance id or group; None for a dry run."""
     now = clock()
     plan = plan_run(options, aws, now, out)
     if options.dry_run:
         out(f"{PROGRAM}: dry run, nothing written or launched")
         return None
-    return start_host(options, aws, now, plan, out)
+    return start(options, aws, now, plan, out)
 
 
 def _ledger_entry(
@@ -1471,16 +1683,30 @@ def offers_text(offers: Sequence[Offer], surveys: Iterable[Survey]) -> list[str]
     return lines
 
 
-def launched_text(
-    instance_id: str, region: str, bucket: str, run_id: str, deadline: int
-) -> list[str]:
+def launched_text(launched: str, region: str, bucket: str, run: Run) -> list[str]:
     """The lines on a launched host: its run, its deadline, and how to read its log."""
-    ends = datetime.fromtimestamp(deadline, UTC).strftime("%Y-%m-%d %H:%M UTC")
-    log = f"s3://{bucket}/{log_key(run_id)}"
     return [
-        f"{PROGRAM}: launched {instance_id} in {region}, run {run_id}, deadline {ends}",
+        *_started_text(launched, region, bucket, run),
+        f"{PROGRAM}: shell: aws ssm start-session --target {launched} --region {region}",
+    ]
+
+
+def group_text(name: str, region: str, bucket: str, run: Run, hosts: int) -> list[str]:
+    """The lines on a launched group: as on a host, and how to end it by hand."""
+    delete = f"aws autoscaling delete-auto-scaling-group --auto-scaling-group-name {name}"
+    return [
+        *_started_text(f"the group {name}", region, bucket, run),
+        f"{PROGRAM}: it starts up to {hosts} hosts, one at a time, until the run ends",
+        f"{PROGRAM}: to end it by hand: {delete} --force-delete --region {region}",
+    ]
+
+
+def _started_text(launched: str, region: str, bucket: str, run: Run) -> list[str]:
+    ends = datetime.fromtimestamp(run.deadline, UTC).strftime("%Y-%m-%d %H:%M UTC")
+    log = f"s3://{bucket}/{log_key(run.run_id)}"
+    return [
+        f"{PROGRAM}: launched {launched} in {region}, run {run.run_id}, deadline {ends}",
         f"{PROGRAM}: log: aws s3 cp {log} -",
-        f"{PROGRAM}: shell: aws ssm start-session --target {instance_id} --region {region}",
     ]
 
 
@@ -1623,6 +1849,15 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--instance-type",
         help="the only instance type or GPU, such as L4, to try (default: the cheapest usable one)",
+    )
+    parser.add_argument(
+        "--relaunches",
+        type=int,
+        choices=range(MAX_RELAUNCHES + 1),
+        default=0,
+        metavar=f"0..{MAX_RELAUNCHES}",
+        help="the hosts that AWS may start after the first one, each for one that it reclaimed, "
+        "within the --hours, which go on while none runs (default: 0)",
     )
     parser.add_argument("--profile", help="the AWS CLI profile (default: the default chain)")
     parser.add_argument(
