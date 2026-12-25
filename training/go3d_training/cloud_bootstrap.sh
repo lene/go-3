@@ -75,9 +75,12 @@ APT_LOCK_TIMEOUT=600
 CHECKOUT=$WORK/go-3
 LOG_URI=s3://$BUCKET/training/logs/$RUN_ID.log
 STOP_KEY=training/control/$RUN_ID/stop
-# the log of the run's hosts before this one, asked for this many times
+# the log of the run's hosts before this one
 EARLIER_LOG=$WORK/earlier.log
-EARLIER_TRIES=3
+# every host of the run leaves an object here, named after its instance
+HOSTS_PREFIX=training/logs/$RUN_ID/hosts/
+# the tries of each call about the group's hosts, CLONE_RETRY_SECONDS apart
+GROUP_TRIES=3
 # there once the watcher saw the stop marker, for the cause of the end
 STOP_REQUESTED=$WORK/stop-requested
 # the loop's store and records of the size, as promotion-loop finds them from training/
@@ -258,41 +261,67 @@ spot_notice() {
 # terminates this host and takes it out of its group's desired capacity, so that the group starts
 # no other. If it fails, the group's next host finds the run over (continue_run) and tries again.
 end_group() {
-  local token instance region
   if [ -z "$GROUP" ]; then return 0; fi
-  if ! { token=$(imds_token) && instance=$(metadata "$token" instance-id) &&
-    region=$(metadata "$token" placement/region) &&
-    aws autoscaling terminate-instance-in-auto-scaling-group --region "$region" \
-      --instance-id "$instance" --should-decrement-desired-capacity >/dev/null; }; then
-    log "the group $GROUP could not be ended"
-  fi
+  if ! retry leave_group; then log "the group $GROUP could not be ended"; fi
 }
 
-# the log of the run's earlier hosts, if there is one; fails if S3 does not say so
-earlier_log() {
-  local try found
-  for ((try = 1; try <= EARLIER_TRIES; try++)); do
+leave_group() {
+  local token instance region
+  token=$(imds_token) && instance=$(metadata "$token" instance-id) &&
+    region=$(metadata "$token" placement/region) &&
+    aws autoscaling terminate-instance-in-auto-scaling-group --region "$region" \
+      --instance-id "$instance" --should-decrement-desired-capacity >/dev/null
+}
+
+# retry <command>: up to GROUP_TRIES times
+retry() {
+  local try
+  for ((try = 1; try <= GROUP_TRIES; try++)); do
     if [ "$try" -gt 1 ]; then sleep "$CLONE_RETRY_SECONDS"; fi
-    if found=$(aws s3api list-objects-v2 --bucket "$BUCKET" --region "$BUCKET_REGION" \
-      --prefix "${LOG_URI#"s3://$BUCKET/"}" --query KeyCount --output text) &&
-      { [ "$found" = 0 ] || aws s3 cp --only-show-errors --region "$BUCKET_REGION" \
-        "$LOG_URI" "$EARLIER_LOG"; }; then
-      return 0
-    fi
+    if "$@"; then return 0; fi
   done
   return 1
 }
 
+# the number of objects under a prefix; the CLI has a KeyCount only without its pagination
+count_objects() {
+  aws s3api list-objects-v2 --no-paginate --bucket "$BUCKET" --region "$BUCKET_REGION" \
+    --prefix "$1" --query KeyCount --output text
+}
+
+# writes this host's own object, whatever becomes of it, and counts those of the run's hosts
+hosts=0
+count_hosts() {
+  local token instance
+  token=$(imds_token) && instance=$(metadata "$token" instance-id) &&
+    aws s3 cp --only-show-errors --region "$BUCKET_REGION" - \
+      "s3://$BUCKET/$HOSTS_PREFIX$instance" <<<"$RUN_ID" &&
+    hosts=$(count_objects "$HOSTS_PREFIX") && [ "$hosts" -ge 1 ]
+}
+
+# the log of the run's earlier hosts, if there is one; fails if S3 does not say so
+earlier_log() {
+  local found
+  found=$(count_objects "${LOG_URI#"s3://$BUCKET/"}") || return 1
+  if [ "$found" = 0 ]; then return 0; fi
+  aws s3 cp --only-show-errors --region "$BUCKET_REGION" "$LOG_URI" "$EARLIER_LOG"
+}
+
 # a host of a group goes on with the log of the hosts before it, which tells whether the run is
-# over already (the last of its lines below is no start of a host) and how many hosts it had.
-# Without that answer it trains nothing, and the group's next host asks again.
+# over already (the last of its lines below is no start of a host). Without that answer it trains
+# nothing, and the group's next host asks again, up to MAX_HOSTS of them.
 continue_run() {
-  local last hosts
-  if ! earlier_log; then
+  local last=
+  if ! retry count_hosts || ! retry earlier_log; then
+    if [ "$hosts" -ge "$MAX_HOSTS" ]; then end_group; fi
     poweroff
     exit 1
   fi
-  if [ ! -s "$EARLIER_LOG" ]; then return 0; fi
+  if [ -s "$EARLIER_LOG" ]; then read_earlier_log; fi
+  if [ "$hosts" -gt "$MAX_HOSTS" ]; then finish "stopped: the run has used its $MAX_HOSTS hosts"; fi
+}
+
+read_earlier_log() {
   last=$(grep -aoE '^[^ ]+ go3d-training: (run|done|failed|stopped|deadline: it passed) ?' \
     "$EARLIER_LOG" | tail -n 1)
   if [ -n "$last" ] && [[ $last != *" run "* ]]; then
@@ -301,8 +330,6 @@ continue_run() {
     exit 0
   fi
   cat "$EARLIER_LOG"
-  hosts=$(grep -ac '^[^ ]* go3d-training: run .* of commit ' "$EARLIER_LOG")
-  if [ "$hosts" -ge "$MAX_HOSTS" ]; then finish "stopped: the run has used its $MAX_HOSTS hosts"; fi
 }
 
 # the time the stop marker was written, if it is there; without it S3 answers 404 (403 to a role

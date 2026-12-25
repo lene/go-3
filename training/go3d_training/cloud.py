@@ -1345,7 +1345,12 @@ def start_group(
     security_group = ensure_security_group(aws, region, first.vpc, tags)
     dearest, highest = max(offers, key=lambda each: each[1].usd)
     # AWS chooses the type and zone of each host
-    of_group = {"group": name, "instance_type": None, "availability_zone": None}
+    of_group = {
+        "group": name,
+        "relaunches": options.relaunches,
+        "instance_type": None,
+        "availability_zone": None,
+    }
     entry = {**_ledger_entry(run, dearest, highest, options), **of_group}
     _reserve_in_ledger(aws, plan, entry, highest)
     template = None
@@ -1408,6 +1413,17 @@ def delete_group(aws: Aws, region: str, name: str) -> None:
     except CloudError as error:
         if "not found" not in str(error):
             raise
+
+
+def started_hosts(aws: Aws, region: str, name: str) -> int:
+    """How many hosts AWS started for a group, also a deleted one (AWS keeps that for 6 weeks)."""
+    given = (*_named(name), "--include-deleted-groups")
+    answer = _scaling(aws, region, "describe-scaling-activities", *given)
+    return sum(
+        activity["Description"].startswith("Launching a new EC2 instance")
+        and activity["StatusCode"] not in ("Failed", "Cancelled")
+        for activity in answer.get("Activities", [])
+    )
 
 
 def active_groups(aws: Aws, region: str) -> list[Host]:

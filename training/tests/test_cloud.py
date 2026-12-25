@@ -3,13 +3,16 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -164,6 +167,8 @@ class FakeAws:
         self.fleet_pick = 0
         self.no_capacity: set[str] = set()
         self.scaling_groups: dict[str, list[dict[str, Any]]] = {}
+        # what the groups did, also the deleted ones, as (what, status)
+        self.activities: list[tuple[str, str]] = []
 
     def __call__(self, args: Sequence[str], stdin: str | None = None) -> str:
         args = list(args)
@@ -424,6 +429,11 @@ class FakeAws:
             raise CloudError("aws autoscaling: ValidationError: AutoScalingGroup name not found")
         self.scaling_groups[region] = kept
         return {}
+
+    def describe_scaling_activities(self, region: str, args: list[str]) -> Any:
+        assert "--include-deleted-groups" in args
+        found = [{"Description": what, "StatusCode": code} for what, code in self.activities]
+        return {"Activities": found}
 
     def suspend_processes(self, region: str, args: list[str]) -> Any:
         return {}
@@ -1948,9 +1958,13 @@ STUBS = {
     "aws": 'case "$*" in "s3 sync --delete "*) exit "${FAKE_PUSH_EXIT:-0}" ;;'
     ' "s3 cp "*"--content-type "*) exit "${FAKE_STATUS_EXIT:-0}" ;;'
     # the log of the run's earlier hosts is FAKE_EARLIER_LOG, which FAKE_EARLIER_EXIT cannot read
-    ' "s3api list-objects-v2 "*) [ -z "${FAKE_EARLIER_EXIT:-}" ] || exit "$FAKE_EARLIER_EXIT";'
+    # and this host is number FAKE_HOSTS of the run; as the real CLI, a paginated call has no count
+    ' "s3api list-objects-v2 "*) case "$*" in *--no-paginate*) ;; *) echo None; exit ;; esac;'
+    ' case "$*" in *"/hosts/ "*) echo "${FAKE_HOSTS:-1}"; exit ;; esac;'
+    ' [ -z "${FAKE_EARLIER_EXIT:-}" ] || exit "$FAKE_EARLIER_EXIT";'
     ' if [ -n "${FAKE_EARLIER_LOG:-}" ]; then echo 1; else echo 0; fi; exit ;;'
-    ' "s3 cp "*"/earlier.log") printf %s "$FAKE_EARLIER_LOG" > "${@: -1}"; exit ;;'
+    ' "s3 cp "*"/earlier.log") [ -n "${FAKE_EARLIER_LOG:-}" ] || exit 1;'
+    ' printf %s "$FAKE_EARLIER_LOG" > "${@: -1}"; exit ;;'
     ' "autoscaling "*) exit "${FAKE_END_GROUP_EXIT:-0}" ;;'
     ' "s3api head-object "*) [ -e "${FAKE_STOP_MARKER:-/nonexistent}" ] || exit 254;'
     " echo 2026-12-14T10:00:00+00:00; exit ;;"
@@ -2380,7 +2394,11 @@ def test_a_host_of_a_run_that_is_over_ends_the_group_and_trains_nothing(
 
 @pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
 def test_the_host_after_the_last_allowed_one_ends_the_group(host: Path) -> None:
-    calls, log = bootstrap(host, in_an_hour(), max_hosts=2, FAKE_EARLIER_LOG=FIRST_HOST * 2)
+    env = {"FAKE_EARLIER_LOG": FIRST_HOST, "FAKE_HOSTS": "3"}
+    calls, log = bootstrap(host, in_an_hour(), max_hosts=2, **env)
+    # each host leaves an object of its own, also one that never writes to the log
+    own = "/training/logs/20261209T120000Z-5-be4b25e/hosts/i-0abc"
+    assert any(call.startswith("aws s3 cp") and call.endswith(own) for call in calls)
     assert log.rstrip().endswith("stopped: the run has used its 2 hosts")
     assert uploads(calls)[-1].endswith("20261209T120000Z-5-be4b25e.log")
     assert calls[-2:] == [END_GROUP, "poweroff"]
@@ -2392,17 +2410,71 @@ def test_an_earlier_log_that_cannot_be_read_trains_nothing(host: Path) -> None:
     calls, _ = bootstrap(
         host, in_an_hour(), max_hosts=2, FAKE_EARLIER_EXIT="255", GO3D_CLONE_RETRY_SECONDS="0"
     )
-    assert sum("list-objects-v2" in call for call in calls) == 3
+    assert sum(".log --query" in call for call in calls) == 3
     assert calls[-1] == "poweroff"
     assert END_GROUP not in calls
     assert not any(call.startswith("git") for call in calls)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_hosts_that_cannot_read_the_log_do_not_go_on_for_ever(host: Path) -> None:
+    env = {"FAKE_EARLIER_EXIT": "255", "GO3D_CLONE_RETRY_SECONDS": "0", "FAKE_HOSTS": "2"}
+    calls, _ = bootstrap(host, in_an_hour(), max_hosts=2, **env)
+    assert calls[-2:] == [END_GROUP, "poweroff"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
 def test_a_group_that_cannot_be_ended_does_not_keep_the_host(host: Path) -> None:
-    calls, log = bootstrap(host, in_an_hour(), max_hosts=2, FAKE_END_GROUP_EXIT="1")
+    env = {"FAKE_END_GROUP_EXIT": "1", "GO3D_CLONE_RETRY_SECONDS": "0"}
+    calls, log = bootstrap(host, in_an_hour(), max_hosts=2, **env)
+    assert calls.count(END_GROUP) == 3
     assert "the group go3d-training-x could not be ended" in log
     assert calls[-1] == "poweroff"
+
+
+class Bucket(BaseHTTPRequestHandler):
+    """S3's answer to a listing of a prefix: one object, or none for a prefix that has `none`."""
+
+    def do_GET(self) -> None:
+        count = 0 if "none" in self.path else 1
+        entry = "<Contents><Key>k</Key><Size>1</Size></Contents>" * count
+        body = (
+            '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>b</Name>'
+            f"<KeyCount>{count}</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>"
+            f"{entry}</ListBucketResult>"
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/xml")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+@pytest.mark.skipif(shutil.which("aws") is None, reason="needs the real AWS CLI")
+def test_the_real_cli_counts_objects_as_the_host_expects() -> None:
+    script = (Path(cloud_module.__file__).parent / "cloud_bootstrap.sh").read_text()
+    [function] = re.findall(r"^count_objects\(\) \{\n.*?^\}\n", script, re.M | re.S)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Bucket)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    env = {
+        **os.environ,
+        "BUCKET": "b",
+        "BUCKET_REGION": "eu-central-1",
+        "AWS_ENDPOINT_URL": f"http://127.0.0.1:{server.server_port}",
+        "AWS_ACCESS_KEY_ID": "x",
+        "AWS_SECRET_ACCESS_KEY": "x",
+    }
+    env.pop("AWS_PROFILE", None)
+    try:
+        command = ["bash", "-c", f"{function}count_objects none; count_objects some"]
+        done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert done.stdout.split() == ["0", "1"], done.stderr
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the host runs bash")

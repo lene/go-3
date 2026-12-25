@@ -825,11 +825,10 @@ FIRST_LINE = host_line("12:03:00", f"run {RUN_ID} of commit {COMMIT}, promotion-
 
 def group_run(aws: BucketAws, board: Dashboard, log: str | None = None, **changes: Any) -> None:
     """A group run of 3 relaunches, with its log and its group, but no host."""
-    of_group = {"group": GROUP, "instance_type": None, "availability_zone": None}
+    of_group = {"group": GROUP, "instance_type": None, "availability_zone": None, "relaunches": 3}
     write_ledger(aws, ledger_entry(**{**of_group, **changes}))
     if log is not None:
         aws.objects[LOG] = log
-    board.run_states.update(RUN_ID, relaunches=3, used=0)
     aws.scaling_groups["us-east-1"] = [
         {
             "AutoScalingGroupName": GROUP,
@@ -855,11 +854,14 @@ def test_a_launch_with_relaunches_starts_a_group(board, aws, clock) -> None:
     assert group["AutoScalingGroupName"] == GROUP
     [entry] = ledger_entries([aws.objects[LEDGER]])
     assert entry["reserved_usd"] == pytest.approx(plan["reservation"]["usd"], abs=1e-4)
-    assert board.run_states.get(RUN_ID) == {"relaunches": 2, "used": 0}
+    # the ledger has the count: an older dashboard, which knows no groups, would act on a state
+    assert board.run_states.get(RUN_ID) == {}
+    assert entry["relaunches"] == 2
     # the listings of the bucket are read again
     clock.advance(seconds=31)
     [run] = board.runs_view()["runs"]
     assert (run["outcome"], run["group"], run["hosts"]) == ("waiting", GROUP, 0)
+    assert run["relaunch"]["allowed"] == 2
 
 
 def test_the_dashboard_never_relaunches_a_group_run(board, aws, clock) -> None:
@@ -911,6 +913,44 @@ def test_the_group_of_an_ended_run_is_deleted_before_the_run_is_settled(
     clock.advance(minutes=1)
     assert view(board)["settled"]
     assert aws.scaling_groups["us-east-1"] == []
+
+
+LAUNCHED = ("Launching a new EC2 instance: i-0abc", "Successful")
+NO_CAPACITY = ("Launching a new EC2 instance.  Status Reason: no capacity", "Failed")
+ENDED = ("Terminating EC2 instance: i-0abc", "Successful")
+
+
+def test_hosts_that_the_log_does_not_have_are_settled_too(board, aws, clock) -> None:
+    group_run(aws, board, FIRST_LINE + host_line("13:03:00", "done: promotion-loop finished"))
+    # one host in the log, and two more that ended before their first line
+    aws.activities = [LAUNCHED, ENDED, NO_CAPACITY, LAUNCHED, LAUNCHED]
+    clock.advance(hours=2)
+    board.watch()
+    clock.advance(minutes=1)
+    # an hour and 10 minutes for each of three hosts
+    assert view(board)["cost_usd"] == pytest.approx(1.5 * (0.66 + 0.015959), abs=1e-3)
+
+
+def test_a_run_whose_hosts_never_logged_keeps_its_reservation(board, aws, clock) -> None:
+    group_run(aws, board)
+    aws.activities = [LAUNCHED]
+    clock.advance(hours=10)
+    board.watch()
+    clock.advance(minutes=1)
+    run = view(board)
+    assert (run["outcome"], run["final"], run["settled"]) == ("deadline", True, False)
+    assert aws.scaling_groups["us-east-1"] == []
+
+
+def test_a_run_that_never_got_a_host_frees_its_reservation(board, aws, clock) -> None:
+    group_run(aws, board)
+    aws.activities = [NO_CAPACITY] * 5
+    clock.advance(hours=10)
+    board.watch()
+    clock.advance(minutes=1)
+    run = view(board)
+    assert run["settled"]
+    assert 0 < run["cost_usd"] < 0.12
 
 
 def test_a_group_run_shows_the_host_it_has(board, aws, clock) -> None:
@@ -1816,7 +1856,7 @@ def test_a_queued_launch_starts_once_the_host_of_its_size_has_ended(board, aws, 
     script = base64.b64decode(template["UserData"]).decode()
     assert f"COMMIT={COMMIT}\n" in script
     assert "MAX_HOSTS=3\n" in script
-    assert board.run_states.get(job["run_id"]) == {"relaunches": 2, "used": 0}
+    assert ledger_entries([aws.objects[LEDGER]])[-1]["relaunches"] == 2
     assert json.loads(aws.objects[QUEUE])["entries"] == []
     clock.advance(minutes=11)
     board.watch()

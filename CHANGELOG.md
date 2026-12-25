@@ -20,6 +20,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 
 - The number of relaunches is fixed at the launch. The dashboard relaunches only runs without a
   group, such as those from before this version.
+- Before the first launch with relaunches, apply the Terraform stack (two new permissions) and
+  restart every running dashboard: an older one does not know groups and may settle such a run
+  while it waits for a host.
 
 ## [0.8.6] - 2026-12-25
 

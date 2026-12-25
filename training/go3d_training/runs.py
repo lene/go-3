@@ -354,6 +354,10 @@ class Run:
     group: str | None = None
     # the hosts that wrote to the run's log so far
     hosts: int = 0
+    # the relaunches that the group may do, fixed at the launch
+    relaunches: int = 0
+    # what an hour of a cloud run's host costs at most
+    usd_per_hour: float = 0.0
 
     @property
     def running(self) -> bool:
@@ -579,7 +583,19 @@ def cloud_run(
         bid=given_bid(entry),
         group=group,
         hosts=summary.hosts,
+        relaunches=entry.get("relaunches", 0),
+        usd_per_hour=rate,
     )
+
+
+def cost_of_hosts(run: Run, started: int) -> float | None:
+    """The cost of an ended group run of which AWS started `started` hosts: those that are not in
+    its log ran for minutes, unless none is, when nobody knows for how long (None)."""
+    if run.cost_usd is None or (started and not run.hosts):
+        return None
+    unlogged = max(started - run.hosts, 0) * (HOST_MARGIN / timedelta(hours=1))
+    cost = run.cost_usd + unlogged * run.usd_per_hour
+    return cost if run.reserved_usd is None else min(cost, run.reserved_usd)
 
 
 def local_run(

@@ -779,11 +779,11 @@ without a host counts towards `--hours`**. What keeps each limit:
 
 | Limit | Kept by |
 |---|---|
-| one host at a time | the group's maximum size of 1; without Capacity Rebalancing the next host starts only after the reclaimed one is gone |
+| one host at a time | the group's maximum size of 1; without Capacity Rebalancing the next host starts only after the reclaimed one is gone (AWS may overlap the two by minutes when it replaces a host that fails its status checks) |
 | hours | the deadline in the user data, the same for every host, which arms `shutdown`; a scheduled action takes the group to 0 hosts at the deadline, and a one-time EventBridge schedule deletes it, with any host, 10 minutes later |
 | cost | the ledger reserves the hours at the highest max price of the group before anything starts; the per-run and the monthly limit are checked on that |
 | spot price | the group's `SpotMaxPrice`: the bid, or the max price of its dearest offer |
-| number of hosts | each host counts the hosts before it in the log and ends the group if `n` + 1 ran already |
+| number of hosts | each host first writes an object of its own, `training/logs/<run id>/hosts/<instance id>`, counts them and ends the group if it is one more than `n` + 1 |
 
 The group is created empty and gets its host only once the scheduled action and the schedule
 exist, so none runs without an end; a launch that fails before that deletes the group and settles
@@ -797,9 +797,11 @@ A host first reads the run's log and goes on with it. A host that is reclaimed o
 that ends for any other reason (the goal is reached, a failure, exceeded rejections, the stop
 marker, the deadline) also ends the group, with `aws autoscaling
 terminate-instance-in-auto-scaling-group --should-decrement-desired-capacity`; the dashboard also
-deletes the group of a run that is over before it settles the run. A host that cannot read the
-earlier log powers off without being counted, and AWS starts another; the reservation bounds
-that. To end a run by hand, write its stop marker (below) while it has a host; while it waits for
+deletes the group of a run that is over before it settles the run. It charges 10 minutes for each
+host that AWS started (`describe-scaling-activities`) and that is not in the log, and leaves a run
+whose hosts all never logged at its full reservation. The Terraform change of 0.8.7 must be applied
+before the first launch with relaunches: without it no host, and no schedule, can end a group. To
+end a run by hand, write its stop marker (below) while it has a host; while it waits for
 one, delete its group in the region that `cloud-run` printed:
 
 ```bash

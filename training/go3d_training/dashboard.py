@@ -433,9 +433,12 @@ class Dashboard:
         fields = runs.to_json(run)
         settings = self._states(run).get(run.run_id)
         if run.kind == runs.CLOUD:
+            allowed, used = settings.get("relaunches", 0), settings.get("used", 0)
+            if run.group is not None:
+                allowed, used = run.relaunches, max(run.hosts - 1, 0)
             fields["relaunch"] = {
-                "allowed": settings.get("relaunches", 0),
-                "used": settings.get("used", 0) if run.group is None else max(run.hosts - 1, 0),
+                "allowed": allowed,
+                "used": used,
                 "tries": settings.get("tries", 0),
                 "max_tries": RELAUNCH_TRIES,
                 "next_try": settings.get("next_try"),
