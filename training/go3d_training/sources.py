@@ -483,9 +483,11 @@ class RunSources:
             text = bucket.read(key)
             summary = self._summary(key, text) if text is not None else None
             log = runs.HostLog(summary, bucket.modified(key)) if summary is not None else None
-            state, instance = None, None
+            state, instance, shown = None, None, entry
             deadline = runs.launched_at(entry) + timedelta(hours=runs.requested_hours(entry))
-            if summary is None or summary.host_end is None:
+            # a group may have started a new host after one that was interrupted
+            ended = runs.is_over if entry.get("group") else runs.has_ended
+            if summary is None or not ended(summary):
                 if now <= deadline + runs.HOST_LOOKUP_MARGIN and entry.get("region"):
                     try:
                         host = self.host(entry["region"], run_id)
@@ -495,9 +497,12 @@ class RunSources:
                     else:
                         state = host.state if host else "terminated"
                     instance = host.instance_id if host else None
+                    if host and entry.get("group"):
+                        # which type AWS took, the ledger cannot say
+                        shown = {**entry, "instance_type": host.instance_type}
                 else:
                     state = "terminated"
-            found.append((runs.cloud_run(entry, log, state, now, instance), entry))
+            found.append((runs.cloud_run(shown, log, state, now, instance), entry))
         return found
 
     def local_runs(self) -> list[runs.Run]:

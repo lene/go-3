@@ -16,8 +16,8 @@ GPUs and what they cost: [host-evaluation.md](host-evaluation.md).
   uv run --project training training-dashboard --profile <profile>   # http://127.0.0.1:8765/
   ```
 
-- Relaunches and queued launches start only while a dashboard runs: keep one running for as long
-  as a run should be relaunched after a reclaim or a queued launch should start.
+- Queued launches start only while a dashboard runs: keep one running for as long as one should
+  start. A run launched with relaunches needs none: AWS starts its next host.
 - Sizes 5, 7, 9, 11 and 13 can be trained. A size needs its generation 0 in the model bucket
   before its first launch: "create generation 0" in the Generations panel exports and publishes
   it, and the "Launches and generation 0" list follows the job. Another size is a change to the
@@ -31,7 +31,10 @@ GPUs and what they cost: [host-evaluation.md](host-evaluation.md).
   when it starts, if it is queued). A commit, which must be pushed, overrides the branch.
 - **how long**:
   - hours (default 18): the run's deadline. It ends then, with its state saved.
-  - relaunches (default 3, at most 20): how often a spot reclaim launches the run again.
+    Waiting for a free host counts towards the hours.
+  - relaunches (default 3, at most 20): how many more hosts AWS may start after spot reclaims,
+    fixed at the launch. With 0, the run ends at a reclaim, and the launch fails if there is no
+    free host.
   - spot bid (optional): the most a host may cost per hour. Without one, the max price is the
     offer's price times 1.2.
   - GPU (optional): L4 or T4 only, for the launch and its relaunches. Without one, the dashboard
@@ -68,7 +71,7 @@ confirmed them.
 
 ## Follow a run
 
-- **Runs**: one row per chain, a run and its relaunches. A row shows the outcome, the step the
+- **Runs**: one row per run with all its hosts. A row shows the outcome, the step the
   loop is at, the games of that step, the elapsed time, the cost so far and "run n of m" of its
   relaunches. Filters narrow the list by size and outcome; older chains fold away under
   "archived".
@@ -86,9 +89,10 @@ confirmed them.
 | Outcome | What happened | What to do |
 |---|---|---|
 | running, booting | the host works | wait |
+| waiting | no host is free, AWS starts one as soon as one is | wait, or stop the run |
 | done | the goal's promotions are reached | judge the new generations |
 | deadline | the hours ran out, state saved | launch the size again to go on |
-| reclaimed | AWS took the spot host back | the dashboard relaunches it, see below |
+| reclaimed | AWS took the host of a run without relaunches back | launch the size again to go on |
 | stopped | you stopped it from the page | launch the size again to go on |
 | exceeded rejections | a candidate reached max rejections | see below |
 | stalled | 3 or more candidates lost, and more games are not expected to help | see below |
@@ -112,10 +116,12 @@ deadline and when it ends. Games in progress are saved move by move, and a resum
 self-play batch goes on from their saved moves. An interrupted training of a candidate starts
 over (about 30 minutes on size 9).
 
-- **Reclaim**: the dashboard relaunches the run with the hours and promotions that are left of the
-  chain, its commit, its loop options and its bid, on another host type or in another zone if one
-  is usable. Without capacity it tries again every 20 minutes, 9 times at most. A chain with under
-  half an hour or no promotion left is not relaunched.
+- **Reclaim**: AWS starts the run's next host, with the same GPU, in any zone of the region that
+  has one; until then the run waits. Its deadline and goal stay the same, so waiting costs hours
+  but no money. After its last relaunch the run ends at the next reclaim.
+- **Runs from before 0.8.7**, and those with 0 relaunches that got some on their page, have no
+  such group: a dashboard relaunches them, while it runs, trying every 20 minutes, 9 times at
+  most.
 - **Resume after a deadline, a stop, a failure or exceeded rejections**: launch the same size
   again. Every launch of a size goes on from the size's state and its published generations. A
   host that died without a notice loses at most the last 5 minutes of its games, or the training

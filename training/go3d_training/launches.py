@@ -2,8 +2,11 @@
 
 A launch is planned first: `plan_run` checks the running hosts, generation 0, the offers and
 the limits, and the page shows the offers and the reservation. A confirmed plan is planned again
-and launched on the offers shown at the same or a lower price only. A reclaimed run, one whose
-log has the spot interruption line, is relaunched with the commit and loop arguments of its
+and launched on the offers shown at the same or a lower price only. A launch with relaunches is
+an Auto Scaling group (`cloud.start_group`), in which AWS starts the next host after a reclaim:
+the dashboard relaunches none of its hosts, and need not run for it. A reclaimed run without a
+group, as every run before 0.8.7, whose log has the spot interruption line, is relaunched with
+the commit and loop arguments of its
 ledger entry while its chain has relaunches left, for the hours and promotions that the runs of
 the chain left of those of its first run; without capacity it is tried again every
 `RELAUNCH_RETRY`, `RELAUNCH_TRIES` times at most. Before anything is spent, the relaunch is
@@ -54,7 +57,7 @@ RELAUNCH_RETRY = timedelta(minutes=20)
 RELAUNCH_TRIES = 9
 # a relaunch claim that its holder did not refresh for this long, two tries, is taken over
 CLAIM_STALE = 2 * RELAUNCH_RETRY
-MAX_RELAUNCHES = 20
+MAX_RELAUNCHES = cloud.MAX_RELAUNCHES
 # a chain with fewer hours left is not relaunched: a host needs minutes to start its loop
 RELAUNCH_MIN_HOURS = 0.5
 # a launch without a commit or branch runs the head of this one, as GitHub has it when it starts
@@ -285,7 +288,7 @@ class Launches:
         lines: list[str] = []
         plan = cloud.plan_run(options, self.aws, now, lines.append, queue_ok=True)
         behind = self._queued_behind(options.size, plan.busy, now)
-        reservation = cloud.reserve(plan.offers[0], options)
+        reservation = cloud.run_reservation(plan.offers, options)
         # what a queued launch may reserve: the first offer is the cheapest per game, an L4,
         # which costs more per hour than a T4 and less than the other L4s
         highest = max(cloud.reserve(offer, options).usd for offer in plan.offers)
@@ -400,9 +403,9 @@ class Launches:
         offers = approved(plan.offers, pending.offers)
         if not offers:
             raise DashboardError("the offers shown are gone or dearer now: plan again")
-        cloud.start_host(options, self.aws, now, replace(plan, offers=offers), job.lines.append)
+        cloud.start(options, self.aws, now, replace(plan, offers=offers), job.lines.append)
         job.run_id = cloud.host_run_id(now, options.size, options.commit)
-        self.states.update(job.run_id, relaunches=pending.relaunches, used=0)
+        self._started(job.run_id, options)
 
     def jobs_view(self) -> dict[str, Any]:
         """The launches of the bucket's queue, oldest first, then this dashboard's jobs, newest
@@ -554,19 +557,39 @@ class Launches:
         plan = cloud.plan_run(options, self.aws, now, job.lines.append)
         if options.max_price is None:
             plan = replace(plan, offers=_confirmed_offers(plan.offers, options, confirmed))
-        cloud.start_host(options, self.aws, now, plan, job.lines.append)
+        cloud.start(options, self.aws, now, plan, job.lines.append)
         job.run_id = cloud.host_run_id(now, options.size, options.commit)
-        self.states.update(job.run_id, relaunches=entry.get("relaunches", 0), used=0)
+        self._started(job.run_id, options)
+
+    def _started(self, run_id: str, options: cloud.RunOptions) -> None:
+        """The state of a new run. A group's relaunches are in its ledger entry only: a dashboard
+        from before 0.8.7, which knows no groups, would start a second host for a state's."""
+        if not options.relaunches:
+            self.states.update(run_id, relaunches=0, used=0)
 
     def _settle(self, found: list[tuple[runs.Run, dict[str, Any]]], now: datetime) -> None:
         """Settle each run whose end is final and that is not settled yet, with its cost. A run
-        that no dashboard settles counts its reservation, which is the safe side."""
+        that no dashboard settles counts its reservation, which is the safe side. The group of
+        a run is deleted first, in case its last host could not end it: a settled run must not
+        get another host. Its hosts that never got to the log count too, by AWS's record."""
         bucket = self.sources.bucket()
         for run, entry in found:
             if not run.final or run.settled or run.cost_usd is None:
                 continue
+            cost: float | None = run.cost_usd
+            if run.group is not None:
+                try:
+                    cloud.delete_group(self.aws, str(run.region), run.group)
+                    started = cloud.started_hosts(self.aws, str(run.region), run.group)
+                except cloud.CloudError as error:
+                    problem = f"the group of {run.run_id} cannot be deleted: {error}"
+                    print(problem, file=sys.stderr, flush=True)
+                    continue
+                cost = runs.cost_of_hosts(run, started)
+            if cost is None:
+                continue
             key = cloud.ledger_key(runs.launched_at(entry))
-            settled = cloud.settlement(run.run_id, run.cost_usd, now)
+            settled = cloud.settlement(run.run_id, cost, now)
             cloud.settle(self.aws, bucket.name, bucket.region, key, settled)
 
     def _relaunch_due(self, run: runs.Run, settings: dict[str, Any], now: datetime) -> bool:
@@ -742,6 +765,7 @@ def _queued_options(
         size=size,
         max_price=None if bid is None else float(bid),
         instance_type=choice,
+        relaunches=int(entry.get("relaunches", 0)),
     )
 
 

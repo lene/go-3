@@ -1,6 +1,7 @@
 // The JSON of the training dashboard's API (go3d_training/dashboard.py, runs.py, evaluation.py).
 
 export type Outcome =
+  | "waiting"
   | "booting"
   | "running"
   | "done"
@@ -64,6 +65,9 @@ export interface Run {
   // a cloud run whose end can no longer change, and one settled in the ledger at its cost
   final: boolean;
   settled: boolean;
+  // the Auto Scaling group of a run launched with relaunches, and the hosts its log has so far
+  group: string | null;
+  hosts: number;
   relaunch?: Relaunch;
 }
 

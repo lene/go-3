@@ -2,8 +2,12 @@
 # User data of a cloud-run training host (go3d_training/cloud.py), run once as root by
 # cloud-init, without its comment lines. cloud-run puts the settings in front of it (BUCKET,
 # BUCKET_REGION, RUN_ID, COMMIT, REPOSITORY, DEADLINE in seconds since the epoch, SIZE,
-# STATUS_BUCKET, empty without a status page) and sets the promotion-loop arguments, --bucket
-# included, as the positional parameters.
+# STATUS_BUCKET, empty without a status page, GROUP and MAX_HOSTS) and sets the promotion-loop
+# arguments, --bucket included, as the positional parameters.
+#
+# With GROUP, the Auto Scaling group of that name starts a new host for one that is reclaimed, up
+# to MAX_HOSTS (it ends the group itself past them). The hosts share the run id, the deadline and
+# the log, which each goes on with, and the one that ends the run ends the group.
 #
 # It arms the deadline first, then installs the JDK, sbt and uv, clones the repository at the
 # commit, pulls the size's promoted generations from the model bucket and the loop's state that an
@@ -34,6 +38,8 @@ set -uo pipefail
 : "${BUCKET:?}" "${BUCKET_REGION:?}" "${RUN_ID:?}" "${COMMIT:?}" "${REPOSITORY:?}"
 : "${DEADLINE:?}" "${SIZE:?}"
 STATUS_BUCKET=${STATUS_BUCKET:-}
+GROUP=${GROUP:-}
+MAX_HOSTS=${MAX_HOSTS:-1}
 STARTED=$(date +%s)
 
 # GO3D_*: the tests run the script in a directory of their own, with stubs of the commands
@@ -69,6 +75,12 @@ APT_LOCK_TIMEOUT=600
 CHECKOUT=$WORK/go-3
 LOG_URI=s3://$BUCKET/training/logs/$RUN_ID.log
 STOP_KEY=training/control/$RUN_ID/stop
+# the log of the run's hosts before this one
+EARLIER_LOG=$WORK/earlier.log
+# every host of the run leaves an object here, named after its instance
+HOSTS_PREFIX=training/logs/$RUN_ID/hosts/
+# the tries of each call about the group's hosts, CLONE_RETRY_SECONDS apart
+GROUP_TRIES=3
 # there once the watcher saw the stop marker, for the cause of the end
 STOP_REQUESTED=$WORK/stop-requested
 # the loop's store and records of the size, as promotion-loop finds them from training/
@@ -211,6 +223,8 @@ finish() {
   log "$1"
   upload_log
   write_status
+  # after an interruption before the deadline, the group starts the run's next host
+  if [[ $1 != interrupted:* ]] || [ $((DEADLINE - $(date +%s))) -le 60 ]; then end_group; fi
   poweroff
   exit "${2:-0}"
 }
@@ -232,11 +246,90 @@ imds_token() {
     -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' "$IMDS/latest/api/token"
 }
 
+# metadata <token> <path>: an entry of the instance's metadata
+metadata() {
+  curl -fs --max-time "$IMDS_TIMEOUT" -H "X-aws-ec2-metadata-token: $1" \
+    "$IMDS/latest/meta-data/$2"
+}
+
 # spot_notice <token>: the spot interruption notice, {"action": ..., "time": ...}, if AWS sent
 # one; the metadata service answers 404 without it
 spot_notice() {
-  curl -fs --max-time "$IMDS_TIMEOUT" -H "X-aws-ec2-metadata-token: $1" \
-    "$IMDS/latest/meta-data/spot/instance-action"
+  metadata "$1" spot/instance-action
+}
+
+# terminates this host and takes it out of its group's desired capacity, so that the group starts
+# no other. If it fails, the group's next host finds the run over (continue_run) and tries again.
+end_group() {
+  if [ -z "$GROUP" ]; then return 0; fi
+  if ! retry leave_group; then log "the group $GROUP could not be ended"; fi
+}
+
+leave_group() {
+  local token instance region
+  token=$(imds_token) && instance=$(metadata "$token" instance-id) &&
+    region=$(metadata "$token" placement/region) &&
+    aws autoscaling terminate-instance-in-auto-scaling-group --region "$region" \
+      --instance-id "$instance" --should-decrement-desired-capacity >/dev/null
+}
+
+# retry <command>: up to GROUP_TRIES times
+retry() {
+  local try
+  for ((try = 1; try <= GROUP_TRIES; try++)); do
+    if [ "$try" -gt 1 ]; then sleep "$CLONE_RETRY_SECONDS"; fi
+    if "$@"; then return 0; fi
+  done
+  return 1
+}
+
+# the number of objects under a prefix; the CLI has a KeyCount only without its pagination
+count_objects() {
+  aws s3api list-objects-v2 --no-paginate --bucket "$BUCKET" --region "$BUCKET_REGION" \
+    --prefix "$1" --query KeyCount --output text
+}
+
+# writes this host's own object, whatever becomes of it, and counts those of the run's hosts
+hosts=0
+count_hosts() {
+  local token instance
+  token=$(imds_token) && instance=$(metadata "$token" instance-id) &&
+    aws s3 cp --only-show-errors --region "$BUCKET_REGION" - \
+      "s3://$BUCKET/$HOSTS_PREFIX$instance" <<<"$RUN_ID" &&
+    hosts=$(count_objects "$HOSTS_PREFIX") && [ "$hosts" -ge 1 ]
+}
+
+# the log of the run's earlier hosts, if there is one; fails if S3 does not say so
+earlier_log() {
+  local found
+  found=$(count_objects "${LOG_URI#"s3://$BUCKET/"}") || return 1
+  if [ "$found" = 0 ]; then return 0; fi
+  aws s3 cp --only-show-errors --region "$BUCKET_REGION" "$LOG_URI" "$EARLIER_LOG"
+}
+
+# a host of a group goes on with the log of the hosts before it, which tells whether the run is
+# over already (the last of its lines below is no start of a host). Without that answer it trains
+# nothing, and the group's next host asks again, up to MAX_HOSTS of them.
+continue_run() {
+  local last=
+  if ! retry count_hosts || ! retry earlier_log; then
+    if [ "$hosts" -ge "$MAX_HOSTS" ]; then end_group; fi
+    poweroff
+    exit 1
+  fi
+  if [ -s "$EARLIER_LOG" ]; then read_earlier_log; fi
+  if [ "$hosts" -gt "$MAX_HOSTS" ]; then finish "stopped: the run has used its $MAX_HOSTS hosts"; fi
+}
+
+read_earlier_log() {
+  last=$(grep -aoE '^[^ ]+ go3d-training: (run|done|failed|stopped|deadline: it passed) ?' \
+    "$EARLIER_LOG" | tail -n 1)
+  if [ -n "$last" ] && [[ $last != *" run "* ]]; then
+    end_group
+    poweroff
+    exit 0
+  fi
+  cat "$EARLIER_LOG"
 }
 
 # the time the stop marker was written, if it is there; without it S3 answers 404 (403 to a role
@@ -426,9 +519,12 @@ promotion_loop() {
   uv run --no-sync promotion-loop "$@"
 }
 
+if [ -n "$GROUP" ]; then continue_run; fi
 log "run $RUN_ID of commit $COMMIT, promotion-loop $*"
 log "deadline $(date -u -d "@$DEADLINE"), in $remaining s"
 if [ "$remaining" -lt 60 ]; then finish "deadline: it passed before the run started" 1; fi
+# the start goes up at once: a host that is reclaimed before the first upload counts too
+if [ -n "$GROUP" ]; then upload_log; fi
 watch_deadline &
 watcher=$!
 

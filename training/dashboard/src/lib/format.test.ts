@@ -5,6 +5,7 @@ import {
   bidProblem,
   bidText,
   gpuLabel,
+  hostLine,
   hostText,
   canCancel,
   canStop,
@@ -126,6 +127,30 @@ describe("format", () => {
     expect(stage(cloudRun({ stage: null, outcome: "booting" }))).toBe("booting");
     expect(stage(cloudRun({ stage: null }))).toBe("setting up");
     expect(stage(cloudRun({ stage: null, outcome: "failed", running: false }))).toBe(NONE);
+    expect(stage(cloudRun({ stage: null, outcome: "waiting" }))).toBe("waiting for a host");
+  });
+});
+
+describe("the host of a run", () => {
+  const group = { group: "go3d-training-x", zone: null, instance_type: null };
+
+  it("names the type, the zone, the instance and its state", () => {
+    expect(hostLine(cloudRun())).toBe("g4dn.xlarge in eu-west-3a, i-0123 (running)");
+    const ended = cloudRun({ zone: null, instance_id: null, host_state: null });
+    expect(hostLine(ended)).toBe("g4dn.xlarge in eu-west-3");
+  });
+
+  it("counts the hosts of a group", () => {
+    const second = cloudRun({ ...group, instance_type: "g6.xlarge", hosts: 2 });
+    expect(hostLine(second)).toBe("host 2 of 4: g6.xlarge in eu-west-3, i-0123 (running)");
+    // a host that boots has not written to the log, which counts the hosts
+    const booting = cloudRun({ ...group, outcome: "booting", hosts: 1 });
+    expect(hostLine(booting)).toBe("host 2 of 4: any type in eu-west-3, i-0123 (running)");
+  });
+
+  it("says that a group waits for a host", () => {
+    const waiting = cloudRun({ ...group, outcome: "waiting", hosts: 1, instance_id: null });
+    expect(hostLine(waiting)).toBe("waiting for host 2 of 4 in eu-west-3");
   });
 });
 

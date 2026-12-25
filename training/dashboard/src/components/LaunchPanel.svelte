@@ -143,8 +143,9 @@
         overrides the branch and stays pinned.
       </li>
       <li>
-        <strong>Relaunches</strong>: how many times a spot reclaim relaunches the run, each time
-        for the hours and promotions that are left of this launch.
+        <strong>Relaunches</strong>: how many more hosts AWS may start after spot reclaims, in an
+        Auto Scaling group of one host at a time, also while no dashboard runs. Waiting for a
+        free host counts towards the hours. 0 launches a single host, or fails if there is none.
         <strong>Spot bid</strong>: the most a host may cost per hour, its spot max price; without
         one, the max price is the offer's price times the price factor.
         <strong>GPU</strong>: only hosts with this GPU, for the launch and its relaunches;
@@ -157,8 +158,8 @@
         does.
       </li>
       <li>
-        One host runs per size: a launch of a busy size is queued. The watcher, which relaunches
-        and starts the queued launches, runs in a dashboard's process only.
+        One host runs per size: a launch of a busy size is queued. The watcher, which starts the
+        queued launches, runs in a dashboard's process only.
       </li>
     </ul>
   </Help>
@@ -294,9 +295,16 @@
       </p>
     {:else}
       <p class="muted">
-        The offers of one region and GPU go in one request, in which AWS launches the one with
-        the most spare capacity at the lowest price; if none starts, the next ones in order, at
-        the same price or lower. Confirming approves this launch of commit {plan.commit},
+        {#if plan.relaunches}
+          The first offers of one region and GPU go in one Auto Scaling group, in which AWS starts
+          one host at a time, the one with the most spare capacity at the lowest price, and waits
+          if there is none.
+        {:else}
+          The offers of one region and GPU go in one request, in which AWS launches the one with
+          the most spare capacity at the lowest price; if none starts, the next ones in order, at
+          the same price or lower.
+        {/if}
+        Confirming approves this launch of commit {plan.commit},
         {plan.loop_args.join(" ")}, for {plan.hours} h and up to {plan.relaunches} relaunches
         after a spot reclaim.
       </p>

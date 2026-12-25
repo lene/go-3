@@ -360,6 +360,7 @@ label {
 }
 
 .outcome-running,
+.outcome-waiting,
 .outcome-booting {
   color: var(--accent);
 }

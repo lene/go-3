@@ -3,13 +3,16 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +59,7 @@ from go3d_training.cloud import (
     user_data,
     write_month_limit,
 )
+from go3d_training.loop import option_parser
 
 NOW = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
 ACCOUNT = "123456789012"
@@ -162,6 +166,9 @@ class FakeAws:
         self.templates: dict[str, Any] = {}
         self.fleet_pick = 0
         self.no_capacity: set[str] = set()
+        self.scaling_groups: dict[str, list[dict[str, Any]]] = {}
+        # what the groups did, also the deleted ones, as (what, status)
+        self.activities: list[tuple[str, str]] = []
 
     def __call__(self, args: Sequence[str], stdin: str | None = None) -> str:
         args = list(args)
@@ -219,7 +226,9 @@ class FakeAws:
         }
 
     def describe_instance_types(self, region: str, args: list[str]) -> Any:
-        return {"InstanceTypes": TYPES}
+        return {"InstanceTypes": self.types}
+
+    types = TYPES
 
     def describe_subnets(self, region: str, args: list[str]) -> Any:
         subnets = [
@@ -259,6 +268,11 @@ class FakeAws:
     def list_objects_v2(self, region: str, args: list[str]) -> Any:
         bucket, key = (args[args.index(option) + 1] for option in ("--bucket", "--prefix"))
         uri = f"s3://{bucket}/{key}"
+        if "--delimiter" in args:
+            under = [each.removeprefix(uri) for each in self.objects if each.startswith(uri)]
+            directories = sorted({each.split("/")[0] for each in under if "/" in each})
+            found = {"CommonPrefixes": [{"Prefix": f"{key}{name}/"} for name in directories]}
+            return found if directories else {}
         return (
             {"Contents": [{"Key": key, "ETag": etag(self.objects[uri])}]}
             if uri in self.objects
@@ -396,6 +410,39 @@ class FakeAws:
 
     def terminate_instances(self, region: str, args: list[str]) -> Any:
         return {"TerminatingInstances": []}
+
+    # the Auto Scaling groups by region, as describe-auto-scaling-groups gives them
+
+    def describe_auto_scaling_groups(self, region: str, args: list[str]) -> Any:
+        return {"AutoScalingGroups": self.scaling_groups.get(region, [])}
+
+    def create_auto_scaling_group(self, region: str, args: list[str]) -> Any:
+        sent = json.loads(args[args.index("--cli-input-json") + 1])
+        self.scaling_groups.setdefault(region, []).append({**sent, "Instances": []})
+        return {}
+
+    def delete_auto_scaling_group(self, region: str, args: list[str]) -> Any:
+        assert "--force-delete" in args
+        name = args[args.index("--auto-scaling-group-name") + 1]
+        kept = [g for g in self.scaling_groups.get(region, []) if g["AutoScalingGroupName"] != name]
+        if len(kept) == len(self.scaling_groups.get(region, [])):
+            raise CloudError("aws autoscaling: ValidationError: AutoScalingGroup name not found")
+        self.scaling_groups[region] = kept
+        return {}
+
+    def describe_scaling_activities(self, region: str, args: list[str]) -> Any:
+        assert "--include-deleted-groups" in args
+        found = [{"Description": what, "StatusCode": code} for what, code in self.activities]
+        return {"Activities": found}
+
+    def suspend_processes(self, region: str, args: list[str]) -> Any:
+        return {}
+
+    def put_scheduled_update_group_action(self, region: str, args: list[str]) -> Any:
+        return {}
+
+    def set_desired_capacity(self, region: str, args: list[str]) -> Any:
+        return {}
 
 
 def launched_host(instance_id: str, run_id: str, region_type: str = "g4dn.xlarge") -> Any:
@@ -1598,6 +1645,205 @@ def test_bad_options_print_the_usage_and_launch_nothing(aws, argv: list[str], ca
     assert aws.calls == []
 
 
+# runs of an Auto Scaling group
+
+
+GROUP = f"go3d-training-{RUN_ID}"
+
+
+def group_args(relaunches: int = 3, *loop: str) -> list[str]:
+    return ["--relaunches", str(relaunches), *launch_args("9", *loop)]
+
+
+def paris(aws: FakeAws) -> None:
+    """L4 offers of two types and two zones, and a dearer T4, all in eu-central-1."""
+    aws.types = [*TYPES, gpu_type("g6.2xlarge", vcpus=8, memory_mib=32768)]
+    aws.prices = {
+        "eu-central-1": [
+            ("g6.xlarge", "a", "0.1100"),
+            ("g6.xlarge", "b", "0.1200"),
+            ("g6.2xlarge", "b", "0.1500"),
+            ("g4dn.xlarge", "c", "0.0700"),
+        ],
+        "us-east-1": [],
+        "us-west-2": [],
+    }
+
+
+def option_of(call: list[str], name: str) -> str:
+    return call[call.index(name) + 1]
+
+
+def group_requests(aws: FakeAws) -> list[dict[str, Any]]:
+    calls = aws.operations("create-auto-scaling-group")
+    return [json.loads(option_of(call, "--cli-input-json")) for call in calls]
+
+
+def test_a_launch_with_relaunches_creates_a_group_of_one_host(aws, capsys) -> None:
+    paris(aws)
+    run(aws, *group_args())
+    [sent] = group_requests(aws)
+    assert sent["AutoScalingGroupName"] == GROUP
+    assert (sent["MinSize"], sent["MaxSize"], sent["DesiredCapacity"]) == (0, 1, 0)
+    # off by default: it would start the next host before the reclaimed one is gone
+    assert "CapacityRebalance" not in sent
+    policy = sent["MixedInstancesPolicy"]
+    assert policy["InstancesDistribution"] == {
+        "OnDemandBaseCapacity": 0,
+        "OnDemandPercentageAboveBaseCapacity": 0,
+        "SpotAllocationStrategy": "price-capacity-optimized",
+        "SpotMaxPrice": "0.1800",
+    }
+    # the L4 offers only: AWS would take the T4, which is cheaper by the hour and not by the game
+    types = [each["InstanceType"] for each in policy["LaunchTemplate"]["Overrides"]]
+    assert types == ["g6.xlarge", "g6.2xlarge"]
+    subnets = sent["VPCZoneIdentifier"].split(",")
+    assert subnets == ["subnet-eu-central-1a", "subnet-eu-central-1b"]
+    tags = {tag["Key"]: tag for tag in sent["Tags"]}
+    assert tags[RUN_TAG]["Value"] == RUN_ID
+    assert tags[RUN_TAG]["ResourceType"] == "auto-scaling-group"
+    [entry] = ledger_entries(aws)
+    assert (entry["group"], entry["max_price_usd"]) == (GROUP, 0.18)
+    assert entry["reserved_usd"] == pytest.approx((9 + GRACE_HOURS) * (0.18 + OVERHEAD), abs=1e-4)
+    assert (entry["instance_type"], entry["availability_zone"]) == (None, None)
+    # the bid is the one made from the price, not one that the operator gave
+    assert runs.given_bid(entry) is None
+    assert not requests(aws)
+    # the hosts that the group starts later need the template
+    [template] = aws.templates.values()
+    script = base64.b64decode(template["UserData"]).decode()
+    assert f"GROUP={GROUP}\nMAX_HOSTS=4\n" in script
+    assert "InstanceMarketOptions" not in template
+    assert f"launched the group {GROUP} in eu-central-1" in capsys.readouterr().out
+
+
+def test_a_group_gets_its_host_only_after_its_ends_are_set(aws) -> None:
+    run(aws, *group_args())
+    steps = (
+        "put-object",
+        "create-launch-template",
+        "create-auto-scaling-group",
+        "suspend-processes",
+        "create-schedule",
+        "put-scheduled-update-group-action",
+        "set-desired-capacity",
+    )
+    assert [call[1] for call in aws.calls if call[1] in steps] == list(steps)
+    [call] = aws.operations("set-desired-capacity")
+    assert (option_of(call, "--desired-capacity"), option_of(call, "--region")) == (
+        "1",
+        "us-east-1",
+    )
+
+
+def test_the_ends_of_a_group(aws) -> None:
+    run(aws, *group_args())
+    [schedule] = aws.operations("create-schedule")
+    assert option_of(schedule, "--schedule-expression") == "at(2026-12-09T21:10:00)"
+    target = json.loads(option_of(schedule, "--target"))
+    assert target["Arn"] == "arn:aws:scheduler:::aws-sdk:autoscaling:deleteAutoScalingGroup"
+    assert target["RoleArn"] == f"arn:aws:iam::{ACCOUNT}:role/go3d-training-terminate"
+    assert json.loads(target["Input"]) == {"AutoScalingGroupName": GROUP, "ForceDelete": True}
+    [action] = aws.operations("put-scheduled-update-group-action")
+    assert option_of(action, "--start-time") == "2026-12-09T21:00:00Z"
+    sizes = ("--min-size", "--max-size", "--desired-capacity")
+    assert [option_of(action, size) for size in sizes] == ["0", "0", "0"]
+    [suspended] = aws.operations("suspend-processes")
+    assert option_of(suspended, "--scaling-processes") == "AZRebalance"
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "create-launch-template",
+        "create-auto-scaling-group",
+        "suspend-processes",
+        "create-schedule",
+        "put-scheduled-update-group-action",
+        "set-desired-capacity",
+    ],
+)
+def test_a_group_whose_launch_fails_leaves_nothing(aws, capsys, step: str) -> None:
+    aws.failing.add((step, "us-east-1"))
+    assert run_failing(aws, *group_args()) == 1
+    assert step in capsys.readouterr().err
+    assert aws.scaling_groups.get("us-east-1", []) == []
+    assert aws.templates == {}
+    assert month_cost(aws.objects[LEDGER]).usd == 0
+
+
+def test_an_interrupted_launch_of_a_group_deletes_it(aws) -> None:
+    aws.raising["create-schedule", "us-east-1"] = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        run(aws, *group_args())
+    assert aws.scaling_groups["us-east-1"] == []
+    assert month_cost(aws.objects[LEDGER]).usd == 0
+
+
+def test_a_failed_deletion_is_named(aws, capsys) -> None:
+    aws.failing |= {("create-schedule", "us-east-1"), ("delete-auto-scaling-group", "us-east-1")}
+    assert run_failing(aws, *group_args()) == 1
+    assert f"delete the group {GROUP} in us-east-1 by hand" in capsys.readouterr().err
+    assert month_cost(aws.objects[LEDGER]).usd > 0
+
+
+def test_a_group_run_has_a_target_generation(aws) -> None:
+    for generation in range(11):
+        aws.objects[f"s3://{BUCKET}/7/{generation}/model.onnx"] = "model"
+    run(aws, *group_args(3, "--size", "7", "--promotions", "5"))
+    [entry] = ledger_entries(aws)
+    target = ["--size", "7", "--promotions", "5", "--until-generation", "15"]
+    assert entry["loop_args"] == target
+    [template] = aws.templates.values()
+    script = base64.b64decode(template["UserData"]).decode()
+    assert f"set -- {' '.join(target)} --bucket {BUCKET}\n" in script
+
+
+def test_a_promoted_generation_that_is_not_published_yet_counts_for_the_target(aws) -> None:
+    aws.objects[f"s3://{BUCKET}/training/state/7/models/1/model.onnx"] = "model"
+    aws.objects[f"s3://{BUCKET}/training/state/7/models/candidates/2/model.onnx"] = "model"
+    run(aws, *group_args())
+    assert ledger_entries(aws)[0]["loop_args"][-2:] == ["--until-generation", "2"]
+
+
+def test_a_given_target_generation_is_kept(aws) -> None:
+    run(aws, *group_args(1, "--size", "7", "--promotions", "9", "--until-generation", "4"))
+    assert ledger_entries(aws)[0]["loop_args"][-2:] == ["--until-generation", "4"]
+
+
+def scaling_group(run_id: str, desired: int = 1, **changes: Any) -> dict[str, Any]:
+    return {
+        "AutoScalingGroupName": f"go3d-training-{run_id}",
+        "DesiredCapacity": desired,
+        "Instances": [],
+        "Tags": [{"Key": RUN_TAG, "Value": run_id}],
+        **changes,
+    }
+
+
+def test_a_waiting_group_holds_its_size(aws, capsys) -> None:
+    aws.scaling_groups["us-west-2"] = [scaling_group("20261209T110000Z-7-be4b25e")]
+    assert run_failing(aws, *launch_args()) == 1
+    assert "run 20261209T110000Z-7-be4b25e) is waiting" in capsys.readouterr().err
+    aws.scaling_groups["us-west-2"] = [scaling_group("20261209T110000Z-5-be4b25e")]
+    run(aws, *launch_args())
+    assert len(requests(aws)) == 1
+
+
+@pytest.mark.parametrize("changes", [{"desired": 0}, {"Status": "Delete in progress"}])
+def test_a_group_that_starts_no_more_hosts_holds_no_size(aws, changes: dict[str, Any]) -> None:
+    aws.scaling_groups["us-west-2"] = [scaling_group("20261209T110000Z-7-be4b25e", **changes)]
+    run(aws, *launch_args())
+    assert len(requests(aws)) == 1
+
+
+def test_a_launch_without_relaunches_is_one_fleet_host(aws) -> None:
+    run(aws, *launch_args())
+    scaling = {call[1] for call in aws.calls if call[0] == "autoscaling"}
+    assert scaling == {"describe-auto-scaling-groups"}
+    assert "GROUP=''\nMAX_HOSTS=1\n" in request(aws)["UserData"]
+
+
 # the user data and the bootstrap script
 
 
@@ -1711,6 +1957,15 @@ STUBS = {
     # the writes of the status fail with FAKE_STATUS_EXIT
     "aws": 'case "$*" in "s3 sync --delete "*) exit "${FAKE_PUSH_EXIT:-0}" ;;'
     ' "s3 cp "*"--content-type "*) exit "${FAKE_STATUS_EXIT:-0}" ;;'
+    # the log of the run's earlier hosts is FAKE_EARLIER_LOG, which FAKE_EARLIER_EXIT cannot read
+    # and this host is number FAKE_HOSTS of the run; as the real CLI, a paginated call has no count
+    ' "s3api list-objects-v2 "*) case "$*" in *--no-paginate*) ;; *) echo None; exit ;; esac;'
+    ' case "$*" in *"/hosts/ "*) echo "${FAKE_HOSTS:-1}"; exit ;; esac;'
+    ' [ -z "${FAKE_EARLIER_EXIT:-}" ] || exit "$FAKE_EARLIER_EXIT";'
+    ' if [ -n "${FAKE_EARLIER_LOG:-}" ]; then echo 1; else echo 0; fi; exit ;;'
+    ' "s3 cp "*"/earlier.log") [ -n "${FAKE_EARLIER_LOG:-}" ] || exit 1;'
+    ' printf %s "$FAKE_EARLIER_LOG" > "${@: -1}"; exit ;;'
+    ' "autoscaling "*) exit "${FAKE_END_GROUP_EXIT:-0}" ;;'
     ' "s3api head-object "*) [ -e "${FAKE_STOP_MARKER:-/nonexistent}" ] || exit 254;'
     " echo 2026-12-14T10:00:00+00:00; exit ;;"
     ' "s3 sync "*) [ -z "${FAKE_PULL_EXIT:-}" ] || exit "$FAKE_PULL_EXIT" ;; esac;'
@@ -1724,6 +1979,8 @@ STUBS = {
     # exists, else 404; FAKE_IMDS_DOWN: no answer
     "curl": 'case "$*" in *"$GO3D_IMDS"/*) [ -z "${FAKE_IMDS_DOWN:-}" ] || exit 28 ;; esac;'
     ' case "$*" in *"$GO3D_IMDS/latest/api/token") echo token ;;'
+    ' *"$GO3D_IMDS/latest/meta-data/instance-id") echo i-0abc ;;'
+    ' *"$GO3D_IMDS/latest/meta-data/placement/region") echo eu-west-3 ;;'
     ' *"$GO3D_IMDS/latest/meta-data/spot/instance-action")'
     ' cat "${FAKE_SPOT_NOTICE:-/nonexistent}" 2>/dev/null || exit 22 ;; esac',
 }
@@ -1749,12 +2006,16 @@ def stubbed_host(tmp_path: Path) -> Path:
 
 
 def start_bootstrap(
-    host: Path, deadline: int, status: str | None = None, **env: str
+    host: Path, deadline: int, status: str | None = None, max_hosts: int = 0, **env: str
 ) -> subprocess.Popen[bytes]:
-    """Start the user data on the stubbed host, with the status bucket `status` if given."""
+    """Start the user data on the stubbed host, with the status bucket `status` if given, and as
+    a host of a group if the run may have `max_hosts`."""
     script = host / "user-data"
     loop_args = ["--size", "5", "--promotions", "1"]
-    script.write_text(user_data(settings(deadline, status=status), loop_args))
+    given = settings(deadline, status=status)
+    if max_hosts:
+        given = replace(given, group="go3d-training-x", max_hosts=max_hosts)
+    script.write_text(user_data(given, loop_args))
     environment = {
         "PATH": f"{host / 'stubs'}:/usr/bin:/bin",
         "HOME": str(host),
@@ -1775,10 +2036,10 @@ def outcome(host: Path) -> tuple[list[str], str]:
 
 
 def bootstrap(
-    host: Path, deadline: int, status: str | None = None, **env: str
+    host: Path, deadline: int, status: str | None = None, max_hosts: int = 0, **env: str
 ) -> tuple[list[str], str]:
     """Run the user data on the stubbed host; return the calls and the log."""
-    start_bootstrap(host, deadline, status, **env).wait(timeout=60)
+    start_bootstrap(host, deadline, status, max_hosts, **env).wait(timeout=60)
     return outcome(host)
 
 
@@ -2016,6 +2277,204 @@ def test_bootstrap_does_not_start_after_the_deadline(host: Path) -> None:
     assert "deadline: it passed before the run started" in log
     assert not any(call.startswith(("git", "uv")) for call in calls)
     assert calls[-1] == "poweroff"
+
+
+# the hosts of a group
+
+
+END_GROUP = (
+    "aws autoscaling terminate-instance-in-auto-scaling-group --region eu-west-3 "
+    "--instance-id i-0abc --should-decrement-desired-capacity"
+)
+FIRST_HOST = (
+    "2026-12-09T12:03:00Z go3d-training: run 20261209T120000Z-5-be4b25e of commit be4b25e, x\n"
+    "2026-12-09T12:03:00Z go3d-training: cloning x\n"
+)
+
+
+def test_the_user_data_of_a_group_host_fits() -> None:
+    given = replace(
+        settings(1_800_000_000, status="go3d-status-192477613230-eu-central-1"),
+        bucket="go3d-models-192477613230-eu-central-1",
+        group="go3d-training-staging-20261209T120000Z-11-be4b25e",
+        max_hosts=21,
+    )
+    actions = option_parser()._actions
+    every_option = [text for a in actions for text in (a.option_strings[0], "x" * 20)]
+    script = user_data(given, every_option)
+    assert "GROUP=go3d-training-staging-20261209T120000Z-11-be4b25e\nMAX_HOSTS=21\n" in script
+    assert "GROUP=''\nMAX_HOSTS=1\n" in user_data(settings(1), [])
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_a_host_without_a_group_never_calls_auto_scaling(host: Path) -> None:
+    calls, _ = bootstrap(host, in_an_hour(), FAKE_EARLIER_LOG=FIRST_HOST)
+    assert not any("autoscaling" in call or "list-objects" in call for call in calls)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_a_host_continues_the_log_of_the_one_before(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), max_hosts=3, FAKE_EARLIER_LOG=FIRST_HOST)
+    assert log.startswith(FIRST_HOST)
+    assert log.count(" go3d-training: run ") == 2
+    # the start goes up at once, so that a host reclaimed early counts
+    assert calls.index(uploads(calls)[1]) < next(
+        i for i, call in enumerate(calls) if call.startswith("apt-get")
+    )
+    assert log.rstrip().endswith("done: promotion-loop finished")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+@pytest.mark.parametrize(
+    ("env", "end"),
+    [
+        ({}, "done: promotion-loop finished"),
+        ({"FAKE_LOOP_EXIT": "1"}, "failed: promotion-loop, exit code 1"),
+        (
+            {"FAKE_LOOP_SECONDS": "60", "GO3D_STOP_TICKS": "1", "GO3D_WATCH_SECONDS": "1"},
+            "stopped: the stop marker",
+        ),
+    ],
+)
+def test_a_finished_run_ends_its_group(host: Path, env: dict[str, str], end: str) -> None:
+    if "GO3D_STOP_TICKS" in env:
+        env = {**env, "FAKE_STOP_MARKER": str(host / "stubs")}
+    calls, log = bootstrap(host, in_an_hour(), max_hosts=2, **env)
+    assert end in log.splitlines()[-1]
+    assert calls.index(END_GROUP) > calls.index(uploads(calls)[-1])
+    assert calls[-2:] == [END_GROUP, "poweroff"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_a_reclaimed_host_leaves_its_group(host: Path) -> None:
+    notice = host / "spot-notice"
+    notice.write_text('{"action": "terminate", "time": "2026-12-10T10:02:00Z"}')
+    env = {"FAKE_LOOP_SECONDS": "60", "GO3D_WATCH_SECONDS": "1", "FAKE_SPOT_NOTICE": str(notice)}
+    calls, log = bootstrap(host, in_an_hour(), max_hosts=2, **env)
+    assert "interrupted:" in log.splitlines()[-1]
+    assert END_GROUP not in calls
+    assert calls[-1] == "poweroff"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_a_host_at_its_deadline_ends_its_group(host: Path) -> None:
+    calls, log = bootstrap(host, int(time.time()) + 30, max_hosts=2)
+    assert "deadline: it passed before the run started" in log
+    assert calls[-2:] == [END_GROUP, "poweroff"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_a_host_stopped_by_its_deadline_ends_its_group(host: Path) -> None:
+    process = start_bootstrap(
+        host, int(time.time()) + 62, max_hosts=2, FAKE_LOOP_SECONDS="60", GO3D_WATCH_SECONDS="60"
+    )
+    wait_for_the_loop(host)
+    time.sleep(3)
+    process.send_signal(signal.SIGTERM)
+    process.wait(timeout=30)
+    calls, log = outcome(host)
+    assert "interrupted:" in log
+    assert calls[-2:] == [END_GROUP, "poweroff"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+@pytest.mark.parametrize(
+    "end", ["done: x", "failed: x", "stopped: x", "deadline: it passed before the run started"]
+)
+def test_a_host_of_a_run_that_is_over_ends_the_group_and_trains_nothing(
+    host: Path, end: str
+) -> None:
+    earlier = f"{FIRST_HOST}2026-12-09T13:00:00Z go3d-training: {end}\n"
+    calls, _ = bootstrap(host, in_an_hour(), max_hosts=3, FAKE_EARLIER_LOG=earlier)
+    assert calls[-2:] == [END_GROUP, "poweroff"]
+    assert not any(call.startswith(("git", "apt-get")) for call in calls)
+    # the log stays as the run left it
+    assert not any(call.endswith("20261209T120000Z-5-be4b25e.log") for call in uploads(calls))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_the_host_after_the_last_allowed_one_ends_the_group(host: Path) -> None:
+    env = {"FAKE_EARLIER_LOG": FIRST_HOST, "FAKE_HOSTS": "3"}
+    calls, log = bootstrap(host, in_an_hour(), max_hosts=2, **env)
+    # each host leaves an object of its own, also one that never writes to the log
+    own = "/training/logs/20261209T120000Z-5-be4b25e/hosts/i-0abc"
+    assert any(call.startswith("aws s3 cp") and call.endswith(own) for call in calls)
+    assert log.rstrip().endswith("stopped: the run has used its 2 hosts")
+    assert uploads(calls)[-1].endswith("20261209T120000Z-5-be4b25e.log")
+    assert calls[-2:] == [END_GROUP, "poweroff"]
+    assert not any(call.startswith("git") for call in calls)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_an_earlier_log_that_cannot_be_read_trains_nothing(host: Path) -> None:
+    calls, _ = bootstrap(
+        host, in_an_hour(), max_hosts=2, FAKE_EARLIER_EXIT="255", GO3D_CLONE_RETRY_SECONDS="0"
+    )
+    assert sum(".log --query" in call for call in calls) == 3
+    assert calls[-1] == "poweroff"
+    assert END_GROUP not in calls
+    assert not any(call.startswith("git") for call in calls)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_hosts_that_cannot_read_the_log_do_not_go_on_for_ever(host: Path) -> None:
+    env = {"FAKE_EARLIER_EXIT": "255", "GO3D_CLONE_RETRY_SECONDS": "0", "FAKE_HOSTS": "2"}
+    calls, _ = bootstrap(host, in_an_hour(), max_hosts=2, **env)
+    assert calls[-2:] == [END_GROUP, "poweroff"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_a_group_that_cannot_be_ended_does_not_keep_the_host(host: Path) -> None:
+    env = {"FAKE_END_GROUP_EXIT": "1", "GO3D_CLONE_RETRY_SECONDS": "0"}
+    calls, log = bootstrap(host, in_an_hour(), max_hosts=2, **env)
+    assert calls.count(END_GROUP) == 3
+    assert "the group go3d-training-x could not be ended" in log
+    assert calls[-1] == "poweroff"
+
+
+class Bucket(BaseHTTPRequestHandler):
+    """S3's answer to a listing of a prefix: one object, or none for a prefix that has `none`."""
+
+    def do_GET(self) -> None:
+        count = 0 if "none" in self.path else 1
+        entry = "<Contents><Key>k</Key><Size>1</Size></Contents>" * count
+        body = (
+            '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>b</Name>'
+            f"<KeyCount>{count}</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>"
+            f"{entry}</ListBucketResult>"
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/xml")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+@pytest.mark.skipif(shutil.which("aws") is None, reason="needs the real AWS CLI")
+def test_the_real_cli_counts_objects_as_the_host_expects() -> None:
+    script = (Path(cloud_module.__file__).parent / "cloud_bootstrap.sh").read_text()
+    [function] = re.findall(r"^count_objects\(\) \{\n.*?^\}\n", script, re.M | re.S)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Bucket)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    env = {
+        **os.environ,
+        "BUCKET": "b",
+        "BUCKET_REGION": "eu-central-1",
+        "AWS_ENDPOINT_URL": f"http://127.0.0.1:{server.server_port}",
+        "AWS_ACCESS_KEY_ID": "x",
+        "AWS_SECRET_ACCESS_KEY": "x",  # nosec B105: no secret, the server above takes any
+    }
+    env.pop("AWS_PROFILE", None)
+    try:
+        command = ["bash", "-c", f"{function}count_objects none; count_objects some"]
+        done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert done.stdout.split() == ["0", "1"], done.stderr
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
