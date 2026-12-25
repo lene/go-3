@@ -13,12 +13,19 @@ from go3d_training import train as train_module
 from go3d_training.checkpoint import load_checkpoint
 from go3d_training.encoding import encode
 from go3d_training.export import export_generation, write_model
-from go3d_training.network import NetworkConfig
+from go3d_training.network import CONVOLUTIONAL, FLAT, NetworkConfig, build_network
 from go3d_training.records import load_record, refit_komi, samples
 from go3d_training.runs import EPOCH
 from go3d_training.store import candidate_dir, checkpoint_path, generation_dir, model_path
 from go3d_training.symmetry import IDENTITY, SYMMETRIES, augment
-from go3d_training.train import TrainingOptions, _parser, damp_komi, main, resolve_device
+from go3d_training.train import (
+    TrainingOptions,
+    _parser,
+    damp_komi,
+    main,
+    resolve_device,
+    successor,
+)
 
 SIZE = 5
 SMALL = NetworkConfig(SIZE, blocks=1, channels=4)
@@ -125,6 +132,44 @@ def test_trains_a_candidate_of_sizes_7_and_9(tmp_path, short_record, size):
     assert json.loads((candidate / "training.json").read_text())["samples"] == 3
 
 
+@pytest.mark.parametrize(
+    ("size", "extra", "head", "rate"),
+    [
+        (7, [], FLAT, 1e-3),
+        (9, [], CONVOLUTIONAL, 1e-4),
+        (7, ["--policy-head", CONVOLUTIONAL], CONVOLUTIONAL, 1e-3),
+        (9, ["--policy-head", FLAT, "--learning-rate", "0.002"], FLAT, 2e-3),
+    ],
+)
+def test_the_recipe_is_that_of_the_size_unless_the_options_name_another(
+    tmp_path, short_record, size, extra, head, rate
+):
+    models, records = tmp_path / "models", tmp_path / "records"
+    export_generation(models, NetworkConfig(size, blocks=1, channels=4), generation=0, seed=0)
+    short_record(records / str(size) / "0", size, 0)
+    args = ["--size", str(size), "--generation", "1", "--models", str(models)]
+    main([*args, "--records", str(records), *FAST, *extra])
+    metrics = json.loads((candidate_dir(models, size, 1) / "training.json").read_text())
+    assert (metrics["policy_head"], metrics["learning_rate"]) == (head, rate)
+    assert load_checkpoint(candidate_dir(models, size, 1) / "model.pt").config.policy_head == head
+
+
+def test_a_size_without_a_recipe_keeps_the_policy_head_of_the_parent():
+    parent = build_network(NetworkConfig(7, 1, 4, policy_head=CONVOLUTIONAL), seed=0)
+    network = successor(parent, TrainingOptions(7, 3))
+    assert network.config == parent.config
+    expected = parent.state_dict()
+    assert all(torch.equal(found, expected[name]) for name, found in network.state_dict().items())
+
+
+def test_a_checkpoint_from_before_the_policy_heads_has_the_flat_one(tmp_path):
+    network = build_network(SMALL, seed=0)
+    config = {"size": SIZE, "blocks": 1, "channels": 4}
+    path = tmp_path / "model.pt"
+    torch.save({"config": config, "state_dict": network.state_dict()}, path)
+    assert load_checkpoint(path).config == SMALL
+
+
 def test_metrics(store, fixture_records, fixture_record_path):
     train(store, fixture_records, "--learning-rate", "0.002", "--seed", "7")
     metrics = json.loads((candidate_dir(store, SIZE, 1) / "training.json").read_text())
@@ -178,6 +223,7 @@ def test_metrics_keys_and_types(store, fixture_records):
         "patience": int,
         "best_epoch": int,
         "batch_size": int,
+        "policy_head": str,
         "learning_rate": float,
         "weight_decay": float,
         "seed": int,

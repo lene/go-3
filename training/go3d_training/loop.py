@@ -359,7 +359,11 @@ def command(step: Step, options: LoopOptions) -> Command:
             stores = ["--models", models, "--records", records, "--device", options.device]
             return Command(step, [sys.executable, "-m", TRAINING_MODULE, *common, *stores], None)
         case MatchStep(attempt=attempt):
-            games = ["--games", str(options.match_games), "--threshold", str(options.threshold)]
+            # an equal player wins more than 55 of 100 games in 14% of the matches, and more than
+            # 110 of 200 in 7%: each further attempt is one more chance to be promoted by luck
+            scale = 1 if attempt == 1 else 2
+            games = ["--games", str(scale * options.match_games)]
+            games += ["--threshold", str(scale * options.threshold)]
             match_seed = ["--seed", str(attempt)]
             return _engine(step, options, "Match", [*common, *games, *match_seed, *engine])
         case BotSeriesStep(bot=bot):
@@ -524,7 +528,8 @@ def option_parser(
         "--match-games",
         type=positive_int,
         default=DEFAULT_MATCH_GAMES,
-        help="games of a promotion match, even: each side is Black in half of them",
+        help="games of a promotion match, even: each side is Black in half of them; twice as "
+        "many, with twice the threshold, from a candidate's second attempt on",
     )
     parser.add_argument(
         "--threshold",

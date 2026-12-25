@@ -42,7 +42,8 @@ GPUs and what they cost: [host-evaluation.md](host-evaluation.md).
   - max rejections (default 5): a candidate rejected this many times, also by earlier runs, ends
     the run with "exceeded rejections".
   - advanced options: the games of a self-play batch (200) and of a match (100), the threshold
-    (55 wins of 100), the simulations per move (200) and the games played at once (32). Keep
+    (55 wins of 100; games and threshold double from a candidate's second attempt on), the
+    simulations per move (200) and the games played at once (32). Keep
     the batch size the same across the runs of a size. Any other option of `promotion-loop` goes
     into "other options", such as `--bot-series` (see [Judge strength](#judge-strength)).
 
@@ -133,7 +134,9 @@ The rules: [Training dashboard](development.md#training-dashboard) (Relaunches) 
 ## Judge strength
 
 - **Promotion**: a candidate is promoted when it wins more than the threshold (55) of its match
-  games (100) against its parent. The run detail and the Generations panel show every match.
+  games (100) against its parent. From the second attempt on it needs more than 110 of 200, so that
+  repeated attempts do not promote an equal player by luck. The run detail and the Generations
+  panel show every match.
 - **Charts** (Generations panel, per size): the rating (Elo, generation 0 at 0), the final loss
   (policy plus value loss on the games trained on, in the last epoch) and the win rate against the
   bots (every test match against a bot, the bot series' among them), over the generations.

@@ -4,6 +4,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.8.4] - 2026-12-24
+
+### Changed
+
+- Size 9 trains with a learning rate of 1e-4 and a convolutional policy head, which weighs every
+  point alike, in place of 1e-3 and the flat head. With the old recipe its policy learned nothing
+  from its games, and candidate 10 was rejected 8 times; trained with the new one on the same
+  games, a candidate won 93 of 100 games against generation 9. The other sizes train as before.
+  A candidate keeps its parent's weights except for a policy head of another kind.
+- From its second attempt on, a candidate's promotion match has twice the games and the threshold,
+  by default more than 110 wins of 200, since each further attempt is another chance to be
+  promoted by luck. A second or later match that an older version left half played does not go on.
+
+### Added
+
+- `train-generation --policy-head flat|convolutional`, and `policy_head` in `training.json`.
+- `python -m go3d_training.bakeoff` compares training recipes on the same games of a generation.
+
 ## [0.8.3] - 2026-12-24
 
 ### Added
@@ -548,6 +566,7 @@ No change since 0.7.120 but the version.
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.8.4]: https://github.com/lene/go-3/compare/0.8.3...0.8.4
 [0.8.3]: https://github.com/lene/go-3/compare/0.8.2...0.8.3
 [0.8.2]: https://github.com/lene/go-3/compare/0.8.1...0.8.2
 [0.8.1]: https://github.com/lene/go-3/compare/0.8.0...0.8.1
