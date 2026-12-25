@@ -56,6 +56,7 @@ from go3d_training.cloud import (
     user_data,
     write_month_limit,
 )
+from go3d_training.loop import option_parser
 
 NOW = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
 ACCOUNT = "123456789012"
@@ -1711,6 +1712,11 @@ STUBS = {
     # the writes of the status fail with FAKE_STATUS_EXIT
     "aws": 'case "$*" in "s3 sync --delete "*) exit "${FAKE_PUSH_EXIT:-0}" ;;'
     ' "s3 cp "*"--content-type "*) exit "${FAKE_STATUS_EXIT:-0}" ;;'
+    # the log of the run's earlier hosts is FAKE_EARLIER_LOG, which FAKE_EARLIER_EXIT cannot read
+    ' "s3api list-objects-v2 "*) [ -z "${FAKE_EARLIER_EXIT:-}" ] || exit "$FAKE_EARLIER_EXIT";'
+    ' if [ -n "${FAKE_EARLIER_LOG:-}" ]; then echo 1; else echo 0; fi; exit ;;'
+    ' "s3 cp "*"/earlier.log") printf %s "$FAKE_EARLIER_LOG" > "${@: -1}"; exit ;;'
+    ' "autoscaling "*) exit "${FAKE_END_GROUP_EXIT:-0}" ;;'
     ' "s3api head-object "*) [ -e "${FAKE_STOP_MARKER:-/nonexistent}" ] || exit 254;'
     " echo 2026-12-14T10:00:00+00:00; exit ;;"
     ' "s3 sync "*) [ -z "${FAKE_PULL_EXIT:-}" ] || exit "$FAKE_PULL_EXIT" ;; esac;'
@@ -1724,6 +1730,8 @@ STUBS = {
     # exists, else 404; FAKE_IMDS_DOWN: no answer
     "curl": 'case "$*" in *"$GO3D_IMDS"/*) [ -z "${FAKE_IMDS_DOWN:-}" ] || exit 28 ;; esac;'
     ' case "$*" in *"$GO3D_IMDS/latest/api/token") echo token ;;'
+    ' *"$GO3D_IMDS/latest/meta-data/instance-id") echo i-0abc ;;'
+    ' *"$GO3D_IMDS/latest/meta-data/placement/region") echo eu-west-3 ;;'
     ' *"$GO3D_IMDS/latest/meta-data/spot/instance-action")'
     ' cat "${FAKE_SPOT_NOTICE:-/nonexistent}" 2>/dev/null || exit 22 ;; esac',
 }
@@ -1749,12 +1757,16 @@ def stubbed_host(tmp_path: Path) -> Path:
 
 
 def start_bootstrap(
-    host: Path, deadline: int, status: str | None = None, **env: str
+    host: Path, deadline: int, status: str | None = None, max_hosts: int = 0, **env: str
 ) -> subprocess.Popen[bytes]:
-    """Start the user data on the stubbed host, with the status bucket `status` if given."""
+    """Start the user data on the stubbed host, with the status bucket `status` if given, and as
+    a host of a group if the run may have `max_hosts`."""
     script = host / "user-data"
     loop_args = ["--size", "5", "--promotions", "1"]
-    script.write_text(user_data(settings(deadline, status=status), loop_args))
+    given = settings(deadline, status=status)
+    if max_hosts:
+        given = replace(given, group="go3d-training-x", max_hosts=max_hosts)
+    script.write_text(user_data(given, loop_args))
     environment = {
         "PATH": f"{host / 'stubs'}:/usr/bin:/bin",
         "HOME": str(host),
@@ -1775,10 +1787,10 @@ def outcome(host: Path) -> tuple[list[str], str]:
 
 
 def bootstrap(
-    host: Path, deadline: int, status: str | None = None, **env: str
+    host: Path, deadline: int, status: str | None = None, max_hosts: int = 0, **env: str
 ) -> tuple[list[str], str]:
     """Run the user data on the stubbed host; return the calls and the log."""
-    start_bootstrap(host, deadline, status, **env).wait(timeout=60)
+    start_bootstrap(host, deadline, status, max_hosts, **env).wait(timeout=60)
     return outcome(host)
 
 
@@ -2015,6 +2027,146 @@ def test_bootstrap_does_not_start_after_the_deadline(host: Path) -> None:
     assert calls[0] == "shutdown -P +0"
     assert "deadline: it passed before the run started" in log
     assert not any(call.startswith(("git", "uv")) for call in calls)
+    assert calls[-1] == "poweroff"
+
+
+# the hosts of a group
+
+
+END_GROUP = (
+    "aws autoscaling terminate-instance-in-auto-scaling-group --region eu-west-3 "
+    "--instance-id i-0abc --should-decrement-desired-capacity"
+)
+FIRST_HOST = (
+    "2026-12-09T12:03:00Z go3d-training: run 20261209T120000Z-5-be4b25e of commit be4b25e, x\n"
+    "2026-12-09T12:03:00Z go3d-training: cloning x\n"
+)
+
+
+def test_the_user_data_of_a_group_host_fits() -> None:
+    given = replace(
+        settings(1_800_000_000, status="go3d-status-192477613230-eu-central-1"),
+        bucket="go3d-models-192477613230-eu-central-1",
+        group="go3d-training-staging-20261209T120000Z-11-be4b25e",
+        max_hosts=21,
+    )
+    actions = option_parser()._actions
+    every_option = [text for a in actions for text in (a.option_strings[0], "x" * 20)]
+    script = user_data(given, every_option)
+    assert "GROUP=go3d-training-staging-20261209T120000Z-11-be4b25e\nMAX_HOSTS=21\n" in script
+    assert "GROUP=''\nMAX_HOSTS=1\n" in user_data(settings(1), [])
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_a_host_without_a_group_never_calls_auto_scaling(host: Path) -> None:
+    calls, _ = bootstrap(host, in_an_hour(), FAKE_EARLIER_LOG=FIRST_HOST)
+    assert not any("autoscaling" in call or "list-objects" in call for call in calls)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_a_host_continues_the_log_of_the_one_before(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), max_hosts=3, FAKE_EARLIER_LOG=FIRST_HOST)
+    assert log.startswith(FIRST_HOST)
+    assert log.count(" go3d-training: run ") == 2
+    # the start goes up at once, so that a host reclaimed early counts
+    assert calls.index(uploads(calls)[1]) < next(
+        i for i, call in enumerate(calls) if call.startswith("apt-get")
+    )
+    assert log.rstrip().endswith("done: promotion-loop finished")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+@pytest.mark.parametrize(
+    ("env", "end"),
+    [
+        ({}, "done: promotion-loop finished"),
+        ({"FAKE_LOOP_EXIT": "1"}, "failed: promotion-loop, exit code 1"),
+        (
+            {"FAKE_LOOP_SECONDS": "60", "GO3D_STOP_TICKS": "1", "GO3D_WATCH_SECONDS": "1"},
+            "stopped: the stop marker",
+        ),
+    ],
+)
+def test_a_finished_run_ends_its_group(host: Path, env: dict[str, str], end: str) -> None:
+    if "GO3D_STOP_TICKS" in env:
+        env = {**env, "FAKE_STOP_MARKER": str(host / "stubs")}
+    calls, log = bootstrap(host, in_an_hour(), max_hosts=2, **env)
+    assert end in log.splitlines()[-1]
+    assert calls.index(END_GROUP) > calls.index(uploads(calls)[-1])
+    assert calls[-2:] == [END_GROUP, "poweroff"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_a_reclaimed_host_leaves_its_group(host: Path) -> None:
+    notice = host / "spot-notice"
+    notice.write_text('{"action": "terminate", "time": "2026-12-10T10:02:00Z"}')
+    env = {"FAKE_LOOP_SECONDS": "60", "GO3D_WATCH_SECONDS": "1", "FAKE_SPOT_NOTICE": str(notice)}
+    calls, log = bootstrap(host, in_an_hour(), max_hosts=2, **env)
+    assert "interrupted:" in log.splitlines()[-1]
+    assert END_GROUP not in calls
+    assert calls[-1] == "poweroff"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_a_host_at_its_deadline_ends_its_group(host: Path) -> None:
+    calls, log = bootstrap(host, int(time.time()) + 30, max_hosts=2)
+    assert "deadline: it passed before the run started" in log
+    assert calls[-2:] == [END_GROUP, "poweroff"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_a_host_stopped_by_its_deadline_ends_its_group(host: Path) -> None:
+    process = start_bootstrap(
+        host, int(time.time()) + 62, max_hosts=2, FAKE_LOOP_SECONDS="60", GO3D_WATCH_SECONDS="60"
+    )
+    wait_for_the_loop(host)
+    time.sleep(3)
+    process.send_signal(signal.SIGTERM)
+    process.wait(timeout=30)
+    calls, log = outcome(host)
+    assert "interrupted:" in log
+    assert calls[-2:] == [END_GROUP, "poweroff"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+@pytest.mark.parametrize(
+    "end", ["done: x", "failed: x", "stopped: x", "deadline: it passed before the run started"]
+)
+def test_a_host_of_a_run_that_is_over_ends_the_group_and_trains_nothing(
+    host: Path, end: str
+) -> None:
+    earlier = f"{FIRST_HOST}2026-12-09T13:00:00Z go3d-training: {end}\n"
+    calls, _ = bootstrap(host, in_an_hour(), max_hosts=3, FAKE_EARLIER_LOG=earlier)
+    assert calls[-2:] == [END_GROUP, "poweroff"]
+    assert not any(call.startswith(("git", "apt-get")) for call in calls)
+    # the log stays as the run left it
+    assert not any(call.endswith("20261209T120000Z-5-be4b25e.log") for call in uploads(calls))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_the_host_after_the_last_allowed_one_ends_the_group(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), max_hosts=2, FAKE_EARLIER_LOG=FIRST_HOST * 2)
+    assert log.rstrip().endswith("stopped: the run has used its 2 hosts")
+    assert uploads(calls)[-1].endswith("20261209T120000Z-5-be4b25e.log")
+    assert calls[-2:] == [END_GROUP, "poweroff"]
+    assert not any(call.startswith("git") for call in calls)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_an_earlier_log_that_cannot_be_read_trains_nothing(host: Path) -> None:
+    calls, _ = bootstrap(
+        host, in_an_hour(), max_hosts=2, FAKE_EARLIER_EXIT="255", GO3D_CLONE_RETRY_SECONDS="0"
+    )
+    assert sum("list-objects-v2" in call for call in calls) == 3
+    assert calls[-1] == "poweroff"
+    assert END_GROUP not in calls
+    assert not any(call.startswith("git") for call in calls)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the host runs bash")
+def test_a_group_that_cannot_be_ended_does_not_keep_the_host(host: Path) -> None:
+    calls, log = bootstrap(host, in_an_hour(), max_hosts=2, FAKE_END_GROUP_EXIT="1")
+    assert "the group go3d-training-x could not be ended" in log
     assert calls[-1] == "poweroff"
 
 

@@ -920,6 +920,9 @@ class HostSettings:
     size: int
     # the bucket the host writes the size's public status to, none without it
     status_bucket: str | None = None
+    # the Auto Scaling group of the host, none for a run of one host, and the hosts it may start
+    group: str | None = None
+    max_hosts: int = 1
 
 
 def _without_comments(script: str) -> str:
@@ -944,6 +947,8 @@ def user_data(settings: HostSettings, loop_args: Sequence[str]) -> str:
         "DEADLINE": str(settings.deadline),
         "SIZE": str(settings.size),
         "STATUS_BUCKET": settings.status_bucket or "",
+        "GROUP": settings.group or "",
+        "MAX_HOSTS": str(settings.max_hosts),
     }
     assignments = [f"{name}={shlex.quote(value)}" for name, value in values.items()]
     header = ["#!/bin/bash", f"# settings of run {settings.run_id}, written by {PROGRAM}"]
