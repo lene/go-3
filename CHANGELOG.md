@@ -4,6 +4,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.8.6] - 2026-12-25
+
+### Changed
+
+- A promotion match stops as soon as it is decided: when the candidate has won more than 60% of the
+  match's games, or lost at least half of them, and the games left cannot change whether it is
+  promoted. The games being played then are given up. Until now every match played all its games,
+  also when the result was certain long before.
+- In the match log, `games` is the number of games that finished, and the new `planned_games` the
+  number the match was started with. The stall rule scales the threshold to the games played.
+
 ## [0.8.5] - 2026-12-24
 
 ### Added
@@ -578,6 +589,7 @@ No change since 0.7.120 but the version.
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.8.6]: https://github.com/lene/go-3/compare/0.8.5...0.8.6
 [0.8.5]: https://github.com/lene/go-3/compare/0.8.4...0.8.5
 [0.8.4]: https://github.com/lene/go-3/compare/0.8.3...0.8.4
 [0.8.3]: https://github.com/lene/go-3/compare/0.8.2...0.8.3

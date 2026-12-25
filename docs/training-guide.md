@@ -142,8 +142,9 @@ The rules: [Training dashboard](development.md#training-dashboard) (Relaunches) 
 
 - **Promotion**: a candidate is promoted when it wins more than the threshold (55) of its match
   games (100) against its parent. From the second attempt on it needs more than 110 of 200, so that
-  repeated attempts do not promote an equal player by luck. The run detail and the Generations
-  panel show every match.
+  repeated attempts do not promote an equal player by luck. A match stops once the candidate has
+  won more than 60% of its games or lost half of them. The run detail and the Generations panel
+  show every match.
 - **Charts** (Generations panel, per size): the rating (Elo, generation 0 at 0), the final loss
   (policy plus value loss on the games trained on, in the last epoch) and the win rate against the
   bots (every test match against a bot, the bot series' among them), over the generations.

@@ -44,12 +44,13 @@ CYCLE_GAMES = 100
 @dataclass(frozen=True)
 class Rejection:
     """A lost match of a candidate that was trained with the recipe in use, and its
-    `training.json`."""
+    `training.json`. A match stops once it is decided: `threshold` is that for the `games` played,
+    not for those planned."""
 
     attempt: int
     wins: int
     games: int
-    threshold: int
+    threshold: float
     metrics: dict[str, Any]
 
 
@@ -84,7 +85,9 @@ def rejections_of(models: Path, size: int, generation: int) -> list[Rejection]:
         metrics = json.loads(path.read_text()) if path.is_file() else {}
         if isinstance(wins, int) and isinstance(games, int) and isinstance(threshold, int):
             if in_use(size, metrics):
-                found.append(Rejection(attempt, wins, games, threshold, metrics))
+                # not in the lines before 0.8.6, when every match played all its games
+                planned = line.get("planned_games", games)
+                found.append(Rejection(attempt, wins, games, threshold * games / planned, metrics))
     return found
 
 

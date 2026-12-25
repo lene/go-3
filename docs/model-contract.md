@@ -122,11 +122,12 @@ JSON object; lines are never rewritten:
 |---|---|
 | `size`, `generation`, `opponent` | the board size, the candidate's generation `g` and `g - 1` |
 | `attempt` | the attempt of the candidate for `g`, from 1 |
-| `games`, `simulations`, `seed` | the match settings |
+| `games`, `planned_games` | the games that finished, and those the match was started with: it stops once it is decided. `planned_games` is missing before 0.8.6, when the two were the same |
+| `simulations`, `seed` | the match settings |
 | `threshold` | the candidate is promoted with more wins than this |
 | `komi` | the komi the games were played at: the candidate's |
 | `candidate_wins` | the candidate's wins |
-| `candidate_wins_as_black`, `candidate_wins_as_white` | its wins by colour, each of `games / 2` |
+| `candidate_wins_as_black`, `candidate_wins_as_white` | its wins by colour, each of half the games, or about half in a match that stopped early |
 | `promoted` | `true` if the candidate was promoted |
 | `moved_to` | the candidate's new directory in the store, e.g. `5/1` or `5/rejected/1-2` |
 | `duration_seconds`, `finished` | the match's wall-clock time (of a resumed match, its last run's only), and its end (ISO 8601, UTC) |
