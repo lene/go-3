@@ -2465,7 +2465,7 @@ def test_the_real_cli_counts_objects_as_the_host_expects() -> None:
         "BUCKET_REGION": "eu-central-1",
         "AWS_ENDPOINT_URL": f"http://127.0.0.1:{server.server_port}",
         "AWS_ACCESS_KEY_ID": "x",
-        "AWS_SECRET_ACCESS_KEY": "x",
+        "AWS_SECRET_ACCESS_KEY": "x",  # nosec B105: no secret, the server above takes any
     }
     env.pop("AWS_PROFILE", None)
     try:
