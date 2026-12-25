@@ -1,12 +1,14 @@
 package go3d.engine
 
 import cats.syntax.all.*
-import go3d.Game
+import go3d.{Game, Move, Pass}
 import io.circe.Json
 
 import java.nio.file.{Files, Path, Paths, StandardCopyOption}
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicReference
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NoStackTrace
 import scala.util.{Failure, Success, Try, Using}
 
 /** The promotion match: the candidate for generation `g` plays the promoted generation `g - 1`,
@@ -17,9 +19,11 @@ import scala.util.{Failure, Success, Try, Using}
   * }}}
   *
   * The colours alternate, so each side is Black in half the games. Every game starts at the komi
-  * of the candidate, the komi refitted by training. Each game that finishes is recorded in the
+  * of the candidate, the komi refitted by training. The match stops once it is decided
+  * ([[MatchResult.decides]]): the games being played then are given up, and the result is that of
+  * the games that finished. Each game that finishes is recorded in the
   * candidate's [[MatchProgress]] file, which `--resume` reads to play only the other games. The
-  * result of all games is appended as a line to the match log `<store>/<size>/matches.jsonl`;
+  * result is appended as a line to the match log `<store>/<size>/matches.jsonl`;
   * then the candidate's directory `candidates/<g>/` is renamed to `<g>/` if it won, else to
   * `rejected/<g>-<attempt>/`. Options that are not valid exit with [[Cli.BadOptionsExitCode]]; a
   * promoted generation `g`, a missing candidate or generation `g - 1`, a model that does not load,
@@ -70,7 +74,7 @@ object Match:
     * directory must exist, the generation must not be promoted yet, and its [[MatchProgress]] file
     * must be absent, or with `resume` of this match: otherwise nothing is played, logged or
     * renamed. With `resume`, only the games that the file does not record are played, and the
-    * result counts every game.
+    * result counts every game that finished.
     */
   def run(
       options: MatchOptions,
@@ -86,10 +90,13 @@ object Match:
       _ <- if Files.isDirectory(source) then Success(()) else Failure(missing(source))
       (progress, recorded) <- MatchProgress.open(store, options)
       start <- Game.start(options.size, komi)
-      numbers = (0 until options.games).filterNot(recorded.contains)
-      (played, batches) <- playGames(options, candidate, opponent, start, numbers, progress)
+      tally = Tally(options, recorded.values.toSeq)
+      left = (0 until options.games).filterNot(recorded.contains).toVector
+      numbers = if tally.decided then Seq() else left
+      (played, batches) <- playGames(options, candidate, opponent, start, numbers, progress, tally)
+      _ <- left.traverse(number => Try(Files.deleteIfExists(progress.gamePath(number))))
       attempt <- nextAttempt(store, options)
-      games = (recorded ++ numbers.zip(played)).toSeq.sortBy(_._1).map(_._2)
+      games = (recorded ++ played).toSeq.sortBy(_._1).map(_._2)
       result = MatchResult(games)
       promoted = result.wins > options.threshold
       target =
@@ -107,10 +114,11 @@ object Match:
   def gameSeed(options: MatchOptions, number: Int): Long =
     Parallel.seed(s"match/${options.seed}/${options.size}/${options.generation}/$number")
 
-  /** The games `numbers` of `options` from `start`, in their order, `parallel` at a time, with
-    * each model behind a [[BatchingEvaluator]] of its own, and the positions per network call of
-    * each. Each game is recorded in `progress` when it finishes, and its moves are saved until
-    * then ([[UnfinishedGame]]).
+  /** The results by number of the games `numbers` of `options` from `start`, `parallel` at a
+    * time, with each model behind a [[BatchingEvaluator]] of its own, and the positions per
+    * network call of each. Each game is recorded in `progress` and `tally` when it finishes, and
+    * its moves are saved until then ([[UnfinishedGame]]). Once `tally` is decided, no game
+    * starts, and those being played end at their next move without a result.
     */
   private def playGames(
       options: MatchOptions,
@@ -118,28 +126,50 @@ object Match:
       opponent: Evaluator,
       start: Game,
       numbers: Seq[Int],
-      progress: MatchProgress
-  ): Try[(Seq[GameResult], MeanBatches)] =
+      progress: MatchProgress,
+      tally: Tally
+  ): Try[(Seq[(Int, GameResult)], MeanBatches)] =
     UnfinishedGame.announce(numbers.map(progress.gamePath))
     Using.Manager { use =>
       val candidates = use(BatchingEvaluator(candidate, options.parallel))
       val opponents = use(BatchingEvaluator(opponent, options.parallel))
-      val games = Parallel.games(numbers, options.parallel) { number =>
+      def play(number: Int): Try[(Int, GameResult)] =
         val path = progress.gamePath(number)
         val seed = gameSeed(options, number)
         val candidate = SearchPlayer(candidates, options.simulations)
         val opponent = SearchPlayer(opponents, options.simulations)
         for
           saved <- UnfinishedGame.open(path, start, options.simulations, seed)
-          save = saved.save(_, Vector())
+          save = (move: Move | Pass) => tally.goesOn.flatMap(_ => saved.save(move, Vector()))
           result <- MatchGame
             .playAlternating(number, candidate, opponent, saved.game, saved.seed, save)
           _ <- progress.append(number, result)
           _ <- saved.delete()
-        yield result
-      }.sequence
-      games.map(_ -> MeanBatches(candidates.meanBatch, opponents.meanBatch))
+          _ = tally.add(result)
+        yield number -> result
+      val games = Parallel.gamesThatCount(numbers, options.parallel) { number =>
+        tally.goesOn.flatMap(_ => play(number)) match
+          case Failure(Decided) => None
+          case played => Some(played)
+      }
+      val batches = MeanBatches(candidates.meanBatch, opponents.meanBatch)
+      games.flatten.sequence.map(_ -> batches)
     }.flatten
+
+  /** Ends a game of a match that is decided. */
+  private object Decided extends IllegalStateException("the match is decided") with NoStackTrace
+
+  /** The games of the match of `options` that have finished, from all its threads. */
+  final private class Tally(options: MatchOptions, recorded: Seq[GameResult]):
+    private val result = AtomicReference(MatchResult(recorded))
+
+    def add(game: GameResult): Unit =
+      val _ = result.updateAndGet(before => MatchResult(before.games :+ game))
+
+    def decided: Boolean = result.get.decides(options)
+
+    /** Fails with [[Decided]] once the match is decided. */
+    def goesOn: Try[Unit] = if decided then Failure(Decided) else Success(())
 
   private def notPromoted(store: Path, options: MatchOptions): Try[Unit] =
     val promoted = OnnxModel.generationDir(store, options.size, options.generation)
@@ -189,6 +219,16 @@ final case class MatchResult(games: Seq[GameResult]):
 
   def wins: Int = winsAsBlack + winsAsWhite
 
+  /** Whether these games of the match of `options` settle it, so that the others need not be
+    * played: the candidate won more than 60% of the match's games or lost at least half of them,
+    * and the other games cannot change whether it is promoted.
+    */
+  def decides(options: MatchOptions): Boolean =
+    val losses = games.length - wins
+    val won = wins * 10 > options.games * 6 && wins > options.threshold
+    val lost = losses * 2 >= options.games && options.games - losses <= options.threshold
+    won || lost
+
 /** The positions per network call on average of the candidate and of its opponent. */
 final case class MeanBatches(candidate: Double, opponent: Double)
 
@@ -217,7 +257,8 @@ final case class MatchOutcome(
       "generation" -> Json.fromInt(options.generation),
       "opponent" -> Json.fromInt(options.opponent),
       "attempt" -> Json.fromInt(attempt),
-      "games" -> Json.fromInt(options.games),
+      "games" -> Json.fromInt(result.games.length),
+      "planned_games" -> Json.fromInt(options.games),
       "simulations" -> Json.fromInt(options.simulations),
       "threshold" -> Json.fromInt(options.threshold),
       "seed" -> Json.fromLong(options.seed),
@@ -239,26 +280,30 @@ final case class MatchOutcome(
       opponentKomi: Double
   ): String =
     val opponent = options.opponent
-    val half = options.games / 2
+    val games = result.games.length
+    val asBlack = result.games.count(_.candidateIsBlack)
     val time = SelfPlaySummary.oneDecimal(seconds)
     val run =
       s"candidate ${options.generation} against generation $opponent of size ${options.size}"
     val earlier = if recorded > 0 then s", $recorded more recorded by an earlier run" else ""
-    val games = s"${options.simulations} simulations: $played games in $time s$earlier"
+    val pace = s"${options.simulations} simulations: $played games in $time s$earlier"
     val perHour = SelfPlaySummary.oneDecimal(SelfPlaySummary.perHour(played, nanos))
     val candidateBatch = SelfPlaySummary.oneDecimal(batches.candidate)
     val opponentBatch = SelfPlaySummary.oneDecimal(batches.opponent)
     val batching = s"positions per network call: $candidateBatch candidate, $opponentBatch opponent"
-    val black = s"${result.winsAsBlack} of $half as Black"
-    val white = s"${result.winsAsWhite} of $half as White"
+    val black = s"${result.winsAsBlack} of $asBlack as Black"
+    val white = s"${result.winsAsWhite} of ${games - asBlack} as White"
+    val stopped =
+      if games < options.games then Seq(s"decided after $games of ${options.games} games")
+      else Seq()
     val decision =
       if promoted then s"promoted with more than ${options.threshold} wins: $target"
       else s"rejected with ${options.threshold} wins or fewer: set aside to $target"
-    Seq(
-      s"$run on ${device.name}, $games",
+    val lines = Seq(
+      s"$run on ${device.name}, $pace",
       s"$perHour games per hour, $batching",
       s"komi $komi, the candidate's; generation $opponent was made at komi $opponentKomi",
-      s"candidate won ${result.wins} of ${options.games} games: $black, $white",
-      decision,
-      s"match log: ${Match.logPath(store, options.size)}"
-    ).mkString("\n")
+      s"candidate won ${result.wins} of $games games: $black, $white"
+    )
+    (lines ++ stopped ++ Seq(decision, s"match log: ${Match.logPath(store, options.size)}"))
+      .mkString("\n")

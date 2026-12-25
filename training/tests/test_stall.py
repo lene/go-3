@@ -66,13 +66,15 @@ def training(policy: float = 5.0, value: float = 0.5, **changes) -> dict:
     return {"learning_rate": 1e-3, "policy_head": "flat", **known, **changes}
 
 
-def reject(models: Path, generation: int, attempt: int, wins: int, metrics: dict) -> None:
+def reject(
+    models: Path, generation: int, attempt: int, wins: int, metrics: dict, **changes
+) -> None:
     directory = rejected_dir(models, SIZE, generation, attempt)
     directory.mkdir(parents=True)
     (directory / "training.json").write_text(json.dumps(metrics, indent=2))
     line = {"generation": generation, "attempt": attempt, "candidate_wins": wins}
     with match_log_path(models, SIZE).open("a") as log:
-        log.write(json.dumps({**line, "games": 100, "threshold": 55}) + "\n")
+        log.write(json.dumps({**line, "games": 100, "threshold": 55, **changes}) + "\n")
 
 
 def play_cycle(models: Path, generation: int, wins: int, **changes) -> None:
@@ -95,6 +97,20 @@ def test_only_rejections_of_the_recipe_in_use_count(tmp_path):
     rejected_dir(tmp_path, SIZE, 3, 6).mkdir()  # neither metrics nor a line in the match log
     assert [each.attempt for each in rejections_of(tmp_path, SIZE, 3)] == [2, 3, 5]
     assert rejections_of(tmp_path, SIZE, 4) == []
+
+
+def test_the_threshold_of_a_match_that_stopped_early_is_that_for_the_games_played(tmp_path):
+    stopped = {"games": 180, "planned_games": 200, "threshold": 110}
+    for attempt in (1, 2, 3):
+        # 80 of 180, or 98 of 198: the 100th loss ended the match
+        reject(tmp_path, 3, attempt, 80, training(), **stopped)
+        reject(tmp_path, 4, attempt, 98, training(), **{**stopped, "games": 198})
+    assert [each.threshold for each in rejections_of(tmp_path, SIZE, 3)] == [99.0] * 3
+    assert stalled(rejections_of(tmp_path, SIZE, 3))
+    assert stalled(rejections_of(tmp_path, SIZE, 4))
+    # against 110 of 180 games this would be a stall, with 110 of 200 it is not
+    close = [Rejection(n, 94, 180, 110 * 180 / 200, {}) for n in (1, 2, 3)]
+    assert not stalled(close)
 
 
 def test_the_first_recipe_of_size_9_is_not_in_use_any_more():

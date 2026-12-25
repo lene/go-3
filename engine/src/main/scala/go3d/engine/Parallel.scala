@@ -27,13 +27,20 @@ object Parallel:
     * played` each time about a twentieth of the games has finished.
     */
   def games[B](numbers: Seq[Int], parallelism: Int)(play: Int => B): Seq[B] =
+    gamesThatCount(numbers, parallelism)(number => Some(play(number))).flatten
+
+  /** [[games]], where `play` gives None for a game that was given up, which is not counted. */
+  def gamesThatCount[B](numbers: Seq[Int], parallelism: Int)(
+      play: Int => Option[B]
+  ): Seq[Option[B]] =
     val finished = AtomicInteger()
     val printEvery = (numbers.length / ProgressLines).max(1)
     map(numbers, parallelism) { number =>
       val played = play(number)
-      val count = finished.incrementAndGet
-      if count % printEvery == 0 || count == numbers.length then
-        println(s"$count of ${numbers.length} games played")
+      if played.isDefined then
+        val count = finished.incrementAndGet
+        if count % printEvery == 0 || count == numbers.length then
+          println(s"$count of ${numbers.length} games played")
       played
     }
 

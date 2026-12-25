@@ -433,6 +433,13 @@ not. Then the candidate's directory is renamed: to `models/<size>/g/` if it won,
 `models/<size>/rejected/g-<attempt>/`, the attempt counting from 1, which frees `candidates/g/` for
 the next try. The report gives the candidate's wins as Black and as White.
 
+The match stops once it is decided: when the candidate has won more than 60% of the match's games,
+or lost at least half of them. Of 200 games that is 121 wins or 100 losses. If the games left could
+still change the result, as with a `--threshold` above 60%, it goes on until they cannot. The games
+being played at that moment are given up; the match log and the report count the games that
+finished. Which games those are depends on `--parallel` and the timing, but the decision is that
+of the whole match.
+
 Each game that finishes goes as one line to `candidates/g/match-progress.jsonl`
 ([model-contract.md](model-contract.md), Storage), which moves with the candidate's directory.
 `--resume` finishes an interrupted match: it plays only the games that the file does not record

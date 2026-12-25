@@ -65,6 +65,7 @@ class TestMatch:
       Files.copy(fixtureModelPath, path)
     }
 
+  /** With threshold 0 a match goes on to its last game unless the candidate wins over 60%. */
   private def options(games: Int, threshold: Int): MatchOptions =
     MatchOptions(5, 1, games, 1, threshold, 1L, 1, store.toString, Device.Cpu, false)
 
@@ -131,13 +132,14 @@ class TestMatch:
       "generation" -> 1,
       "opponent" -> 0,
       "attempt" -> 1,
-      "games" -> 4,
+      "games" -> 3,
+      "planned_games" -> 4,
       "simulations" -> 1,
       "threshold" -> 1,
       "seed" -> 7,
-      "candidate_wins" -> 4,
+      "candidate_wins" -> 3,
       "candidate_wins_as_black" -> 2,
-      "candidate_wins_as_white" -> 2
+      "candidate_wins_as_white" -> 1
     )
     expected.foreach((name, value) => Assertions.assertEquals(value, field[Int](line, name), name))
     Assertions.assertEquals(komi, field[Double](line, "komi"))
@@ -234,10 +236,11 @@ class TestMatch:
     def outcome(dir: Path, parallel: Int, candidate: Evaluator, opponent: Evaluator) =
       Files.createDirectories(OnnxModel.generationDir(dir, 5, 0))
       Files.createDirectories(OnnxModel.candidateDir(dir, 5, 1))
-      val match8 = options(8, 4).copy(simulations = 4, parallel = parallel)
+      val match8 = options(8, 0).copy(simulations = 4, parallel = parallel)
       Match.run(match8, dir, candidate, opponent, komi).success.value
-    val sequential = outcome(store.resolve("sequential"), 1, centre, uniform)
-    val parallel = outcome(store.resolve("parallel"), 8, slow(centre), slow(uniform))
+    val sequential = outcome(store.resolve("sequential"), 1, uniform, centre)
+    val parallel = outcome(store.resolve("parallel"), 8, slow(uniform), slow(centre))
+    Assertions.assertEquals(8, sequential.result.games.length)
     Assertions.assertEquals(sequential.result, parallel.result)
     Assertions.assertEquals(MeanBatches(1.0, 1.0), sequential.batches)
     Assertions.assertTrue(parallel.batches.candidate > 1, parallel.batches.toString)
@@ -310,7 +313,7 @@ class TestMatch:
 
   @Test def testEachFinishedGameIsRecordedAndMovesWithTheCandidate(): Unit =
     withModels()
-    Match.run(options(4, 2), store, filler, attacker, komi).success.value
+    Match.run(options(4, 0), store, filler, attacker, komi).success.value
     val moved = Match.rejectedDir(store, 5, 1, 1).resolve(MatchProgress.FileName)
     val lines = progressLines(moved)
     Assertions.assertEquals(List(0, 1, 2, 3), lines.map(_._1).sorted)
@@ -335,8 +338,75 @@ class TestMatch:
     Assertions.assertTrue(report.contains(": 2 games in "), report)
     Assertions.assertTrue(report.contains("2 more recorded by an earlier run"), report)
 
+  private def decides(wins: Int, losses: Int, games: Int, threshold: Int): Boolean =
+    val played = Seq.fill(wins)(true) ++ Seq.fill(losses)(false)
+    MatchResult(played.map(GameResult(true, _))).decides(options(games, threshold))
+
+  @Test def testMatchIsDecidedByMoreThan60PercentWinsOrHalfOfItsGamesLost(): Unit =
+    Assertions.assertFalse(decides(120, 0, 200, 110))
+    Assertions.assertTrue(decides(121, 0, 200, 110))
+    Assertions.assertFalse(decides(0, 99, 200, 110))
+    Assertions.assertTrue(decides(0, 100, 200, 110))
+
+  @Test def testMatchIsNotDecidedWhileTheOtherResultIsPossible(): Unit =
+    // a threshold above 60%: 130 wins are not enough yet
+    Assertions.assertFalse(decides(130, 0, 200, 130))
+    Assertions.assertTrue(decides(131, 0, 200, 130))
+    // a threshold below half: with 100 games lost, the other 100 may still be won
+    Assertions.assertFalse(decides(0, 100, 200, 60))
+    Assertions.assertTrue(decides(0, 140, 200, 60))
+
+  @Test def testWonMatchStopsOnceItIsDecided(): Unit =
+    withModels()
+    val outcome = Match.run(options(10, 5), store, attacker, filler, komi).success.value
+    Assertions.assertTrue(outcome.promoted)
+    Assertions.assertEquals((7, 7), (outcome.result.games.length, outcome.result.wins))
+    val line = onlyLine(store)
+    Assertions.assertEquals(
+      (7, 10, 7),
+      (
+        field[Int](line, "games"),
+        field[Int](line, "planned_games"),
+        field[Int](line, "candidate_wins")
+      )
+    )
+    val report = outcome.report(options(10, 5), store, Device.Cpu, komi, komi)
+    Assertions.assertTrue(report.contains("candidate won 7 of 7 games: 4 of 4 as Black"), report)
+    Assertions.assertTrue(report.contains("decided after 7 of 10 games"), report)
+
+  @Test def testLostMatchStopsOnceItIsDecided(): Unit =
+    withModels()
+    val outcome = Match.run(options(10, 5), store, filler, attacker, komi).success.value
+    Assertions.assertFalse(outcome.promoted)
+    Assertions.assertEquals((5, 0), (outcome.result.games.length, outcome.result.wins))
+
+  @Test def testParallelMatchGivesUpTheGamesThatNoLongerCount(): Unit =
+    withModels()
+    val match40 = options(40, 22).copy(parallel = 8)
+    val outcome = Match.run(match40, store, slow(attacker), slow(filler), komi).success.value
+    Assertions.assertTrue(outcome.promoted)
+    val games = outcome.result.games.length
+    Assertions.assertTrue(games >= 25 && games < 40, games.toString)
+    Assertions.assertEquals(
+      games,
+      progressLines(promotedDir.resolve(MatchProgress.FileName)).length
+    )
+    Assertions.assertTrue(unfinished(snapshot(store)).isEmpty)
+
+  @Test def testResumedMatchThatIsDecidedPlaysNone(): Unit =
+    withModels()
+    val resumed = options(10, 5).copy(resume = true)
+    record(resumed, true, 0, 1, 2, 3, 4, 5, 6)
+    val saved = progressFile.resolveSibling("match-game-7.moves.jsonl")
+    Files.writeString(saved, "{}\n")
+    val calls = AtomicInteger()
+    val outcome = Match.run(resumed, store, counting(filler, calls), filler, komi).success.value
+    Assertions.assertEquals((0, 7, 0), (calls.get, outcome.recorded, outcome.played))
+    Assertions.assertTrue(outcome.promoted)
+    Assertions.assertTrue(unfinished(snapshot(store)).isEmpty)
+
   @Test def testResumedMatchIsTheMatchPlayedInOneRun(): Unit =
-    val match8 = options(8, 4).copy(simulations = 4, resume = true)
+    val match8 = options(8, 0).copy(simulations = 4, resume = true)
     def lineOf(dir: Path, recorded: Seq[String]): Json =
       Files.createDirectories(OnnxModel.generationDir(dir, 5, 0))
       Files.createDirectories(OnnxModel.candidateDir(dir, 5, 1))
@@ -433,9 +503,9 @@ class TestMatch:
 
   @Test def testParallelGamesEachRecordOneWholeLine(): Unit =
     withModels()
-    val parallel = options(8, 4).copy(simulations = 4, parallel = 8)
+    val parallel = options(8, 0).copy(simulations = 4, parallel = 8)
     val centre = FakeEvaluator(Map(62 -> 2f), 0.0)
-    Match.run(parallel, store, slow(centre), slow(FakeEvaluator(Map(), 0.0)), komi).success.value
+    Match.run(parallel, store, slow(FakeEvaluator(Map(), 0.0)), slow(centre), komi).success.value
     val moved = store.resolve(field[String](onlyLine(store), "moved_to"))
       .resolve(MatchProgress.FileName)
     Assertions.assertEquals((0 until 8).toList, progressLines(moved).map(_._1).sorted)
@@ -474,15 +544,15 @@ class TestMatch:
   @Test def testFixtureModelsPlayAMatchAndReportIt(): Unit =
     withFixtureModels(store)
     val (code, report, error) =
-      executed(args(store, "--games", "2", "--simulations", "2", "--threshold", "1")*)
+      executed(args(store, "--games", "2", "--simulations", "2", "--threshold", "0")*)
     Assertions.assertEquals(0, code, error)
     val line = onlyLine(store)
     val promoted = field[Boolean](line, "promoted")
     Assertions.assertEquals(promoted, Files.isDirectory(promotedDir))
     Assertions.assertEquals(!promoted, Files.isDirectory(Match.rejectedDir(store, 5, 1, 1)))
     Assertions.assertFalse(Files.exists(candidateDir))
-    // threshold 1 of 2 games: promoted only with both wins
-    Assertions.assertEquals(promoted, field[Int](line, "candidate_wins") == 2)
+    // threshold 0 of 2 games: promoted with one win
+    Assertions.assertEquals(promoted, field[Int](line, "candidate_wins") >= 1)
     Assertions.assertTrue(report.contains(" of 1 as Black, "), report)
     // the line that the training dashboard shows as the match result
     val wins = field[Int](line, "candidate_wins")
