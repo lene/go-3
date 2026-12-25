@@ -8,7 +8,8 @@ export type Outcome =
   | "reclaimed"
   | "failed"
   | "deadline"
-  | "exceeded rejections";
+  | "exceeded rejections"
+  | "stalled";
 
 export interface Progress {
   done: number;
@@ -284,6 +285,8 @@ export type TestOpponent = { generation: number } | { strategy: string };
 export interface TestLine {
   size: number;
   player: number;
+  /** of a rejected candidate for the generation `player` */
+  attempt?: number;
   opponent: TestOpponent;
   games: number;
   simulations: number;

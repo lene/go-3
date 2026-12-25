@@ -33,7 +33,9 @@ from go3d_training.common import (  # noqa: F401
     DEFAULT_EPOCHS,
     DEFAULT_MODELS,
     DEFAULT_RECORDS,
+    RECIPES,
     TRAINING_SIZES,
+    Recipe,
 )
 from go3d_training.export import (
     DEFAULT_SEED,
@@ -42,7 +44,7 @@ from go3d_training.export import (
     model_metadata,
     write_model,
 )
-from go3d_training.network import CONVOLUTIONAL, POLICY_HEADS, PolicyValueNetwork, adapted
+from go3d_training.network import POLICY_HEADS, PolicyValueNetwork, adapted
 from go3d_training.records import (
     Record,
     RecordError,
@@ -64,7 +66,6 @@ from go3d_training.symmetry import SYMMETRIES, augment
 
 DEFAULT_WINDOW = 2
 DEFAULT_BATCH_SIZE = 256
-DEFAULT_LEARNING_RATE = 1e-3
 # the share of the games held out of training to measure each epoch on, and the share of the
 # training positions each epoch trains on: a game's positions share one result, so training on
 # all of them for every epoch learns the games' results by heart instead of judging positions
@@ -81,20 +82,6 @@ PROGRAM = "train-generation"
 
 class TrainingError(Exception):
     """A training run that cannot start; it has written nothing."""
-
-
-@dataclass(frozen=True)
-class Recipe:
-    """The training settings that a size may have of its own."""
-
-    learning_rate: float = DEFAULT_LEARNING_RATE
-    policy_head: str | None = None  # None: the parent's
-
-
-# With the usual recipe the policy of size 9 was still uniform after 9 generations, and candidate
-# 10 was rejected 8 times. On the same games this one learned a policy, and its candidate won 93 of
-# 100 games against generation 9 (`bakeoff.py`). It is not tested on the other sizes.
-RECIPES = {9: Recipe(learning_rate=1e-4, policy_head=CONVOLUTIONAL)}
 
 
 @dataclass(frozen=True)

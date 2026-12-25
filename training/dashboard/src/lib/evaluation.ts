@@ -113,6 +113,11 @@ export function opponent(value: TestOpponent): string {
   return "generation" in value ? `generation ${value.generation}` : `bot ${value.strategy}`;
 }
 
+/** A test match's player: the generation, or "10-8" for the 8th rejected candidate for 10. */
+export function testPlayer(line: TestLine): string {
+  return line.attempt === undefined ? `${line.player}` : `${line.player}-${line.attempt}`;
+}
+
 /** A test match's result for its player, e.g. "7 of 10 against bot closestToCenter (engine)". */
 export function testResult(line: TestLine): string {
   return `${line.wins} of ${line.games} against ${opponent(line.opponent)} (${line.played})`;

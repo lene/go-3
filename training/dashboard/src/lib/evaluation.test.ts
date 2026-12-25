@@ -20,6 +20,7 @@ import {
   rejections,
   seriesText,
   strategies,
+  testPlayer,
   testProblem,
   testResult,
   where,
@@ -89,6 +90,11 @@ describe("evaluation", () => {
     expect(opponent({ generation: 0 })).toBe("generation 0");
     expect(opponent({ strategy: "closestToCenter" })).toBe("bot closestToCenter");
     expect(testResult(testLine())).toBe("7 of 10 against bot closestToCenter (engine)");
+  });
+
+  it("names a rejected candidate as the player of a test match", () => {
+    expect(testPlayer(testLine({ player: 10 }))).toBe("10");
+    expect(testPlayer(testLine({ player: 10, attempt: 8 }))).toBe("10-8");
   });
 
   it("splits a list of strategies", () => {

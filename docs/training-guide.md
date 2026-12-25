@@ -91,10 +91,17 @@ confirmed them.
 | reclaimed | AWS took the spot host back | the dashboard relaunches it, see below |
 | stopped | you stopped it from the page | launch the size again to go on |
 | exceeded rejections | a candidate reached max rejections | see below |
+| stalled | 3 or more candidates lost, and more games are not expected to help | see below |
 | failed | an error, named in the log's last lines | fix the cause, launch again |
 
-A candidate that keeps losing to its parent usually needs more self-play: launch again with a
-higher max rejections, so that further batches are played for it, or with more games per batch.
+A candidate that lost narrowly usually needs more self-play: after "exceeded rejections", launch
+again with a higher max rejections, so that further batches are played for it, or with more games
+per batch.
+
+After "stalled", more of the same is not expected to help. The run's end line names the likely
+causes; the training needs another recipe
+([The promotion loop](development.md#the-promotion-loop)). A launch without one plays one more
+attempt per run, and a promotion may then be luck.
 
 ## Reclaims, relaunches and resuming
 

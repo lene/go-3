@@ -9,8 +9,9 @@ import java.nio.file.{Path, Paths}
 import java.time.Instant
 import scala.util.{Failure, Success, Try, Using}
 
-/** A test match: a promoted generation plays `SetStrategy` bots or another promoted generation,
-  * to measure it; nothing is promoted or moved (`docs/model-contract.md`, The test log).
+/** A test match: a promoted generation, or a rejected candidate, plays `SetStrategy` bots or
+  * another promoted generation, to measure it; nothing is promoted or moved
+  * (`docs/model-contract.md`, The test log).
   *
   * {{{
   * sbt "engine/runMain go3d.engine.Versus --size 5 --generation 2 --opponent closestToCenter"
@@ -44,21 +45,29 @@ object Versus:
     * and of a promotion match.
     */
   def gameSeed(options: VersusOptions, number: Int): Long =
-    val players = s"${options.size}/${options.generation}/${options.opponent.argument}"
+    val attempt = options.attempt.fold("")(number => s"-$number")
+    val players = s"${options.size}/${options.generation}$attempt/${options.opponent.argument}"
     Parallel.seed(s"versus/${options.seed}/$players/$number")
 
   /** Plays the test match of `options` with the models of the store and returns the report. */
   private def playWithModels(options: VersusOptions): Try[String] =
-    def load(store: Path, generation: Int) =
-      OnnxModel.load(OnnxModel.path(store, options.size, generation), options.size, options.device)
+    def load(path: Path) = OnnxModel.load(path, options.size, options.device)
     for
       store <- Try(Paths.get(options.modelStore))
-      player <- load(store, options.generation)
+      player <- load(playerPath(options, store))
       report <- Using(player) { player =>
-        withRival(options.opponent, load(store, _))(run(options, store, player, _, player.komi))
-          .map(_.report(options, store, player.device, player.komi))
+        withRival(options.opponent, other => load(OnnxModel.path(store, options.size, other)))(
+          run(options, store, player, _, player.komi)
+        ).map(_.report(options, store, player.device, player.komi))
       }.flatten
     yield report
+
+  /** The model that plays: the promoted generation's or the rejected candidate's. */
+  private def playerPath(options: VersusOptions, store: Path): Path =
+    options.attempt.fold(OnnxModel.path(store, options.size, options.generation)) { attempt =>
+      Match.rejectedDir(store, options.size, options.generation, attempt)
+        .resolve(OnnxModel.FileName)
+    }
 
   /** `play` against the rival of `opponent`: the model of its generation, closed after the
     * games, or its bot.
@@ -152,9 +161,9 @@ final case class VersusOutcome(result: MatchResult, nanos: Long, batches: MeanBa
       case Opponent.Generation(generation) => Json.obj("generation" -> Json.fromInt(generation))
       case Opponent.Strategies(names) =>
         Json.obj("strategy" -> Json.fromString(names.mkString(",")))
-    Json.obj(
-      "size" -> Json.fromInt(options.size),
-      "player" -> Json.fromInt(options.generation),
+    val player = Seq("player" -> Json.fromInt(options.generation)) ++
+      options.attempt.map(number => "attempt" -> Json.fromInt(number))
+    val rest = Seq(
       "opponent" -> opponent,
       "games" -> Json.fromInt(options.games),
       "simulations" -> Json.fromInt(options.simulations),
@@ -168,13 +177,14 @@ final case class VersusOutcome(result: MatchResult, nanos: Long, batches: MeanBa
       "duration_seconds" -> Json.fromDoubleOrNull(seconds),
       "finished" -> Json.fromString(finished.toString)
     )
+    Json.fromFields(("size" -> Json.fromInt(options.size)) +: (player ++ rest))
 
   def report(options: VersusOptions, store: Path, device: Device, komi: Double): String =
     val half = options.games / 2
     val opponent = options.opponent match
       case Opponent.Generation(generation) => s"generation $generation"
       case Opponent.Strategies(names) => s"the bot ${names.mkString(",")}"
-    val run = s"generation ${options.generation} against $opponent of size ${options.size}"
+    val run = s"${options.player} against $opponent of size ${options.size}"
     val time = SelfPlaySummary.oneDecimal(seconds)
     val games = s"${options.simulations} simulations: ${options.games} games in $time s"
     val perHour = SelfPlaySummary.oneDecimal(SelfPlaySummary.perHour(options.games, nanos))

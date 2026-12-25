@@ -8,7 +8,7 @@ import pytest
 
 from go3d_training import runs
 from go3d_training.cloud import Limits, MonthCost
-from go3d_training.loop import MatchStep, PublishStep, SelfPlayStep, TrainStep
+from go3d_training.loop import CycleStep, MatchStep, PublishStep, SelfPlayStep, TrainStep
 from go3d_training.status import (
     REFRESH_SECONDS,
     SETTING_UP,
@@ -225,6 +225,7 @@ def test_the_host_prints_its_status(tmp_path: Path, capsys) -> None:
         (TrainStep(3), "training of candidate 3"),
         (MatchStep(3, 2), "match of candidate 3, attempt 2"),
         (PublishStep(3, BUCKET), "publish of generation 3"),
+        (CycleStep(3, 2), "test match of candidate 3-2 against generation 1"),
     ],
 )
 def test_the_stage_of_every_loop_step_is_shown(step, public) -> None:

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from go3d_training.common import CONVOLUTIONAL, FLAT
 from go3d_training.encoding import INPUT_PLANES, action_count, point_count, validate_size
 
 DEFAULT_BLOCKS = 6
@@ -17,8 +18,6 @@ KERNEL_SIZE = 3
 HEAD_KERNEL_SIZE = 1
 POLICY_CHANNELS = 2
 VALUE_CHANNELS = 1
-FLAT = "flat"
-CONVOLUTIONAL = "convolutional"
 POLICY_HEADS = (FLAT, CONVOLUTIONAL)
 
 

@@ -16,8 +16,23 @@ class TestVersusOptions:
   @Test def testDefaults(): Unit =
     val bot = Opponent.Strategies(Seq("closestToCenter"))
     Assertions.assertEquals(
-      Right(VersusOptions(5, 2, bot, 10, 200, 1L, 32, "models", Device.Cuda)),
+      Right(VersusOptions(5, 2, None, bot, 10, 200, 1L, 32, "models", Device.Cuda)),
       VersusOptions.parse(required)
+    )
+
+  @Test def testRejectedCandidatePlaysWithItsAttempt(): Unit =
+    val parsed = VersusOptions.parse(options("5", "2", "0") ++ Seq("--attempt", "3"))
+    Assertions.assertEquals(Right(Some(3)), parsed.map(_.attempt))
+    Assertions.assertEquals(Right("candidate 2-3"), parsed.map(_.player))
+    Assertions.assertEquals(Right("generation 2"), VersusOptions.parse(required).map(_.player))
+    val message = failure(required ++ Seq("--attempt", "0"))
+    Assertions.assertTrue(message.contains("attempt must be 1 or more"), message)
+
+  @Test def testRejectedCandidateMayPlayTheGenerationItWasFor(): Unit =
+    val args = options("5", "2", "2") ++ Seq("--attempt", "1")
+    Assertions.assertEquals(
+      Right(Opponent.Generation(2)),
+      VersusOptions.parse(args).map(_.opponent)
     )
 
   @Test def testEveryOption(): Unit =
@@ -28,6 +43,7 @@ class TestVersusOptions:
       Right(VersusOptions(
         7,
         3,
+        None,
         Opponent.Generation(0),
         4,
         50,

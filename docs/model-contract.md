@@ -157,6 +157,7 @@ will write its log to the bucket as `<s>/tests/<run-id>.jsonl`, with the same li
 | Key | Value |
 |---|---|
 | `size`, `player` | the board size and the generation that plays |
+| `attempt` | only when a rejected candidate for the generation `player` plays, `rejected/<player>-<attempt>`, and not the generation itself |
 | `opponent` | `{"generation": g}`, or `{"strategy": "a,b"}`: a bot that narrows the legal moves down with the strategies in their order and draws one of those left uniformly |
 | `games`, `simulations`, `seed` | the match settings; `simulations` per move of a generation |
 | `komi` | the komi the games were played at: the player's, under area scoring |

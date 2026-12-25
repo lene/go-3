@@ -4,6 +4,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.8.5] - 2026-12-24
+
+### Added
+
+- The promotion loop notices when the candidates for a generation have stalled: at least 3 that were
+  trained with the recipe in use lost, and their games together show that more of the same would
+  promote one only by luck. The best of them then plays the generation before its parent, and the
+  loop ends with exit code 1 and the likely causes, which the training dashboard shows as the
+  outcome "stalled". Until now it went on until `--max-rejections`.
+- `Versus --attempt A` plays test matches with a rejected candidate, and the test log's lines for
+  such matches have an `attempt`. They count for the candidate's rating, not the generation's.
+
 ## [0.8.4] - 2026-12-24
 
 ### Changed
@@ -566,6 +578,7 @@ No change since 0.7.120 but the version.
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.8.5]: https://github.com/lene/go-3/compare/0.8.4...0.8.5
 [0.8.4]: https://github.com/lene/go-3/compare/0.8.3...0.8.4
 [0.8.3]: https://github.com/lene/go-3/compare/0.8.2...0.8.3
 [0.8.2]: https://github.com/lene/go-3/compare/0.8.1...0.8.2

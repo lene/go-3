@@ -34,7 +34,8 @@ REFRESH_SECONDS = 600
 # the stage of a run as the page shows it: a publish without the bucket it publishes to
 PUBLIC_STAGE = re.compile(
     r"(self-play of generation \d+, batch \d+|training of candidate \d+"
-    r"|match of candidate \d+, attempt \d+|publish of generation \d+)( to \S+)?"
+    r"|match of candidate \d+, attempt \d+|publish of generation \d+"
+    r"|test match of candidate \d+-\d+ against generation \d+)( to \S+)?"
 )
 # the state of a host before its loop's first line
 SETTING_UP = "setting up"

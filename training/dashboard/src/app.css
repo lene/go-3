@@ -375,7 +375,8 @@ label {
 }
 
 .outcome-stopped,
-.outcome-exceeded-rejections {
+.outcome-exceeded-rejections,
+.outcome-stalled {
   color: var(--warn);
 }
 

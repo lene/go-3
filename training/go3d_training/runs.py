@@ -34,6 +34,7 @@ from go3d_training.loop import (
     PROGRAM,
     RUN_ID,
     RUN_ID_TIME,
+    STALLED,
     run_size,
 )
 
@@ -51,7 +52,7 @@ FAILED = "failed"
 DEADLINE = "deadline"
 # a host's end line that names no cause by itself: the lines before it tell which
 INTERRUPTED = "interrupted"
-ENDED = (DONE, STOPPED, RECLAIMED, FAILED, DEADLINE, EXCEEDED_REJECTIONS)
+ENDED = (DONE, STOPPED, RECLAIMED, FAILED, DEADLINE, EXCEEDED_REJECTIONS, STALLED)
 
 GAMES = "games"
 EPOCHS = "epochs"
@@ -80,7 +81,8 @@ LOOP_START = re.compile(rf"{PROGRAM}: pid (\d+) started at (\S+): (.*)")
 LOOP_STEP = re.compile(
     rf"{PROGRAM}: (self-play of generation \d+, batch \d+|training of candidate \d+"
     r"|match of candidate \d+, attempt \d+|publish of generation \d+ to \S+"
-    r"|bot series of generation \d+ against \S+): (.*)"
+    r"|bot series of generation \d+ against \S+"
+    r"|test match of candidate \d+-\d+ against generation \d+): (.*)"
 )
 LOOP_TOOK = re.compile(rf"{PROGRAM}: (.+) took \d+ s")
 LOOP_ENDS = (
@@ -90,6 +92,7 @@ LOOP_ENDS = (
         re.compile(rf"{PROGRAM}: ({EXCEEDED_REJECTIONS}|error): candidate \d+ was rejected \d+ "),
         EXCEEDED_REJECTIONS,
     ),
+    (re.compile(rf"{PROGRAM}: {STALLED}: "), STALLED),
     (re.compile(rf"{PROGRAM}: error: "), FAILED),
     (re.compile(rf"{PROGRAM}: stopped by (TERM|Ctrl-C)"), STOPPED),
 )
@@ -199,9 +202,9 @@ def _host_line(summary: dict[str, Any], at: datetime | None, message: str) -> No
         summary["deadline_warning"] = True
     for prefix, end in HOST_ENDS:
         if message.startswith(prefix):
-            if end == FAILED and summary.get("loop_end") == EXCEEDED_REJECTIONS:
+            if end == FAILED and summary.get("loop_end") in (EXCEEDED_REJECTIONS, STALLED):
                 # the host failed because the loop gave up, whose line tells more
-                summary["host_end"] = EXCEEDED_REJECTIONS
+                summary["host_end"] = summary["loop_end"]
             else:
                 summary["host_end"], summary["end_line"] = end, message
 

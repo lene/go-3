@@ -19,10 +19,12 @@ which publishes the promoted generations and the match log to that S3 bucket, an
 the size's state from the bucket before its first step and pushes it after every step and at its
 end, as a cloud host does (`state.py`), unless `--host-syncs-state` says that the cloud host
 does that itself; without it, nothing leaves the store. The loop stops
-after `--promotions` promotions, once a match rejects the candidate for the `--max-rejections`th
-time, counting its rejections in the runs before (the outcome "exceeded rejections" of the
-dashboard, exit code 1; a run started past the limit plays one attempt), or at the first step
-that fails.
+after `--promotions` promotions, once the candidates have stalled (`stall.py`: the best of them
+plays its grandparent, then the loop ends with the diagnosis, the outcome "stalled" and exit code
+1; a run started after that plays one attempt), once a match rejects the candidate for the
+`--max-rejections`th time, counting its rejections in the runs before (the outcome "exceeded
+rejections" of the dashboard, exit code 1; a run started past the limit plays one attempt), or at
+the first step that fails.
 
 Its lines and the output of its steps go to stdout and to the run log `--log`, by default
 `../runs/<run id>.log` (`runs/` at the repository root), which the training dashboard reads, each
@@ -49,7 +51,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any, NoReturn, TextIO
 
-from go3d_training import series, state
+from go3d_training import series, stall, state
 from go3d_training.common import (
     CPU,
     CUDA,
@@ -73,6 +75,8 @@ PROGRAM = "promotion-loop"
 FAILURE_EXIT_CODE = 1
 # the outcome of a run that gave up after `--max-rejections` rejections, and its log line's tag
 EXCEEDED_REJECTIONS = "exceeded rejections"
+# the same of a run that gave up because more games are not expected to help (`stall.py`)
+STALLED = "stalled"
 DEFAULT_REPOSITORY = Path("..")
 DEFAULT_SBT = "sbt"
 DEFAULT_AWS = "aws"
@@ -111,6 +115,10 @@ class LoopError(Exception):
 
 class RejectionsExceeded(LoopError):
     """A loop that gave up after `--max-rejections` rejections in a row."""
+
+
+class Stalled(LoopError):
+    """A loop that gave up because the candidates have stalled, with the diagnosis."""
 
 
 class Stopped(Exception):
@@ -264,7 +272,20 @@ class BotSeriesStep:
         return f"bot series of generation {self.generation} against {self.bot}"
 
 
-Step = SelfPlayStep | TrainStep | MatchStep | PublishStep | BotSeriesStep
+@dataclass(frozen=True)
+class CycleStep:
+    """The test match of the best rejected candidate for `generation`, that of `attempt`, against
+    its grandparent once the candidates have stalled (`stall.py`)."""
+
+    generation: int
+    attempt: int
+
+    def describe(self) -> str:
+        candidate = f"{self.generation}-{self.attempt}"
+        return f"test match of candidate {candidate} against generation {self.generation - 2}"
+
+
+Step = SelfPlayStep | TrainStep | MatchStep | PublishStep | BotSeriesStep | CycleStep
 
 
 @dataclass(frozen=True)
@@ -335,6 +356,9 @@ def next_step(options: LoopOptions) -> Step:
     attempt = max(rejected_attempts(options.models, options.size, generation), default=0) + 1
     if candidate_dir(options.models, options.size, generation).is_dir():
         return MatchStep(generation, attempt)
+    best = stall.cycle_match(options.models, options.size, generation)
+    if best is not None:
+        return CycleStep(generation, best)
     records = len(record_paths(options.records, options.size, parent))
     if records < attempt * options.selfplay_games:
         return SelfPlayStep(parent, records // options.selfplay_games + 1)
@@ -371,6 +395,10 @@ def command(step: Step, options: LoopOptions) -> Command:
             sims = ["--simulations", str(series.SIMULATIONS), "--parallel", str(options.parallel)]
             store = ["--model-store", models, "--device", options.device]
             return _engine(step, options, "Versus", [*common, *games, *sims, *store])
+        case CycleStep(attempt=attempt):
+            games = ["--opponent", str(step.generation - 2), "--games", str(stall.CYCLE_GAMES)]
+            player = [*common, "--attempt", str(attempt)]
+            return _engine(step, options, "Versus", [*player, *games, *engine])
         case PublishStep(bucket=bucket):
             publish = ["--model-store", models, "--bucket", bucket, "--size", str(options.size)]
             return _engine(step, options, "PublishModels", publish)
@@ -442,15 +470,31 @@ def run_loop(
                     publish = PublishStep(step.generation, options.bucket)
                     _run(command(publish, options), runner, out)
                     done()
+                continue
+            _give_up_if_stalled(options, step.generation)
             # attempt k rejected is the candidate's k-th rejection, also of the runs before this
             # one; a run started at or past the limit plays one attempt
-            elif step.attempt >= options.max_rejections:
+            if step.attempt >= options.max_rejections and not _cycle_is_next(options):
                 times = f"{step.attempt} times in a row"
                 raise RejectionsExceeded(
                     f"candidate {step.generation} was rejected {times}, last match: "
                     + json.dumps(match)
                 )
+        elif isinstance(step, CycleStep):
+            _give_up_if_stalled(options, step.generation)
     return promoted_generations(options.models, options.size)[-1]
+
+
+def _cycle_is_next(options: LoopOptions) -> bool:
+    return isinstance(next_step(options), CycleStep)
+
+
+def _give_up_if_stalled(options: LoopOptions, generation: int) -> None:
+    """Raise Stalled once the candidates for `generation` have stalled and the match that the
+    diagnosis needs is played."""
+    rejections = stall.rejections_of(options.models, options.size, generation)
+    if stall.stalled(rejections) and not _cycle_is_next(options):
+        raise Stalled(stall.diagnosis(options.models, options.records, options.size, generation))
 
 
 def _run(command: Command, runner: Runner, output: LoopOutput) -> None:
@@ -698,6 +742,9 @@ def main(
                 latest = run_with_state(options, steps, output, aws)
         except RejectionsExceeded as error:
             output.error(f"{PROGRAM}: {EXCEEDED_REJECTIONS}: {error}")
+            sys.exit(FAILURE_EXIT_CODE)
+        except Stalled as error:
+            output.error(f"{PROGRAM}: {STALLED}: {error}")
             sys.exit(FAILURE_EXIT_CODE)
         except LoopError as error:
             output.error(f"{PROGRAM}: error: {error}")

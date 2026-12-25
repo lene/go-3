@@ -20,6 +20,7 @@ from go3d_training.loop import (
     STOPPED_EXIT_CODE,
     BotSeriesStep,
     Command,
+    CycleStep,
     LoopError,
     LoopOptions,
     LoopOutput,
@@ -137,6 +138,11 @@ class FakeSteps:
                 self.match(generation, attempt, self.outcomes.pop(0))
             case BotSeriesStep(generation=generation, bot=bot):
                 line = {"player": generation, "opponent": {"strategy": bot}, "wins": 5, "games": 10}
+                with log_of_tests(self.options.models, SIZE).open("a") as file:
+                    file.write(json.dumps(line) + "\n")
+            case CycleStep(generation=generation, attempt=attempt):
+                line = {"player": generation, "attempt": attempt, "wins": 40, "games": 100}
+                line["opponent"] = {"generation": generation - 2}
                 with log_of_tests(self.options.models, SIZE).open("a") as file:
                     file.write(json.dumps(line) + "\n")
         return 0
@@ -785,6 +791,67 @@ def test_main_ends_after_the_rejections_with_its_own_line(options, capsys):
         "promotion-loop: exceeded rejections: candidate 1 was rejected 2 times in a row, "
     )
     assert summarize(log_path(options).read_text()).loop_end == "exceeded rejections"
+
+
+class LosingSteps(FakeSteps):
+    """Steps whose candidates all lose, with the metrics and match lines that a stall is seen by,
+    and whose self-play games have an opening."""
+
+    def __call__(self, command: Command) -> int:
+        code = super().__call__(command)
+        step = command.step
+        if isinstance(step, MatchStep):
+            metrics = {"learning_rate": 1e-3}
+            directory = rejected_dir(self.options.models, SIZE, step.generation, step.attempt)
+            (directory / "training.json").write_text(json.dumps(metrics))
+            log = match_log_path(self.options.models, SIZE)
+            *others, last = log.read_text().splitlines()
+            line = {**json.loads(last), "candidate_wins": 45, "games": 100, "threshold": 55}
+            log.write_text("\n".join([*others, json.dumps(line)]) + "\n")
+        for path in record_dir(self.options.records, SIZE, 1).glob("*.json"):
+            path.write_text(json.dumps({"game": {"moves": [{"color": {"color": "@"}}]}}))
+        return code
+
+
+def test_a_stall_ends_the_loop_with_the_diagnosis_after_the_match_against_the_grandparent(
+    options, capsys
+):
+    make_model(generation_dir(options.models, SIZE, 1))
+    steps = LosingSteps(options, [False] * 4)
+    # the limit of rejections is reached at the same time: the stall tells more
+    arguments = args(options, "--match-games", "4", "--threshold", "2", "--max-rejections", "3")
+    with pytest.raises(SystemExit) as exit_info:
+        main(arguments, steps)
+    assert exit_info.value.code == 1
+    assert steps.steps[-2:] == [MatchStep(2, 3), CycleStep(2, 1)]
+    last = untimed(log_path(options).read_text())[-1]
+    assert last.startswith("promotion-loop: stalled: candidate 2 won 135 of 300 games")
+    assert "won 40 of 100 games against generation 0" in last
+    summary = summarize(log_path(options).read_text())
+    assert (summary.loop_end, summary.end_line) == ("stalled", last)
+    assert summary.stage == "test match of candidate 2-1 against generation 0"
+    # a run after the stall plays one attempt and no further match against the grandparent
+    with pytest.raises(SystemExit):
+        main(arguments, steps)
+    assert steps.steps[-3:] == [SelfPlayStep(1, 4), TrainStep(2), MatchStep(2, 4)]
+
+
+def test_an_interrupted_loop_plays_the_match_against_the_grandparent_when_it_goes_on(options):
+    make_model(generation_dir(options.models, SIZE, 1))
+    steps = LosingSteps(options, [False] * 3, interrupt_at=9)
+    with pytest.raises(KeyboardInterrupt):
+        run_loop(options, steps)
+    assert steps.steps[-1] == MatchStep(2, 3)
+    assert next_step(options) == CycleStep(2, 1)
+
+
+def test_the_match_against_the_grandparent_is_a_test_match_of_the_candidate(options):
+    [arguments] = command(CycleStep(10, 7), options).args[1:]
+    assert arguments == (
+        "engine/runMain go3d.engine.Versus --size 5 --generation 10 --attempt 7 --opponent 8 "
+        f"--games 100 --simulations 200 --parallel 32 --model-store {options.models.resolve()} "
+        "--device cpu"
+    )
 
 
 def test_run_log_defaults_to_the_runs_directory_of_the_repository(options, monkeypatch):

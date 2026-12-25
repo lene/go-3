@@ -23,6 +23,7 @@ from go3d_training.evaluation import (
     bot_seed,
     jsonl,
     merged_matches,
+    rating_results,
     server_line,
     size_view,
     training_summary,
@@ -210,6 +211,17 @@ def test_a_test_match_shows_on_its_row_moves_the_rating_and_rates_the_bot() -> N
     [bot] = view["bots"]
     assert (bot["strategy"], bot["games"]) == ("closestToCenter", 10)
     assert bot["rating"] < row["rating"]
+
+
+def test_a_test_match_of_a_rejected_candidate_is_not_one_of_the_generation() -> None:
+    local = {g: StoredGeneration() for g in (0, 1, 2)}
+    line = a_test_line(2, {"generation": 0}, 1, attempt=1)
+    bots = a_test_line(2, {"strategy": series.BOTS[0]}, 1, attempt=1)
+    view = size_view(SIZE, local, None, MATCHES, [line, bots])
+    row = view["generations"][2]
+    assert (row["tests"], row["bot_win_rate"]) == ([], None)
+    assert series.missing([bots], 2) == list(series.BOTS)
+    assert [each.player for each in rating_results([], [line])] == ["candidate 2-1"]
 
 
 def test_a_row_has_the_win_rate_against_the_bots_and_the_size_offers_the_series() -> None:
