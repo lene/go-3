@@ -563,11 +563,20 @@ class Launches:
 
     def _settle(self, found: list[tuple[runs.Run, dict[str, Any]]], now: datetime) -> None:
         """Settle each run whose end is final and that is not settled yet, with its cost. A run
-        that no dashboard settles counts its reservation, which is the safe side."""
+        that no dashboard settles counts its reservation, which is the safe side. The group of
+        a run is deleted first, in case its last host could not end it: a settled run must not
+        get another host."""
         bucket = self.sources.bucket()
         for run, entry in found:
             if not run.final or run.settled or run.cost_usd is None:
                 continue
+            if run.group is not None:
+                try:
+                    cloud.delete_group(self.aws, str(run.region), run.group)
+                except cloud.CloudError as error:
+                    problem = f"the group of {run.run_id} cannot be deleted: {error}"
+                    print(problem, file=sys.stderr, flush=True)
+                    continue
             key = cloud.ledger_key(runs.launched_at(entry))
             settled = cloud.settlement(run.run_id, run.cost_usd, now)
             cloud.settle(self.aws, bucket.name, bucket.region, key, settled)

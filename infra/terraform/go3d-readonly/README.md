@@ -18,11 +18,14 @@ Managed resources:
     `s3:PutObject` only on the prefixes `<size>/*` of the training sizes (variable
     `training_sizes`, default 5, 7, 9, 11 and 13), `training/logs/*` and `training/state/*`
     (not on cloud-run's ledger `training/ledger/*`), `s3:DeleteObject` only on
-    `training/state/*` (the loop's state that a host mirrors, to resume a run), and
+    `training/state/*` (the loop's state that a host mirrors, to resume a run),
+    `autoscaling:TerminateInstanceInAutoScalingGroup` only on groups with the tag
+    `go3d-training-run` (the host that ends a run ends its group), and
     `AmazonSSMManagedInstanceCore` for Session Manager;
   - the role `go3d-training-terminate` (output `training_terminate_role_arn`), which the
-    one-time EventBridge Scheduler schedule of each host assumes to terminate it 10 minutes
-    after its deadline: `ec2:TerminateInstances` only on instances with the tag
+    one-time EventBridge Scheduler schedule of each host or Auto Scaling group assumes to end it
+    10 minutes after its deadline: `ec2:TerminateInstances` and
+    `autoscaling:DeleteAutoScalingGroup`, only on instances and groups with the tag
     `go3d-training-run`;
   - the cost limits `training_run_limit_usd` (default 10) and `training_month_limit_usd`
     (default 30) as the SSM parameters `/go3d/training/run-limit-usd` and

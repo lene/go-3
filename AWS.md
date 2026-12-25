@@ -185,10 +185,10 @@ dashboards (with the operator's profile) read and write, as they do
 size). The
 stack holds only the global parts of it (`infra/terraform/go3d-readonly/training.tf`): the
 instance role and profile `go3d-training` (the model bucket and SSM Session Manager), the role
-`go3d-training-terminate` that each host's one-time EventBridge Scheduler schedule assumes to
-terminate it after its deadline, and the per-run and monthly cost limits as SSM parameters
+`go3d-training-terminate` that the one-time EventBridge Scheduler schedule of each host, or of a
+run's Auto Scaling group, assumes to end it after its deadline, and the per-run and monthly cost limits as SSM parameters
 (Terraform sets the monthly limit's first value only and ignores later changes: the training
-dashboard edits it). The hosts and their schedules are one-off, in whatever region is cheapest,
+dashboard edits it). The hosts, groups and their schedules are one-off, in whatever region is cheapest,
 made by the operator's `cloud-run`, not by Terraform. A loop on the operator's machine with
 `--bucket` (every one the training dashboard starts) pulls and pushes `training/state/<size>/`
 with the same rules as a host, and one run per size holds across local and cloud runs.

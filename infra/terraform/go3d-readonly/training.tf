@@ -10,6 +10,8 @@ locals {
   training_parameter_prefix = "/go3d${local.name_suffix}/training"
   # the tag of every training host, whose value is the run id (RUN_TAG in cloud.py)
   training_run_tag = "go3d-training-run"
+  # the Auto Scaling groups of the runs with relaunches, in whatever region they are
+  training_groups = "arn:aws:autoscaling:*:${data.aws_caller_identity.current.account_id}:autoScalingGroup:*"
   # the host mirrors the loop's unpublished state there, to resume an interrupted run
   training_state_prefix = "training/state/*"
   # the host writes the promoted generations of the training sizes, its log, the loop's state and
@@ -76,6 +78,20 @@ data "aws_iam_policy_document" "training_models" {
     actions   = ["s3:PutObject"]
     resources = ["${aws_s3_bucket.status.arn}/${local.status_prefix}/*.json"]
   }
+
+  # the host that ends a run also takes the run's Auto Scaling group to 0 hosts, which would
+  # start the next host otherwise
+  statement {
+    sid       = "EndTrainingGroups"
+    actions   = ["autoscaling:TerminateInstanceInAutoScalingGroup"]
+    resources = [local.training_groups]
+
+    condition {
+      test     = "Null"
+      variable = "aws:ResourceTag/${local.training_run_tag}"
+      values   = ["false"]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "training_models" {
@@ -120,7 +136,8 @@ resource "aws_ssm_parameter" "training_month_limit" {
 
 # The one-time EventBridge Scheduler schedule that cloud-run creates with each host terminates it
 # 10 minutes after its deadline, whatever happens on the host: it may terminate training hosts
-# only, those with the run tag.
+# only, those with the run tag. The schedule of a run with relaunches deletes its Auto Scaling
+# group, and with it the host, likewise only one with the run tag.
 data "aws_iam_policy_document" "training_terminate_assume_role" {
   statement {
     actions = ["sts:AssumeRole"]
@@ -153,6 +170,18 @@ data "aws_iam_policy_document" "training_terminate" {
     sid       = "TerminateTrainingHosts"
     actions   = ["ec2:TerminateInstances"]
     resources = ["arn:aws:ec2:*:${data.aws_caller_identity.current.account_id}:instance/*"]
+
+    condition {
+      test     = "Null"
+      variable = "aws:ResourceTag/${local.training_run_tag}"
+      values   = ["false"]
+    }
+  }
+
+  statement {
+    sid       = "DeleteTrainingGroups"
+    actions   = ["autoscaling:DeleteAutoScalingGroup"]
+    resources = [local.training_groups]
 
     condition {
       test     = "Null"

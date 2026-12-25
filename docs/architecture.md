@@ -66,7 +66,8 @@ log; it promotes nothing. A model `BotClient` with `--seed` plays as a `SearchPl
 (`SeededEngine`). `promotion-loop`
 (`training/go3d_training/loop.py`) chains self-play, training and the match, each a process of
 its own, and works out its next step from the store. `cloud-run`
-(`training/go3d_training/cloud.py`) runs it on a cloud spot host (`cloud_bootstrap.sh`), and
+(`training/go3d_training/cloud.py`) runs it on a cloud spot host (`cloud_bootstrap.sh`), or with
+relaunches on the hosts that an Auto Scaling group starts one after another, and
 `training-dashboard` (`dashboard.py`, with the run model of `runs.py`, the sources of the runs in
 `sources.py`, the launches and the watcher in `launches.py` and the Svelte page in
 `training/dashboard/`) shows and steers the runs through `cloud.py`. The state they share lives in

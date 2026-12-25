@@ -768,6 +768,53 @@ id>-<group index>`, so a retried request starts no second host. The operator's c
 besides the earlier ones, and AWS creates the service-linked role `AWSServiceRoleForEC2Fleet` at
 the first request (`iam:CreateServiceLinkedRole`); no Terraform change.
 
+##### Runs with relaunches: an Auto Scaling group
+
+`cloud-run --relaunches <n>` (0 to 20, default 0), and a launch from the training dashboard with
+relaunches, starts no single host but an Auto Scaling group for the run, `go3d-training-<run id>`,
+in which AWS starts a new spot host when one is reclaimed, in any zone of the group with capacity,
+or waits until there is one. No dashboard has to run for it. The group gets the offers of the
+first region and GPU of the plan. Its hosts share the run id, one log and one deadline: **the time
+without a host counts towards `--hours`**. What keeps each limit:
+
+| Limit | Kept by |
+|---|---|
+| one host at a time | the group's maximum size of 1; without Capacity Rebalancing the next host starts only after the reclaimed one is gone |
+| hours | the deadline in the user data, the same for every host, which arms `shutdown`; a scheduled action takes the group to 0 hosts at the deadline, and a one-time EventBridge schedule deletes it, with any host, 10 minutes later |
+| cost | the ledger reserves the hours at the highest max price of the group before anything starts; the per-run and the monthly limit are checked on that |
+| spot price | the group's `SpotMaxPrice`: the bid, or the max price of its dearest offer |
+| number of hosts | each host counts the hosts before it in the log and ends the group if `n` + 1 ran already |
+
+The group is created empty and gets its host only once the scheduled action and the schedule
+exist, so none runs without an end; a launch that fails before that deletes the group and settles
+its reservation at 0 USD. The plan's next GPU is not tried: a group without capacity waits. The
+goal is a generation, not a count: `cloud-run` adds `--until-generation <the latest promoted one
+plus --promotions>` to the loop's arguments, unless they have it, since each host counts only its
+own promotions. A commit from before 0.8.7 has no such option: its first host fails and ends the
+group.
+
+A host first reads the run's log and goes on with it. A host that is reclaimed only stops; one
+that ends for any other reason (the goal is reached, a failure, exceeded rejections, the stop
+marker, the deadline) also ends the group, with `aws autoscaling
+terminate-instance-in-auto-scaling-group --should-decrement-desired-capacity`; the dashboard also
+deletes the group of a run that is over before it settles the run. A host that cannot read the
+earlier log powers off without being counted, and AWS starts another; the reservation bounds
+that. To end a run by hand, write its stop marker (below) while it has a host; while it waits for
+one, delete its group in the region that `cloud-run` printed:
+
+```bash
+aws autoscaling delete-auto-scaling-group --auto-scaling-group-name go3d-training-<run id> \
+  --force-delete --region <region>
+```
+
+The launch template of a run has the same name, stays after the run's end and costs nothing. The
+operator's credentials need `autoscaling:*` on the groups besides the permissions above, and AWS
+creates the service-linked role `AWSServiceRoleForAutoScaling` with the first group. The role
+`go3d-training` may end, and the role `go3d-training-terminate` delete, only groups with the tag
+`go3d-training-run`.
+
+##### The host
+
 The host is a one-time spot instance that terminates when it powers off
 (`InstanceInitiatedShutdownBehavior=terminate`, root volume deleted on termination) or when AWS
 interrupts it. It has the instance profile `go3d-training`, the security group `go3d-training`
@@ -828,8 +875,8 @@ grow, it keeps the longer if the shorter is its start; if they diverge (say, a p
 published from another store after the interrupted run), the pull fails, naming both, and the
 run ends without a push. Then `promotion-loop` goes on where the interrupted run stopped:
 self-play and the match with `--resume`, an interrupted training from the start (about 30 min
-on size 9). The relaunch is a manual `cloud-run`, approved like any other, or the training
-dashboard's (below), which the operator approves in advance with a run's number of relaunches.
+on size 9). The next host is the one that the run's Auto Scaling group starts (above), if the
+operator approved relaunches with the launch, or a manual `cloud-run`, approved like any other.
 The state is never cleaned up; an interrupted run counts its full reservation until a training
 dashboard settles it at its cost.
 
@@ -897,16 +944,18 @@ their latest runs, the chains that always show too, after the archive is chosen;
 across the polls until the page is reloaded. With no chain left the list says "no run matches",
 and with only archived ones left, how many are archived. A row is labelled with the run's start
 (UTC), size and commit, the run id on hover, and shows its kind, outcome
-(booting, running, done, stopped, reclaimed, failed, deadline, exceeded rejections or stalled), the
-step
+(waiting, booting, running, done, stopped, reclaimed, failed, deadline, exceeded rejections or
+stalled), the step
 it is at (the loop's last step line), the games of that step (from `N of M games played` and a
 resumed self-play's
 `playing N of M games, K recorded already`; the epochs of a training), the elapsed time, the
 cost so far (elapsed hours times the max
 price plus the overhead of the ledger entry, not the spot price at the launch, since AWS bills each
 hour's spot price up to the max price; the settled cost of a settled run) and its attempt, "attempt
-n of m", its place in the chain of the most its relaunches allow. A cloud run without a log is
-booting; a host gone without a last line ended at its deadline if its log went up within 10 minutes
+n of m", its place in the chain of the most its relaunches allow. A run with an Auto Scaling group
+is one row for all its hosts: it is waiting while the group has no host, its cost counts only the
+time of its hosts (each from its first log line, plus 10 minutes for its start and end), and its
+attempt is the host it is at. A cloud run without a log is booting; a host gone without a last line ended at its deadline if its log went up within 10 minutes
 of it, else it failed. A run's detail has the last 200 lines of its log, refreshed every 30 s, as a
 table of local time, GPU load and text (loop and host lines by default, raw output hidden, with a
 search), and the matches of its size that finished during it (the
@@ -976,7 +1025,8 @@ What the page does, through `cloud.py`:
   limit or what the month counts already (settled plus reserved, rounded up to a cent), and
   writes nothing then; after a write its panel and its next plan show the new limit at once, other
   running dashboards within the 5 minutes they keep the limits.
-- Stop: a cloud run's stop marker (above); 3 minutes after it, a host that has not logged the stop
+- Stop: a cloud run's stop marker (above), or, for a run whose group waits for a host, the
+  deletion of the group and a last line in the run's log; 3 minutes after the marker, a host that has not logged the stop
   is named with the command to terminate it by hand (which loses the state since its last push).
   A local run gets TERM to its process group. Both go on from there in the next run.
 - Local start: `promotion-loop` with the size and loop arguments and `--bucket <model bucket>`,
@@ -989,7 +1039,11 @@ What the page does, through `cloud.py`:
   dashboard enforces it, from the local runs of its own `runs/` and the cloud runs of the
   ledger: `cloud-run`, a loop started from a shell, and a dashboard on another machine do not
   see the other's local runs.
-- Relaunches: the number of times a reclaimed run is launched again. A run whose log has the spot
+- Relaunches: a launch with relaunches starts an Auto Scaling group (above), in which AWS starts
+  the next host; their number is fixed at the launch, and the dashboard relaunches none of its
+  hosts. The rest of this entry is about a run without a group, launched before 0.8.7 or with 0
+  relaunches, that has got some on its page: the number of times it is launched again once
+  reclaimed. A run whose log has the spot
   interruption line, and only such a run, is relaunched once its host is gone, with the commit
   and loop arguments of its ledger entry, through the same plan and launch. It keeps a spot bid
   that the operator gave the run, so no dearer offer is tried; without one its max price is the
@@ -1013,8 +1067,8 @@ What the page does, through `cloud.py`:
   dashboard that finds the run due takes it over (with `--if-match`, so of two only one does)
   and goes on with the tries. So two dashboards on one bucket relaunch a run once. A failed
   claim or read of the run's state counts as a try; a claim another dashboard holds does not.
-  The watcher runs in the dashboard's process, every minute: auto-relaunch and queued launches
-  work only while a dashboard runs.
+  The watcher runs in the dashboard's process, every minute: these relaunches and queued
+  launches work only while a dashboard runs.
 - Settling: every minute the watcher also appends a settlement to the ledger for each cloud run that
   ended, with its cost as the page shows it (its elapsed time at the max price plus the overhead, so
   a settled run never counts below its bill for the time logged), once (the append checks that the

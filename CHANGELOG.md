@@ -4,6 +4,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.8.7] - 2026-12-25
+
+### Added
+
+- `cloud-run --relaunches <n>`, and a launch from the training dashboard with relaunches, starts
+  an Auto Scaling group for the run: AWS starts the next spot host after a reclaim, in any zone of
+  the region with capacity, or waits for one. The hosts share one deadline, reservation and log,
+  and the time without a host counts towards the hours. Until now a dashboard had to run to
+  relaunch a reclaimed run, and gave up after 9 tries without capacity.
+- `promotion-loop --until-generation <g>` ends the loop once generation g is promoted.
+- The dashboard shows a run without a host as "waiting", and which of its hosts a run is at.
+
+### Changed
+
+- The number of relaunches is fixed at the launch. The dashboard relaunches only runs without a
+  group, such as those from before this version.
+
 ## [0.8.6] - 2026-12-25
 
 ### Changed
@@ -589,6 +606,7 @@ No change since 0.7.120 but the version.
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.8.7]: https://github.com/lene/go-3/compare/0.8.6...0.8.7
 [0.8.6]: https://github.com/lene/go-3/compare/0.8.5...0.8.6
 [0.8.5]: https://github.com/lene/go-3/compare/0.8.4...0.8.5
 [0.8.4]: https://github.com/lene/go-3/compare/0.8.3...0.8.4

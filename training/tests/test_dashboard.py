@@ -895,6 +895,24 @@ def test_a_waiting_group_run_is_settled_only_once_it_ended(board, aws, clock) ->
     assert run["cost_usd"] == pytest.approx(hours * (0.66 + 0.015959), abs=1e-3)
 
 
+def test_the_group_of_an_ended_run_is_deleted_before_the_run_is_settled(
+    board, aws, clock, capsys
+) -> None:
+    # the host could not end its group, which would start hosts until the deadline
+    group_run(aws, board, FIRST_LINE + host_line("13:10:00", "done: promotion-loop finished"))
+    aws.failing |= {("delete-auto-scaling-group", "us-east-1")}
+    clock.advance(hours=2)
+    board.watch()
+    clock.advance(minutes=1)
+    assert not view(board)["settled"]
+    assert f"the group of {RUN_ID} cannot be deleted" in capsys.readouterr().err
+    aws.failing.clear()
+    board.watch()
+    clock.advance(minutes=1)
+    assert view(board)["settled"]
+    assert aws.scaling_groups["us-east-1"] == []
+
+
 def test_a_group_run_shows_the_host_it_has(board, aws, clock) -> None:
     group_run(aws, board, FIRST_LINE + RECLAIMED)
     aws.hosts["us-east-1"] = [launched_host(INSTANCE, RUN_ID, "g6.2xlarge")]

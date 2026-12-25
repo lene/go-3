@@ -127,8 +127,8 @@ days. What helps:
 filled 4 of the 51 fleet requests that the account made for an L4 in Paris, all four with a
 g6.2xlarge in eu-west-3b, and all 10 for a T4. No other region has an L4 below 0.63 USD/h, which
 costs more per game than the T4 in Paris. A launch without a chosen GPU then takes a T4 at once
-and keeps it to its end; one with the GPU L4 fails, and a relaunch of it is tried every 20
-minutes, 9 times.
+and keeps it to its end; one with the GPU L4 fails or, since 0.8.7 and with relaunches,
+waits in its Auto Scaling group for an L4, within its hours.
 
 ### Cost per promoted generation
 
