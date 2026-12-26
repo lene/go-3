@@ -125,7 +125,8 @@ JSON object; lines are never rewritten:
 | `games`, `planned_games` | the games that finished, and those the match was started with: it stops once it is decided. `planned_games` is missing before 0.8.6, when the two were the same |
 | `simulations`, `seed` | the match settings |
 | `threshold` | the candidate is promoted with more wins than this |
-| `komi` | the komi the games were played at: the candidate's |
+| `komi` | the komi the games were played at: that of `--komi`, else the candidate's |
+| `margins` | Black's score minus White's, without the komi, of each game that finished, in the order of the games' numbers; the promotion loop fits the komi of the next match to them. Missing before 0.8.8, and shorter than `games` for a match that an older version began |
 | `candidate_wins` | the candidate's wins |
 | `candidate_wins_as_black`, `candidate_wins_as_white` | its wins by colour, each of half the games, or about half in a match that stopped early |
 | `promoted` | `true` if the candidate was promoted |
@@ -144,7 +145,8 @@ until its line is written.
 |---|---|
 | `game` | the game's number, from 0; the candidate is Black in the even ones |
 | `candidate_is_black`, `candidate_won` | the candidate's colour and whether it won |
-| `seed`, `games`, `simulations` | the match settings, which a resumed match must have too |
+| `margin` | Black's score minus White's, without the komi; missing before 0.8.8 |
+| `seed`, `games`, `simulations`, `komi` | the match settings, which a resumed match must have too; `komi` is missing before 0.8.8, when it was the candidate's |
 
 ### The test log
 
