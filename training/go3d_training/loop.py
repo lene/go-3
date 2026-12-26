@@ -6,7 +6,8 @@ where it stopped when it is started again. With `p` the latest promoted generati
 and `attempt` one more than the highest attempt of `g` that a match rejected (1 if none):
 
 - a candidate for `g` exists: its match against `p` (`go3d.engine.Match --resume`, which plays
-  only the games that an interrupted match left unplayed), which promotes it or sets it aside;
+  only the games that an interrupted match left unplayed), which promotes it or sets it aside,
+  at a komi fitted to the match before it (`match_komi.py`);
 - `p` has fewer than `attempt` batches of self-play records: the next batch, whose seed is its
   number (`go3d.engine.SelfPlay --resume`, which finishes an interrupted batch);
 - else: training of the candidate for `g` on the larger record set (`train-generation`).
@@ -61,6 +62,7 @@ from go3d_training.common import (
     TRAINING_SIZES,
 )
 from go3d_training.gpu import GpuLoad
+from go3d_training.match_komi import is_komi, match_komi
 from go3d_training.processes import STOP_SECONDS
 from go3d_training.records import record_paths
 from go3d_training.store import (
@@ -139,6 +141,8 @@ class LoopOptions:
     selfplay_games: int = DEFAULT_SELFPLAY_GAMES
     match_games: int = DEFAULT_MATCH_GAMES
     threshold: int = DEFAULT_THRESHOLD
+    # the komi of the first match of a size, before one has the margins to fit it to
+    first_match_komi: float | None = None
     simulations: int = DEFAULT_SIMULATIONS
     parallel: int = DEFAULT_PARALLEL
     device: str = CUDA
@@ -391,8 +395,13 @@ def command(step: Step, options: LoopOptions) -> Command:
             scale = 1 if attempt == 1 else 2
             games = ["--games", str(scale * options.match_games)]
             games += ["--threshold", str(scale * options.threshold)]
-            match_seed = ["--seed", str(attempt)]
-            return _engine(step, options, "Match", [*common, *games, *match_seed, *engine])
+            games += ["--seed", str(attempt)]
+            komi = match_komi(
+                options.models, options.size, step.generation, options.first_match_komi
+            )
+            if komi is not None:
+                games.append(f"--komi={komi}")
+            return _engine(step, options, "Match", [*common, *games, *engine])
         case BotSeriesStep(bot=bot):
             games = ["--opponent", bot, "--games", str(series.GAMES)]
             sims = ["--simulations", str(series.SIMULATIONS), "--parallel", str(options.parallel)]
@@ -599,6 +608,12 @@ def option_parser(
         help="a candidate is promoted with more wins than this",
     )
     parser.add_argument(
+        "--first-match-komi",
+        type=float,
+        help="the komi of a match while the match log has no margins to fit one to, e.g. -13.5 "
+        "(default: the candidate's)",
+    )
+    parser.add_argument(
         "--simulations",
         type=positive_int,
         default=DEFAULT_SIMULATIONS,
@@ -681,6 +696,9 @@ def invalid_options(options: LoopOptions) -> str | None:
         return "--match-games must be even: each side is Black in half the games"
     if not 0 <= options.threshold < options.match_games:
         return "--threshold must be from 0 to one less than --match-games"
+    first = options.first_match_komi
+    if first is not None and not is_komi(first, options.size):
+        return "--first-match-komi must be a half-integer within the points of the board"
     return None
 
 

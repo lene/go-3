@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -272,6 +273,28 @@ def test_match_command_has_the_attempt_as_seed_and_resumes_its_games(options):
 def test_a_match_after_a_rejection_has_twice_the_games_and_the_threshold(options, attempt):
     [arguments] = command(MatchStep(1, attempt), options).args[1:]
     assert f"--games 8 --threshold 4 --seed {attempt} " in arguments
+
+
+@pytest.mark.parametrize("attempt", [1, 2])
+def test_a_match_is_played_at_the_komi_fitted_to_the_last_one(options, attempt):
+    first = replace(options, first_match_komi=-3.5)
+    [arguments] = command(MatchStep(1, attempt), first).args[1:]
+    assert " --komi=-3.5 " in arguments
+    match_log_path(options.models, SIZE).write_text('{"margins": [-16, -14, -12, 8]}\n')
+    [arguments] = command(MatchStep(1, attempt), first).args[1:]
+    assert " --komi=-12.5 " in arguments
+
+
+@pytest.mark.parametrize("komi", ["2", "125.5", "-125.5", "nan", "inf"])
+def test_a_first_match_komi_that_the_engine_refuses_is_refused(komi):
+    args = ["--size", "5", "--promotions", "1", f"--first-match-komi={komi}"]
+    with pytest.raises(LoopError, match="--first-match-komi must be a half-integer"):
+        parse_loop_options(args)
+
+
+def test_a_negative_first_match_komi_is_an_option_value():
+    args = ["--size", "5", "--promotions", "1", "--first-match-komi", "-13.5"]
+    assert parse_loop_options(args).first_match_komi == -13.5
 
 
 def test_publish_command_runs_publish_models_on_the_store(options):
