@@ -281,7 +281,8 @@ def test_a_match_is_played_at_the_komi_fitted_to_the_last_one(options, attempt):
     first = replace(options, first_match_komi=-3.5)
     [arguments] = command(MatchStep(1, attempt), first).args[1:]
     assert " --komi=-3.5 " in arguments
-    match_log_path(options.models, SIZE).write_text('{"margins": [-16, -14, -12, 8]}\n')
+    margins = {"margins_as_black": [-10] * 20, "margins_as_white": [-15] * 20}
+    match_log_path(options.models, SIZE).write_text(json.dumps(margins) + "\n")
     [arguments] = command(MatchStep(1, attempt), first).args[1:]
     assert " --komi=-12.5 " in arguments
 

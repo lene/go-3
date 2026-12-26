@@ -228,6 +228,10 @@ final case class MatchResult(games: Seq[GameResult]):
 
   def wins: Int = winsAsBlack + winsAsWhite
 
+  /** The margins of the games in which the candidate was Black, or of those as White. */
+  def margins(asBlack: Boolean): Seq[Int] =
+    games.filter(_.candidateIsBlack == asBlack).flatMap(_.margin)
+
   /** Whether these games of the match of `options` settle it, so that the others need not be
     * played: the candidate won more than 60% of the match's games or lost at least half of them,
     * and the other games cannot change whether it is promoted.
@@ -272,7 +276,8 @@ final case class MatchOutcome(
       "threshold" -> Json.fromInt(options.threshold),
       "seed" -> Json.fromLong(options.seed),
       "komi" -> Json.fromDoubleOrNull(komi),
-      "margins" -> Json.fromValues(result.games.flatMap(_.margin).map(Json.fromInt)),
+      "margins_as_black" -> Json.fromValues(result.margins(asBlack = true).map(Json.fromInt)),
+      "margins_as_white" -> Json.fromValues(result.margins(asBlack = false).map(Json.fromInt)),
       "candidate_wins" -> Json.fromInt(result.wins),
       "candidate_wins_as_black" -> Json.fromInt(result.winsAsBlack),
       "candidate_wins_as_white" -> Json.fromInt(result.winsAsWhite),

@@ -126,7 +126,7 @@ JSON object; lines are never rewritten:
 | `simulations`, `seed` | the match settings |
 | `threshold` | the candidate is promoted with more wins than this |
 | `komi` | the komi the games were played at: that of `--komi`, else the candidate's |
-| `margins` | Black's score minus White's, without the komi, of each game that finished, in the order of the games' numbers; the promotion loop fits the komi of the next match to them. Missing before 0.8.8, and shorter than `games` for a match that an older version began |
+| `margins_as_black`, `margins_as_white` | Black's score minus White's, without the komi, of each finished game that the candidate played as Black and as White; the promotion loop fits the komi of the next match to them. Missing before 0.8.8, and without the games that an older version played of a match |
 | `candidate_wins` | the candidate's wins |
 | `candidate_wins_as_black`, `candidate_wins_as_white` | its wins by colour, each of half the games, or about half in a match that stopped early |
 | `promoted` | `true` if the candidate was promoted |

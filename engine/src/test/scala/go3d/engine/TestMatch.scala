@@ -316,18 +316,20 @@ class TestMatch:
         .mapObject(_.remove("komi").remove("margin"))
     ))
 
-  @Test def testMarginsAreLoggedByGameNumber(): Unit =
+  @Test def testMarginsAreLoggedByTheCandidatesColour(): Unit =
     withModels()
+    // the candidate wins as Black and loses as White, both to a Black that attacks a filler
     val outcome = Match.run(options(4, 1), store, blackAttacks, blackAttacks, komi).success.value
-    val margins = field[List[Int]](onlyLine(store), "margins")
-    Assertions.assertEquals(4, margins.length)
-    outcome.result.games.zip(margins).foreach { (game, margin) =>
-      Assertions.assertEquals(margin > komi, game.candidateIsBlack == game.candidateWon)
-    }
+    val asBlack = field[List[Int]](onlyLine(store), "margins_as_black")
+    val asWhite = field[List[Int]](onlyLine(store), "margins_as_white")
+    Assertions.assertEquals((2, 2), (asBlack.length, asWhite.length))
+    Assertions.assertTrue((asBlack ++ asWhite).forall(_ > komi))
+    val games = outcome.result.games
+    Assertions.assertEquals(asBlack, games.filter(_.candidateIsBlack).flatMap(_.margin))
     val moved = store.resolve(field[String](onlyLine(store), "moved_to"))
     val lines = Files.readAllLines(moved.resolve(MatchProgress.FileName)).asScala.toList
       .map(parse(_).value)
-    Assertions.assertEquals(margins, lines.map(field[Int](_, "margin")))
+    Assertions.assertEquals(games.flatMap(_.margin), lines.map(field[Int](_, "margin")))
     Assertions.assertEquals(List(komi), lines.map(field[Double](_, "komi")).distinct)
 
   @Test def testMatchIsPlayedAtTheKomiOfItsOptions(): Unit =
@@ -354,7 +356,9 @@ class TestMatch:
     recordWithoutKomi(resumed)
     val outcome = Match.run(resumed, store, filler, attacker, komi).success.value
     Assertions.assertEquals((2, 2), (outcome.recorded, outcome.result.wins))
-    Assertions.assertEquals(2, field[List[Int]](onlyLine(store), "margins").length)
+    Seq("margins_as_black", "margins_as_white").foreach { margins =>
+      Assertions.assertEquals(1, field[List[Int]](onlyLine(store), margins).length)
+    }
 
   @Test def testResumeAtAKomiOfItsOwnRefusesLinesWithoutKomi(): Unit =
     withModels()
