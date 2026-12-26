@@ -186,7 +186,7 @@ class TestVersus:
 
   @Test def testGameSeedsDifferFromThoseOfAPromotionMatch(): Unit =
     val versus = (0 until 10).map(Versus.gameSeed(options(bot, 10), _))
-    val matchOptions = MatchOptions(5, 2, 10, 1, 5, 1L, 1, store.toString, Device.Cpu, false)
+    val matchOptions = MatchOptions(5, 2, 10, 1, 5, 1L, 1, store.toString, Device.Cpu, false, None)
     val promotion = (0 until 10).map(Match.gameSeed(matchOptions, _))
     Assertions.assertEquals(10, versus.distinct.length)
     Assertions.assertTrue(versus.intersect(promotion).isEmpty)

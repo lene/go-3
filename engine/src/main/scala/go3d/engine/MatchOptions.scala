@@ -1,5 +1,7 @@
 package go3d.engine
 
+import cats.syntax.all.*
+import go3d.Komi
 import go3d.engine.Cli.check
 import org.rogach.scallop.*
 
@@ -10,7 +12,8 @@ import scala.util.Try
   * model store `modelStore` on `device`. The candidate is promoted when it wins more than
   * `threshold` games. `seed` and the game number make each game; `parallel` games are played at
   * the same time. With `resume`, the games that the candidate's progress file records already are
-  * not played again, which finishes an interrupted match.
+  * not played again, which finishes an interrupted match. The games are played at `komi`, or
+  * without one at that of the candidate.
   */
 final case class MatchOptions(
     size: Int,
@@ -22,7 +25,8 @@ final case class MatchOptions(
     parallel: Int,
     modelStore: String,
     device: Device,
-    resume: Boolean
+    resume: Boolean,
+    komi: Option[Double]
 ):
   /** The promoted generation that the candidate plays. */
   def opponent: Int = generation - 1
@@ -40,6 +44,8 @@ object MatchOptions:
       |  --games N            games, an even number: each side is Black in half (default 100)
       |  --simulations N      search simulations per move (default 200)
       |  --threshold N        the candidate is promoted with more than N wins (default 55)
+      |  --komi K             komi of the games, a half-integer such as -3.5 (default: the
+      |                       candidate's)
       |  --seed N             seed that reproduces a match: on the CPU, --parallel 1 (default 1)
       |  --parallel N         games played at the same time, sharing the models' batches
       |                       (default ${SelfPlayOptions.DefaultParallel}; 1 to reproduce a match)
@@ -67,6 +73,7 @@ object MatchOptions:
         )
         parallel <- Cli.positive(arguments.parallel(), "parallel")
         device <- Cli.device(arguments.device())
+        komi <- arguments.komi.toOption.traverse(validKomi(_, size))
       yield MatchOptions(
         size,
         generation,
@@ -77,13 +84,20 @@ object MatchOptions:
         parallel,
         arguments.modelStore(),
         device,
-        arguments.resume()
+        arguments.resume(),
+        komi
       )
     }
+
+  private def validKomi(komi: Double, size: Int): Either[String, Double] =
+    val most = Encoding.pointCount(size)
+    Komi.validate(komi, size).toEither
+      .leftMap(_ => s"komi must be a half-integer from -$most to $most, not $komi")
 
   /** The command line as scallop reads it; an error is thrown, for [[parse]] to return it. */
   private class Arguments(arguments: Seq[String]) extends GameArguments(arguments):
     val games = opt[Int](default = Some(DefaultGames))
     val threshold = opt[Int](default = Some(DefaultThreshold))
     val resume = opt[Boolean](default = Some(false))
+    val komi = opt[Double]()
     verify()

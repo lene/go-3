@@ -67,7 +67,7 @@ class TestMatch:
 
   /** With threshold 0 a match goes on to its last game unless the candidate wins over 60%. */
   private def options(games: Int, threshold: Int): MatchOptions =
-    MatchOptions(5, 1, games, 1, threshold, 1L, 1, store.toString, Device.Cpu, false)
+    MatchOptions(5, 1, games, 1, threshold, 1L, 1, store.toString, Device.Cpu, false, None)
 
   private def logLines(dir: Path): List[Json] =
     val log = Match.logPath(dir, 5)
@@ -249,7 +249,7 @@ class TestMatch:
   @Test def testReportGivesTheBatchesOfTheCandidateAndOfTheOpponent(): Unit =
     val outcome =
       MatchOutcome(MatchResult(Seq()), 0, true, 1, promotedDir, 0L, MeanBatches(1.5, 2.5))
-    val report = outcome.report(options(4, 1), store, Device.Cpu, komi, komi)
+    val report = outcome.report(options(4, 1), store, Device.Cpu, komi, komi, komi)
     val batching = "positions per network call: 1.5 candidate, 2.5 opponent"
     Assertions.assertTrue(report.linesIterator.exists(_.endsWith(batching)), report)
 
@@ -302,10 +302,66 @@ class TestMatch:
 
   /** Records the games `numbers` of the match of `matchOptions` as won or lost by the candidate. */
   private def record(matchOptions: MatchOptions, won: Boolean, numbers: Int*): Unit =
-    val lines = numbers.map(number =>
-      MatchProgress.line(matchOptions, number, GameResult(number % 2 == 0, won)).noSpaces + "\n"
+    writeProgress(numbers.map(number =>
+      MatchProgress.line(matchOptions, komi, number, GameResult(number % 2 == 0, won, None))
+    ))
+
+  private def writeProgress(lines: Seq[Json]): Unit =
+    val _ = Files.writeString(progressFile, lines.map(line => s"${line.noSpaces}\n").mkString)
+
+  /** The lines of the games 0 and 1, won, as before 0.8.8: without a komi and a margin. */
+  private def recordWithoutKomi(matchOptions: MatchOptions): Unit =
+    writeProgress(Seq(0, 1).map(number =>
+      MatchProgress.line(matchOptions, komi, number, GameResult(number % 2 == 0, true, None))
+        .mapObject(_.remove("komi").remove("margin"))
+    ))
+
+  @Test def testMarginsAreLoggedByGameNumber(): Unit =
+    withModels()
+    val outcome = Match.run(options(4, 1), store, blackAttacks, blackAttacks, komi).success.value
+    val margins = field[List[Int]](onlyLine(store), "margins")
+    Assertions.assertEquals(4, margins.length)
+    outcome.result.games.zip(margins).foreach { (game, margin) =>
+      Assertions.assertEquals(margin > komi, game.candidateIsBlack == game.candidateWon)
+    }
+    val moved = store.resolve(field[String](onlyLine(store), "moved_to"))
+    val lines = Files.readAllLines(moved.resolve(MatchProgress.FileName)).asScala.toList
+      .map(parse(_).value)
+    Assertions.assertEquals(margins, lines.map(field[Int](_, "margin")))
+    Assertions.assertEquals(List(komi), lines.map(field[Double](_, "komi")).distinct)
+
+  @Test def testMatchIsPlayedAtTheKomiOfItsOptions(): Unit =
+    withFixtureModels(store)
+    val (code, report, error) = executed(
+      args(store, "--games", "2", "--simulations", "2", "--threshold", "0", "--komi=-3.5")*
     )
-    Files.writeString(progressFile, lines.mkString)
+    Assertions.assertEquals(0, code, error)
+    Assertions.assertEquals(-3.5, field[Double](onlyLine(store), "komi"))
+    val made = "candidate 1 was made at komi 4.5, generation 0 at komi 4.5"
+    Assertions.assertTrue(report.contains(s"komi -3.5; $made"), report)
+
+  @Test def testResumeRefusesAnotherKomi(): Unit =
+    withModels()
+    val resumed = options(4, 1).copy(resume = true, komi = Some(-3.5))
+    record(resumed, true, 0)
+    val error = Match.run(resumed, store, filler, filler, -3.5).failure.exception
+    Assertions.assertTrue(error.getMessage.contains("is of another match"), error.getMessage)
+    Assertions.assertTrue(error.getMessage.contains("komi -3.5"), error.getMessage)
+
+  @Test def testResumeReadsLinesWithoutKomiAndMargin(): Unit =
+    withModels()
+    val resumed = options(4, 1).copy(resume = true)
+    recordWithoutKomi(resumed)
+    val outcome = Match.run(resumed, store, filler, attacker, komi).success.value
+    Assertions.assertEquals((2, 2), (outcome.recorded, outcome.result.wins))
+    Assertions.assertEquals(2, field[List[Int]](onlyLine(store), "margins").length)
+
+  @Test def testResumeAtAKomiOfItsOwnRefusesLinesWithoutKomi(): Unit =
+    withModels()
+    val resumed = options(4, 1).copy(resume = true, komi = Some(-3.5))
+    recordWithoutKomi(resumed)
+    val error = Match.run(resumed, store, filler, attacker, -3.5).failure.exception
+    Assertions.assertTrue(error.getMessage.contains("is of another match"), error.getMessage)
 
   private def counting(evaluator: Evaluator, calls: AtomicInteger): Evaluator = game =>
     calls.incrementAndGet
@@ -334,13 +390,13 @@ class TestMatch:
     Assertions.assertEquals((4, 2), (field[Int](line, "games"), field[Int](line, "candidate_wins")))
     val moved = promotedDir.resolve(MatchProgress.FileName)
     Assertions.assertEquals(List(0, 1, 2, 3), progressLines(moved).map(_._1).sorted)
-    val report = outcome.report(resumed, store, Device.Cpu, komi, komi)
+    val report = outcome.report(resumed, store, Device.Cpu, komi, komi, komi)
     Assertions.assertTrue(report.contains(": 2 games in "), report)
     Assertions.assertTrue(report.contains("2 more recorded by an earlier run"), report)
 
   private def decides(wins: Int, losses: Int, games: Int, threshold: Int): Boolean =
     val played = Seq.fill(wins)(true) ++ Seq.fill(losses)(false)
-    MatchResult(played.map(GameResult(true, _))).decides(options(games, threshold))
+    MatchResult(played.map(GameResult(true, _, None))).decides(options(games, threshold))
 
   @Test def testMatchIsDecidedByMoreThan60PercentWinsOrHalfOfItsGamesLost(): Unit =
     Assertions.assertFalse(decides(120, 0, 200, 110))
@@ -370,7 +426,7 @@ class TestMatch:
         field[Int](line, "candidate_wins")
       )
     )
-    val report = outcome.report(options(10, 5), store, Device.Cpu, komi, komi)
+    val report = outcome.report(options(10, 5), store, Device.Cpu, komi, komi, komi)
     Assertions.assertTrue(report.contains("candidate won 7 of 7 games: 4 of 4 as Black"), report)
     Assertions.assertTrue(report.contains("decided after 7 of 10 games"), report)
 
@@ -452,7 +508,8 @@ class TestMatch:
     withModels()
     val resumed = options(4, 1).copy(resume = true)
     record(resumed, true, 0)
-    val partial = MatchProgress.line(resumed, 1, GameResult(false, true)).noSpaces.take(20)
+    val won = GameResult(false, true, None)
+    val partial = MatchProgress.line(resumed, komi, 1, won).noSpaces.take(20)
     Files.writeString(progressFile, partial, StandardOpenOption.APPEND)
     val outcome = Match.run(resumed, store, filler, attacker, komi).success.value
     Assertions.assertEquals((1, 3), (outcome.recorded, outcome.played))
@@ -494,7 +551,7 @@ class TestMatch:
   @Test def testProgressOfAGameOutsideTheMatchFailsBeforeItPlays(): Unit =
     val resumed = options(4, 1).copy(resume = true)
     Seq(4, -1).foreach { number =>
-      val line = MatchProgress.line(resumed, number, GameResult(true, true)).noSpaces
+      val line = MatchProgress.line(resumed, komi, number, GameResult(true, true, None)).noSpaces
       failsBeforeItPlays(s"$line\n", s"records game $number of 4")
     }
 
