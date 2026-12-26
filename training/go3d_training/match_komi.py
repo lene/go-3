@@ -56,4 +56,5 @@ def fair_komi(as_black: Sequence[int], as_white: Sequence[int], size: int) -> fl
 
 def is_komi(komi: float, size: int) -> bool:
     """Whether `komi` is valid on `size`: a half-integer within the points (`Komi.scala`)."""
-    return komi % 1 == 0.5 and abs(komi) < point_count(size)
+    half = (2 * komi).is_integer() and not komi.is_integer()
+    return half and abs(komi) < point_count(size)

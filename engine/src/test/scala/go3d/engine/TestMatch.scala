@@ -96,6 +96,10 @@ class TestMatch:
     Seq("--size", "5", "--generation", "1", "--model-store", dir.toString, "--device", "cpu") ++
       extra
 
+  /** The arguments of a quick match of `games` games, promoted with more than `threshold` wins. */
+  private def quick(dir: Path, games: Int, threshold: Int, extra: String*): Seq[String] =
+    args(dir, "--games", s"$games", "--simulations", "2", "--threshold", s"$threshold") ++ extra
+
   private def field[A: io.circe.Decoder](line: Json, name: String): A =
     line.hcursor.downField(name).as[A].value
 
@@ -334,9 +338,7 @@ class TestMatch:
 
   @Test def testMatchIsPlayedAtTheKomiOfItsOptions(): Unit =
     withFixtureModels(store)
-    val (code, report, error) = executed(
-      args(store, "--games", "2", "--simulations", "2", "--threshold", "0", "--komi=-3.5")*
-    )
+    val (code, report, error) = executed(quick(store, 2, 0, "--komi=-3.5")*)
     Assertions.assertEquals(0, code, error)
     Assertions.assertEquals(-3.5, field[Double](onlyLine(store), "komi"))
     val made = "candidate 1 was made at komi 4.5, generation 0 at komi 4.5"
@@ -597,7 +599,7 @@ class TestMatch:
     withFixtureModels(store)
     record(options(2, 1), true, 0)
     val (code, _, error) =
-      executed(args(store, "--games", "4", "--simulations", "2", "--threshold", "1", "--resume")*)
+      executed(quick(store, 4, 1, "--resume")*)
     Assertions.assertEquals(Cli.FailureExitCode, code)
     Assertions.assertTrue(error.contains(progressFile.toString), error)
     Assertions.assertEquals(List(), logLines(store))
@@ -605,7 +607,7 @@ class TestMatch:
   @Test def testFixtureModelsPlayAMatchAndReportIt(): Unit =
     withFixtureModels(store)
     val (code, report, error) =
-      executed(args(store, "--games", "2", "--simulations", "2", "--threshold", "0")*)
+      executed(quick(store, 2, 0)*)
     Assertions.assertEquals(0, code, error)
     val line = onlyLine(store)
     val promoted = field[Boolean](line, "promoted")
@@ -628,8 +630,7 @@ class TestMatch:
     stores.foreach(withFixtureModels)
     val results = stores.map { dir =>
       val (code, _, error) =
-        executed(args(dir, "--games", "4", "--simulations", "2", "--threshold", "1") ++
-          Seq("--parallel", "1")*)
+        executed(quick(dir, 4, 1, "--parallel", "1")*)
       Assertions.assertEquals(0, code, error)
       val line = onlyLine(dir)
       line.mapObject(_.remove("duration_seconds").remove("finished"))
