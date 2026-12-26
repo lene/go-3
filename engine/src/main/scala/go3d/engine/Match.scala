@@ -19,7 +19,9 @@ import scala.util.{Failure, Success, Try, Using}
   * }}}
   *
   * The colours alternate, so each side is Black in half the games. Every game starts at the komi
-  * of the candidate, the komi refitted by training. The match stops once it is decided
+  * `--komi`, or without it at that of the candidate, which training refits from self-play. The
+  * loop fits `--komi` to the margins of the last match, since games without the noise of
+  * self-play can favour a colour at the candidate's komi. The match stops once it is decided
   * ([[MatchResult.decides]]): the games being played then are given up, and the result is that of
   * the games that finished. Each game that finishes is recorded in the
   * candidate's [[MatchProgress]] file, which `--resume` reads to play only the other games. The
@@ -60,8 +62,9 @@ object Match:
       report <- Using(candidate) { candidate =>
         load(OnnxModel.path(store, options.size, options.opponent)).flatMap { opponent =>
           Using(opponent) { opponent =>
-            run(options, store, candidate, opponent, candidate.komi).map(
-              _.report(options, store, candidate.device, candidate.komi, opponent.komi)
+            val komi = options.komi.getOrElse(candidate.komi)
+            run(options, store, candidate, opponent, komi).map(
+              _.report(options, store, candidate.device, komi, candidate.komi, opponent.komi)
             )
           }.flatten
         }
@@ -88,7 +91,7 @@ object Match:
     for
       _ <- notPromoted(store, options)
       _ <- if Files.isDirectory(source) then Success(()) else Failure(missing(source))
-      (progress, recorded) <- MatchProgress.open(store, options)
+      (progress, recorded) <- MatchProgress.open(store, options, komi)
       start <- Game.start(options.size, komi)
       tally = Tally(options, recorded.values.toSeq)
       left = (0 until options.games).filterNot(recorded.contains).toVector
@@ -208,8 +211,14 @@ object Match:
       outcome.logLine(options, store, komi, Instant.now)
     )
 
-/** A game of a match: whether the candidate was Black and whether it won. */
-final case class GameResult(candidateIsBlack: Boolean, candidateWon: Boolean)
+/** A game of a match: whether the candidate was Black, whether it won, and Black's score minus
+  * White's without the komi, None for a game recorded before 0.8.8.
+  */
+final case class GameResult(
+    candidateIsBlack: Boolean,
+    candidateWon: Boolean,
+    margin: Option[Int]
+)
 
 /** The candidate's wins in the games of a match. */
 final case class MatchResult(games: Seq[GameResult]):
@@ -218,6 +227,10 @@ final case class MatchResult(games: Seq[GameResult]):
   def winsAsWhite: Int = games.count(game => !game.candidateIsBlack && game.candidateWon)
 
   def wins: Int = winsAsBlack + winsAsWhite
+
+  /** The margins of the games in which the candidate was Black, or of those as White. */
+  def margins(asBlack: Boolean): Seq[Int] =
+    games.filter(_.candidateIsBlack == asBlack).flatMap(_.margin)
 
   /** Whether these games of the match of `options` settle it, so that the others need not be
     * played: the candidate won more than 60% of the match's games or lost at least half of them,
@@ -263,6 +276,8 @@ final case class MatchOutcome(
       "threshold" -> Json.fromInt(options.threshold),
       "seed" -> Json.fromLong(options.seed),
       "komi" -> Json.fromDoubleOrNull(komi),
+      "margins_as_black" -> Json.fromValues(result.margins(asBlack = true).map(Json.fromInt)),
+      "margins_as_white" -> Json.fromValues(result.margins(asBlack = false).map(Json.fromInt)),
       "candidate_wins" -> Json.fromInt(result.wins),
       "candidate_wins_as_black" -> Json.fromInt(result.winsAsBlack),
       "candidate_wins_as_white" -> Json.fromInt(result.winsAsWhite),
@@ -277,6 +292,7 @@ final case class MatchOutcome(
       store: Path,
       device: Device,
       komi: Double,
+      candidateKomi: Double,
       opponentKomi: Double
   ): String =
     val opponent = options.opponent
@@ -299,10 +315,11 @@ final case class MatchOutcome(
     val decision =
       if promoted then s"promoted with more than ${options.threshold} wins: $target"
       else s"rejected with ${options.threshold} wins or fewer: set aside to $target"
+    val candidateMade = s"candidate ${options.generation} was made at komi $candidateKomi"
     val lines = Seq(
       s"$run on ${device.name}, $pace",
       s"$perHour games per hour, $batching",
-      s"komi $komi, the candidate's; generation $opponent was made at komi $opponentKomi",
+      s"komi $komi; $candidateMade, generation $opponent at komi $opponentKomi",
       s"candidate won ${result.wins} of $games games: $black, $white"
     )
     (lines ++ stopped ++ Seq(decision, s"match log: ${Match.logPath(store, options.size)}"))

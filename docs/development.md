@@ -424,14 +424,26 @@ generation `g - 1`, and promotes it if it wins more than the threshold:
 sbt "engine/runMain go3d.engine.Match --size 5 --generation 1"
 ```
 
-Each side is Black in half the games. Every game starts at the candidate's komi (the refitted
-one of its metadata). Each side searches with its own network, with `--simulations` per move
-and no root noise; the first size³ / 8 moves are drawn in proportion to the root visits, so the
-games differ, the later ones are the most visited. The result goes as one line to the match log
+Each side is Black in half the games. Every game starts at the komi `--komi`, or without it at the
+candidate's (the refitted one of its metadata). Each side searches with its own network, with
+`--simulations` per move and no root noise; the first size³ / 8 moves are drawn in proportion to
+the root visits, so the games differ, the later ones are the most visited. The result goes as one line to the match log
 `models/<size>/matches.jsonl` ([model-contract.md](model-contract.md), Storage), promoted or
 not. Then the candidate's directory is renamed: to `models/<size>/g/` if it won, else to
 `models/<size>/rejected/g-<attempt>/`, the attempt counting from 1, which frees `candidates/g/` for
 the next try. The report gives the candidate's wins as Black and as White.
+
+The promotion loop sets `--komi` so that both colours win about equally often: midway between the
+median margins of the candidate's games as Black and as White in the newest match that has at least
+15 of each (`go3d_training/match_komi.py`). The candidate's komi is refitted from self-play, whose searches have root noise, and does not fit games
+without it: on size 9 at komi -0.5 White won 48% of 496 self-play games of generation 14, but 88% of
+200 games of a match. Colour then decides most games, and a stronger candidate stays near 50%.
+Matches with root noise would be even too, but hide strength: over 16 games each, generation 14
+beat generation 12 by 13.6 points without noise (95%: 7.9 to 19.2) and by -0.2 with it (-4.3 to
+4.0). Until the match log has such a match, one is played at `promotion-loop --first-match-komi K`
+(in the dashboard, under the other options), or without it at the candidate's komi. An interrupted
+match goes on at the komi it began with. Rejections at an unfair komi still count towards a stall
+and `--max-rejections`.
 
 The match stops once it is decided: when the candidate has won more than 60% of the match's games,
 or lost at least half of them. Of 200 games that is 121 wins or 100 losses. If the games left could
@@ -447,15 +459,15 @@ Each game that finishes goes as one line to `candidates/g/match-progress.jsonl`
 is the same game whichever run plays it), then decides, logs and renames as a fresh match does,
 on all the games. The report gives the games played in this run and those recorded before, and
 the match log's `duration_seconds` is the time of this run only. A last line without its line end
-is cut off and its game played again; lines of a match with another seed, games or simulations
-fail before anything is played. Without `--resume` an existing progress file fails the match in
+is cut off and its game played again; lines of a match with another seed, games, simulations or
+komi fail before anything is played. Without `--resume` an existing progress file fails the match in
 the same way, as an existing record fails self-play. The moves of the games being played are saved
 next to it, in `match-game-<number>.moves.jsonl`, and `--resume` goes on from them as in self-play.
 
 Options: `--games N` (default 100, an even number), `--threshold N` (default 55: promoted with
-56 wins or more), `--simulations N` (default 200), `--seed N` (default 1; the same seed and
-models give the same games with `--parallel 1` on the CPU), `--parallel N` (default 32; each
-model has a batching evaluator of its own), `--model-store DIR` and `--device cuda|cpu` as for
+56 wins or more), `--komi K` (default: the candidate's; a half-integer such as -3.5),
+`--simulations N` (default 200), `--seed N` (default 1; the same seed and models give the same
+games with `--parallel 1` on the CPU), `--parallel N` (default 32; each model has a batching evaluator of its own), `--model-store DIR` and `--device cuda|cpu` as for
 self-play. The report also gives the games per hour and the positions per network call of each
 model. Options that are not valid exit with code 2. A promoted generation
 `g`, a missing candidate or generation `g - 1`, a model that does not load, or a progress file

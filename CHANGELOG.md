@@ -4,6 +4,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.8.8] - 2026-12-26
+
+### Added
+
+- The match log and the progress file of a match keep the margin of each game.
+- `go3d.engine.Match --komi <k>` plays a match at another komi than the candidate's, and
+  `promotion-loop --first-match-komi <k>` sets that of a size's first match.
+
+### Changed
+
+- The promotion loop plays each match at a komi fitted to the margins of the match before, so that
+  Black and White win about equally often. The candidate's komi, fitted to self-play with its root
+  noise, let White win 88% of the last size-9 matches, which then hardly measured strength. The
+  komi of the models, self-play and training do not change. A run launched from an older commit
+  still plays at the candidate's komi.
+
 ## [0.8.7] - 2026-12-25
 
 ### Added
@@ -609,6 +625,7 @@ No change since 0.7.120 but the version.
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.8.8]: https://github.com/lene/go-3/compare/0.8.7...0.8.8
 [0.8.7]: https://github.com/lene/go-3/compare/0.8.6...0.8.7
 [0.8.6]: https://github.com/lene/go-3/compare/0.8.5...0.8.6
 [0.8.5]: https://github.com/lene/go-3/compare/0.8.4...0.8.5

@@ -49,9 +49,10 @@ object MatchGame:
     val playerIsBlack = number % 2 == 0
     val (black, white) = if playerIsBlack then (player, opponent) else (opponent, player)
     val playerColor = if playerIsBlack then Black else White
-    play(black, white, start, seed, save).map(game =>
-      GameResult(playerIsBlack, game.winner.contains(playerColor))
-    )
+    play(black, white, start, seed, save).map { game =>
+      val margin = game.score(Black) - game.score(White)
+      GameResult(playerIsBlack, game.winner.contains(playerColor), Some(margin))
+    }
 
   /** `black` and `white` play from `start` until the game is over, each the moves of its colour,
     * both drawing from one random generator of `seed`.

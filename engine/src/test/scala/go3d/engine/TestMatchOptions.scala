@@ -11,7 +11,7 @@ class TestMatchOptions:
 
   @Test def testDefaults(): Unit =
     Assertions.assertEquals(
-      Right(MatchOptions(5, 1, 100, 200, 55, 1L, 32, "models", Device.Cuda, false)),
+      Right(MatchOptions(5, 1, 100, 200, 55, 1L, 32, "models", Device.Cuda, false, None)),
       MatchOptions.parse(required)
     )
 
@@ -20,18 +20,29 @@ class TestMatchOptions:
       Seq("--seed", "-7", "--parallel", "4", "--model-store", "m", "--device", "cpu") ++
       Seq("--resume")
     Assertions.assertEquals(
-      Right(MatchOptions(5, 1, 10, 50, 6, -7L, 4, "m", Device.Cpu, true)),
+      Right(MatchOptions(5, 1, 10, 50, 6, -7L, 4, "m", Device.Cpu, true, None)),
       MatchOptions.parse(args)
     )
 
   @Test def testOptionsOfThePromotionLoop(): Unit =
     // as training/go3d_training/loop.py `command` builds them for a MatchStep: keep in sync
     val loop = "--size 5 --generation 1 --games 100 --threshold 55 --seed 3 --simulations 200 " +
-      "--parallel 32 --model-store /store/models --device cuda --resume"
+      "--parallel 32 --model-store /store/models --device cuda --resume --komi=-2.5"
+    val komi = Some(-2.5)
     Assertions.assertEquals(
-      Right(MatchOptions(5, 1, 100, 200, 55, 3L, 32, "/store/models", Device.Cuda, true)),
+      Right(MatchOptions(5, 1, 100, 200, 55, 3L, 32, "/store/models", Device.Cuda, true, komi)),
       MatchOptions.parse(loop.split(" ").toSeq)
     )
+
+  @Test def testKomiIsTheCandidatesByDefaultAndAHalfInteger(): Unit =
+    Assertions.assertEquals(Right(None), MatchOptions.parse(required).map(_.komi))
+    Seq(Seq("--komi=-13.5"), Seq("--komi", "-13.5")).foreach { komi =>
+      Assertions.assertEquals(Right(Some(-13.5)), MatchOptions.parse(required ++ komi).map(_.komi))
+    }
+    Seq("2", "125.5").foreach { komi =>
+      val message = failure(required ++ Seq("--komi", komi))
+      Assertions.assertTrue(message.contains("komi must be a half-integer"), message)
+    }
 
   @Test def testOpponentIsTheGenerationBefore(): Unit =
     Assertions.assertEquals(
@@ -76,7 +87,7 @@ class TestMatchOptions:
 
   @Test def testUnknownDeviceOrOption(): Unit =
     Assertions.assertTrue(failure(required ++ Seq("--device", "tpu")).contains("tpu"))
-    Assertions.assertTrue(failure(required ++ Seq("--komi", "4.5")).contains("komi"))
+    Assertions.assertTrue(failure(required ++ Seq("--noise", "4.5")).contains("noise"))
 
   @Test def testHelp(): Unit =
     Assertions.assertTrue(MatchOptions.asksForHelp(Seq("--help")))
