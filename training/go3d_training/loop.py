@@ -396,9 +396,11 @@ def command(step: Step, options: LoopOptions) -> Command:
             games = ["--games", str(scale * options.match_games)]
             games += ["--threshold", str(scale * options.threshold)]
             games += ["--seed", str(attempt)]
-            komi = match_komi(
-                options.models, options.size, step.generation, options.first_match_komi
-            )
+            first = options.first_match_komi
+            try:
+                komi = match_komi(options.models, options.size, step.generation, first)
+            except ValueError as error:
+                raise LoopError(str(error)) from error
             if komi is not None:
                 games.append(f"--komi={komi}")
             return _engine(step, options, "Match", [*common, *games, *engine])

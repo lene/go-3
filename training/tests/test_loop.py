@@ -49,6 +49,7 @@ from go3d_training.loop import (
     with_promotions,
 )
 from go3d_training.runs import summarize
+from go3d_training.state import PROGRESS_FILE
 from go3d_training.store import (
     MODEL_FILE_NAME,
     candidate_dir,
@@ -290,6 +291,16 @@ def test_a_first_match_komi_that_the_engine_refuses_is_refused(komi):
     args = ["--size", "5", "--promotions", "1", f"--first-match-komi={komi}"]
     with pytest.raises(LoopError, match="--first-match-komi must be a half-integer"):
         parse_loop_options(args)
+
+
+@pytest.mark.parametrize("komi", ['"-3.5; exit"', "2", "true", "[1]", "1e9"])
+def test_a_progress_file_with_a_bad_komi_stops_the_loop(options, komi):
+    # the state comes from the bucket, and the komi goes into the command line of sbt
+    candidate = candidate_dir(options.models, SIZE, 1)
+    make_model(candidate)
+    (candidate / PROGRESS_FILE).write_text(f'{{"game": 0, "komi": {komi}}}\n')
+    with pytest.raises(LoopError, match="no komi of size 5"):
+        command(MatchStep(1, 1), options)
 
 
 def test_a_negative_first_match_komi_is_an_option_value():

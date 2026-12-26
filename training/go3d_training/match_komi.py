@@ -20,11 +20,17 @@ def match_komi(models: Path, size: int, generation: int, first: float | None) ->
     """The komi of the next match of the candidate for `generation`, None for the candidate's.
 
     A match that was interrupted goes on at its own: that of the games it finished. A new one gets
-    the komi fitted to the newest match with margins, and `first` as long as there is none."""
-    finished = json_lines(candidate_dir(models, size, generation) / PROGRESS_FILE)
-    if finished:
+    the komi fitted to the newest match with margins, and `first` as long as there is none. A
+    ValueError names a progress file whose komi is not one: it goes into a command line."""
+    path = candidate_dir(models, size, generation) / PROGRESS_FILE
+    if finished := json_lines(path):
         # no komi in the lines before 0.8.8, when every match was played at the candidate's
-        return finished[0].get("komi")
+        komi = finished[0].get("komi")
+        if komi is None:
+            return None
+        if not isinstance(komi, float) or not is_komi(komi, size):
+            raise ValueError(f"{path} has no komi of size {size}: {komi!r}")
+        return komi
     for line in reversed(json_lines(match_log_path(models, size))):
         # no margins before 0.8.8
         if margins := line.get("margins"):
