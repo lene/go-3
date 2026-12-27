@@ -270,11 +270,9 @@ def _validated(
             value_sum += value_loss.item() * len(batch)
     policy, value = policy_sum / len(validation), value_sum / len(validation)
     print(f"epoch {trained.epoch}: held-out policy loss {policy:.4f}, value loss {value:.4f}")
-    return replace(
-        trained,
-        validation_policy=policy,
-        validation_value=value,
-        validation_total=policy + options.recipe.value_weight * value,
+    total = policy + options.recipe.value_weight * value
+    return EpochLosses(
+        trained.epoch, trained.policy, trained.value, trained.total, policy, value, total
     )
 
 
