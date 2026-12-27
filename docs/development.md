@@ -213,19 +213,27 @@ uv run train-generation --size 5 --generation 1   # writes ../models/5/candidate
 ```
 
 Options: `--models DIR` (default `../models`), `--records DIR` (default `../selfplay`),
-`--window N` (default 2), `--epochs N` (default 10), `--batch-size N` (default 256),
+`--window N` (default 2), `--epochs N` (default 2 on size 9, else 10), `--batch-size N` (default 256),
+`--value-weight X` (of the value loss; default 0.1 on size 9, else 1),
 `--learning-rate X` (AdamW with weight decay 1e-4; default 0.0001 on size 9, else 0.001),
 `--policy-head flat|convolutional` (default convolutional on size 9, else the parent's; see The
 recipe of a size below), `--seed N` (default 0) and
 `--device cuda|cpu` (default cuda, the CPU when CUDA is not available). Each move of a record is
 a sample, trained under a random one of the cube's 48 symmetries; the loss is the policy
-cross-entropy against the search's visit shares plus the value's mean squared error. Each epoch
-trains on a random `--sample-share` of the samples (default 0.125). `--validation-share` (default
+cross-entropy against the search's visit shares plus the value's mean squared error. Half the
+samples of each epoch, drawn at random, have their colours exchanged: the plane that names the
+colour is inverted, and the value is the result as if the komi counted for the other player. Before
+0.8.9 each colour learned only from its own moves, which made the network two players, and the lead
+of one grew with each generation. Playing without search at komi -0.5 on size 9, White led by a
+median of 5.5 points in generation 12 and 30 in 13. A 13 trained from the same 300 games led by 12.5
+and 28.5 (two seeds) before the change and by -2.5 and -8 after it; and any of these networks is
+even once it plays both sides as the same colour. Each epoch
+trains on a random `--sample-share` of the samples (default 0.75 on size 9, else 0.125).
+`--validation-share` (default
 0.05, at least one record and never all) holds records out of training; after each epoch their
 losses are measured, and the candidate keeps the weights of the epoch with the lowest held-out
 total; training stops after `--patience` epochs (default 2; 0 trains all `--epochs`) without a lower
-one. On size 9 the lowest came after the first of 10 epochs, which saves about 1.2 h of 1.75 h on
-the RTX A1000. Every position of a game shares its result: trained on all of them for 10 epochs, the
+one. Every position of a game shares its result: trained on all of them for 10 epochs, the
 size-9 candidates of 0.7.86 had a value loss of 0.10 to 0.15 on their own games and 1.4 to 1.7 on
 games they had not seen, worse than always predicting 0 (1.0), and lost their matches. The same seed
 and records give the same weights on the CPU. The candidate's komi is refitted from the
@@ -282,6 +290,20 @@ A weight of 0.25 for the value loss and a third head that predicts each point's 
 worth having and are not in the code. The network of the last row (seed 1) won 93 of 100 games
 against generation 9 at 200 simulations. The match was played with that recipe only, so it does not
 say how much either part of it adds, and no recipe has a value gain that is clearly above 0.
+
+Since 0.8.9 size 9 trains 2 epochs on 75% of the positions each, with a weight of 0.1 for the value
+loss. Before, up to 10 epochs on 12.5% each stopped at the lowest held-out total, which the value
+loss dominates: after 2 to 4 of them, half a pass over the positions at most. A 13 was trained on 300
+games of generations 11 and 12 and played generation 12 at 200 simulations and komi 0.5:
+
+| Training | Wins as Black | Wins as White | Colour (points) | Strength (points) |
+|---|---|---|---|---|
+| 0.8.8 | 11 of 50 | 39 of 50 | -15.4 [-24.3, -8.9] | -4.8 [-13.6, 1.7] |
+| colours exchanged | 9 of 37 | 15 of 37 | -5.8 [-10.7, -0.7] | -6.6 [-11.7, -1.4] |
+| colours exchanged, this recipe | 25 of 50 | 29 of 50 | 0.9 [-4.0, 6.0] | 2.9 [-2.0, 7.8] |
+
+Colour is half the sum of the mean margins, Black minus White, of the candidate's games as Black and
+as White, strength half their difference. Each row is one training run.
 
 ### Engine
 

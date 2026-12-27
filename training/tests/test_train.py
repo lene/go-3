@@ -22,6 +22,7 @@ from go3d_training.train import (
     TrainingOptions,
     _parser,
     damp_komi,
+    losses,
     main,
     resolve_device,
     successor,
@@ -154,6 +155,37 @@ def test_the_recipe_is_that_of_the_size_unless_the_options_name_another(
     assert load_checkpoint(candidate_dir(models, size, 1) / "model.pt").config.policy_head == head
 
 
+def test_size_9_trains_longer_on_the_moves_and_less_on_the_results():
+    def settings(options: TrainingOptions) -> tuple[int, float, float]:
+        return options.recipe.epochs, options.recipe.sample_share, options.recipe.value_weight
+
+    assert settings(TrainingOptions(9, 1)) == (2, 0.75, 0.1)
+    assert settings(TrainingOptions(7, 1)) == (10, 0.125, 1.0)
+    assert settings(TrainingOptions(9, 1, epochs=3, sample_share=0.5, value_weight=1.0)) == (
+        3,
+        0.5,
+        1.0,
+    )
+
+
+def test_the_value_loss_counts_with_its_weight(store, fixture_record_path, tmp_path):
+    records = tmp_path / "records"
+    write_records(records, fixture_record_path, 0, [-30, -10, 10, 30])
+    train(store, records, "--validation-share", "0.25", "--value-weight", "0.1")
+    weighted = candidate_dir(store, SIZE, 1)
+    metrics = json.loads((weighted / "training.json").read_text())
+    assert metrics["value_weight"] == 0.1
+    for epoch in metrics["losses"]:
+        assert epoch["total"] == pytest.approx(epoch["policy"] + 0.1 * epoch["value"])
+        held_out = epoch["validation_policy"] + 0.1 * epoch["validation_value"]
+        assert epoch["validation_total"] == pytest.approx(held_out)
+    found = load_checkpoint(weighted / "model.pt").state_dict()
+    shutil.rmtree(weighted)
+    train(store, records, "--validation-share", "0.25")
+    full = load_checkpoint(weighted / "model.pt").state_dict()
+    assert not all(torch.equal(found[name], full[name]) for name in found)
+
+
 def test_a_size_without_a_recipe_keeps_the_policy_head_of_the_parent():
     parent = build_network(NetworkConfig(7, 1, 4, policy_head=CONVOLUTIONAL), seed=0)
     network = successor(parent, TrainingOptions(7, 3))
@@ -225,6 +257,7 @@ def test_metrics_keys_and_types(store, fixture_records):
         "batch_size": int,
         "policy_head": str,
         "learning_rate": float,
+        "value_weight": float,
         "weight_decay": float,
         "seed": int,
         "device": str,
@@ -523,12 +556,39 @@ def test_training_draws_a_seeded_symmetry_per_sample(
     for _ in range(2):  # the epochs of FAST
         order = rng.permutation(count)[:trained]
         symmetries = rng.integers(len(SYMMETRIES), size=count)
+        rng.integers(2, size=count)  # the colours
         expected += [symmetries[order[start : start + 32]] for start in range(0, trained, 32)]
     assert len(received) == len(expected)
     for got, want in zip(received, expected, strict=True):
         np.testing.assert_array_equal(got, want)
     identity = SYMMETRIES.index(IDENTITY)
     assert any((indices != identity).any() for indices in received)
+
+
+def test_every_move_is_trained_as_black_and_as_white(
+    store, fixture_record_path, tmp_path, monkeypatch
+):
+    """Otherwise the network learns two players, and the one whose moves are better runs away:
+    on size 9 White led by 5 points in generation 12, by 30 in 13."""
+    records = tmp_path / "records"
+    write_records(records, fixture_record_path, 0, [31])  # Black by 31 points
+    seen = []
+
+    def recording(network, planes, policies, values):
+        if network.training:
+            moves = (planes[:, 3, 0, 0, 0] * SIZE**3).round().int()
+            labels = planes[:, 2, 0, 0, 0]
+            rows = zip(moves.tolist(), labels.tolist(), values.tolist(), strict=True)
+            seen.extend(rows)
+        return losses(network, planes, policies, values)
+
+    monkeypatch.setattr(train_module, "losses", recording)
+    train(store, records, "--sample-share", "1", "--epochs", "4")
+    # Black's 31 points win whatever the label and the komi; a label is not tied to a colour
+    assert all(value == (1.0 if move % 2 == 0 else -1.0) for move, _, value in seen)
+    for colour in (0, 1):
+        labels = [label for move, label, _ in seen if move % 2 == colour]
+        assert 0.35 < sum(labels) / len(labels) < 0.65
 
 
 def test_failed_write_leaves_no_candidate(store, fixture_records, monkeypatch):

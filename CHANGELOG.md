@@ -4,6 +4,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 0.7.83; earlier history is in the git log and the
 [GitHub releases](https://github.com/lene/go-3/releases).
 
+## [0.8.9] - 2026-12-27
+
+### Fixed
+
+- Training exchanges the colours of half the samples, drawn at random in each epoch: the plane that
+  names the colour, and the value as if the komi counted for the other player. Until now Black's
+  moves trained the network only as Black and White's only as White, so it became two players, and
+  the lead of one grew with each generation: on size 9 White won 88% of the matches of generation
+  14. Generations trained before this version keep their imbalance.
+
+### Changed
+
+- Size 9 trains 2 epochs on 75% of the positions each, with a weight of 0.1 for the value loss,
+  instead of up to 10 on 12.5% with a full one. The value loss made training stop before the network
+  had learned much from the moves. `train-generation --value-weight` sets the weight, which
+  `training.json` keeps. Rejections of the training before do not count towards a stall.
+
 ## [0.8.8] - 2026-12-26
 
 ### Added
@@ -625,6 +642,7 @@ No change since 0.7.120 but the version.
 - The `Changelog is updated` job accepts any date in the entry's heading, so a PR that is
   reviewed over several days or a "CI Fix" PR without a version bump no longer fails on it.
 
+[0.8.9]: https://github.com/lene/go-3/compare/0.8.8...0.8.9
 [0.8.8]: https://github.com/lene/go-3/compare/0.8.7...0.8.8
 [0.8.7]: https://github.com/lene/go-3/compare/0.8.6...0.8.7
 [0.8.6]: https://github.com/lene/go-3/compare/0.8.5...0.8.6

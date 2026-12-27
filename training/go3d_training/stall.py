@@ -94,8 +94,10 @@ def rejections_of(models: Path, size: int, generation: int) -> list[Rejection]:
 def in_use(size: int, metrics: dict[str, Any]) -> bool:
     """Whether the recipe of a `training.json` is the one that the size trains with now."""
     recipe = RECIPES.get(size, Recipe())
-    return metrics.get("learning_rate") == recipe.learning_rate and (
-        recipe.policy_head is None or metrics.get("policy_head", FLAT) == recipe.policy_head
+    return (
+        metrics.get("learning_rate") == recipe.learning_rate
+        and metrics.get("value_weight", 1.0) == recipe.value_weight
+        and (recipe.policy_head is None or metrics.get("policy_head", FLAT) == recipe.policy_head)
     )
 
 

@@ -26,7 +26,7 @@ from go3d_training.cloud import (
     max_price,
     valid_settlement,
 )
-from go3d_training.common import DEFAULT_EPOCHS
+from go3d_training.common import DEFAULT_EPOCHS, RECIPES, Recipe
 from go3d_training.loop import (
     EXCEEDED_REJECTIONS,
     LOCAL_LABEL,
@@ -110,6 +110,7 @@ MATCH_RESULT = re.compile(r"candidate won \d+ of \d+ games.*")
 # the line of a match (MatchOutcome in Match.scala) whose candidate is promoted
 PROMOTED = re.compile(r"promoted with more than \d+ wins: ")
 GAMES_OPTION = re.compile(r"--games (\d+)")
+SIZE_OPTION = re.compile(r"--size (\d+)")
 
 
 @dataclass(frozen=True)
@@ -128,10 +129,11 @@ class StepProgress:
     played: int | None = None
     of: int | None = None
     epoch: int | None = None
+    epochs: int = DEFAULT_EPOCHS
 
     def progress(self, description: str) -> Progress | None:
         if description.startswith("training"):
-            return Progress(self.epoch or 0, DEFAULT_EPOCHS, EPOCHS)
+            return Progress(self.epoch or 0, self.epochs, EPOCHS)
         if self.total is None:
             return None
         if self.played is None or self.of is None:
@@ -279,7 +281,11 @@ def _loop_line(
     if started:
         summary["stage_started"] = at
         games = GAMES_OPTION.search(started.group(2))
-        return started.group(1), StepProgress(total=int(games.group(1)) if games else None)
+        size = SIZE_OPTION.search(started.group(2))
+        recipe = RECIPES.get(int(size.group(1)), Recipe()) if size else Recipe()
+        return started.group(1), StepProgress(
+            total=int(games.group(1)) if games else None, epochs=recipe.epochs
+        )
     if step is None or LOOP_TOOK.fullmatch(line):
         return step
     return step[0], _progress_line(summary, line, step[1])
@@ -295,7 +301,7 @@ def _progress_line(summary: dict[str, Any], line: str, progress: StepProgress) -
         return StepProgress(progress.total, progress.recorded, done, of, progress.epoch)
     epoch = EPOCH.match(line)
     if epoch:
-        return StepProgress(epoch=int(epoch.group(1)))
+        return StepProgress(epoch=int(epoch.group(1)), epochs=progress.epochs)
     result = MATCH_RESULT.search(line)
     if result:
         summary["match_result"] = result.group(0)

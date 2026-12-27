@@ -130,6 +130,27 @@ def test_value_is_the_result_at_the_komi_of_training(fixture_record_path):
     assert record.winner_at(record.komi) is record.winner
 
 
+def test_colours_exchanged_the_label_and_the_side_of_the_komi_change(fixture_record_path):
+    record = load_record(fixture_record_path, SIZE, 0)
+    count, margin = len(record.moves), record.margin
+    assert abs(margin) > 1
+    # a lead that beats the komi either way stays a win of the same player, now the other colour
+    clear = samples(record, 0.5)
+    np.testing.assert_array_equal(clear.exchanged_values, clear.values)
+    # a lead that the komi outweighs is a win once the komi counts for that player
+    komi = abs(margin) + 0.5 if margin > 0 else -abs(margin) - 0.5
+    outweighed = samples(record, komi)
+    leader = 1.0 if margin > 0 else -1.0
+    np.testing.assert_array_equal(outweighed.values, alternating(-leader, count))
+    np.testing.assert_array_equal(outweighed.exchanged_values, alternating(leader, count))
+    # the stones are already the player's own and the opponent's: only the label changes
+    exchanged = np.arange(count) % 3 == 0
+    own, other = clear.planes(), clear.planes(exchanged=exchanged)
+    np.testing.assert_array_equal(other[:, [0, 1, 3, 4]], own[:, [0, 1, 3, 4]])
+    np.testing.assert_array_equal(other[exchanged, 2], 1 - own[exchanged, 2])
+    np.testing.assert_array_equal(other[~exchanged, 2], own[~exchanged, 2])
+
+
 def test_record_fields(fixture_record_path):
     data = raw(fixture_record_path)
     record = load_record(fixture_record_path, SIZE, 0)

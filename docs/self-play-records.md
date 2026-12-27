@@ -62,7 +62,8 @@ or which has not one list per move.
 The value target of that position is the result at the komi of the model being trained, seen
 from the player to move there (Black when `i` is even): Black wins if `score.black > score.white
 + komi`. That komi is refitted for each generation, so it may not be the komi of the record and
-its `winner`.
+its `winner`. Training uses half the positions with the colours exchanged; there the player who was
+White wins if `score.white > score.black + komi`.
 
 The committed record `engine/src/test/resources/selfplay/5/0/<game id>.json` pins this format:
 `TestSelfPlay` checks that the writer still writes it, and the training tests read it. After a
