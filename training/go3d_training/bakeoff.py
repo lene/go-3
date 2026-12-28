@@ -23,7 +23,13 @@ import torch.nn.functional as functional
 from go3d_training.checkpoint import load_checkpoint, save_checkpoint
 from go3d_training.common import DEFAULT_MODELS, DEFAULT_RECORDS
 from go3d_training.network import CONVOLUTIONAL, PolicyValueNetwork
-from go3d_training.records import Samples, load_record, record_paths, samples
+from go3d_training.records import (
+    SAMPLE_FIELDS,
+    Samples,
+    load_record,
+    record_paths,
+    samples,
+)
 from go3d_training.store import checkpoint_path
 from go3d_training.train import (
     DEFAULT_VALIDATION_SHARE,
@@ -33,7 +39,6 @@ from go3d_training.train import (
     successor,
 )
 
-FIELDS = ("stones", "moves_played", "previous_pass", "policies", "values")
 DEFAULT = "default"
 RESAMPLES = 10_000
 CONFIDENCE = 0.95
@@ -65,7 +70,7 @@ class Games:
     def part(self, first: int, end: int) -> "Games":
         """The games from `first` to before `end`, without a copy."""
         rows = slice(self.starts[first], self.starts[end])
-        parts = {field: getattr(self.samples, field)[rows] for field in FIELDS}
+        parts = {field: getattr(self.samples, field)[rows] for field in SAMPLE_FIELDS}
         return Games(Samples(**parts), self.starts[first : end + 1] - self.starts[first])
 
 
@@ -85,7 +90,7 @@ def cached_games(paths: list[Path], size: int, cache: Path, workers: int) -> Gam
         cache.mkdir(parents=True, exist_ok=True)  # NOSONAR
         lengths: list[int] = []
         shapes: dict[str, tuple[list[int], str]] = {}
-        files = {field: (cache / f"{field}.bin").open("wb") for field in FIELDS}
+        files = {field: (cache / f"{field}.bin").open("wb") for field in SAMPLE_FIELDS}
         with ProcessPoolExecutor(workers) as pool:
             for start in range(0, len(paths), 8 * workers):  # so that few games wait in memory
                 chunk = [(path, size) for path in paths[start : start + 8 * workers]]

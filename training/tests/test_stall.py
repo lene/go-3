@@ -116,7 +116,9 @@ def test_the_threshold_of_a_match_that_stopped_early_is_that_for_the_games_playe
 def test_the_first_recipe_of_size_9_is_not_in_use_any_more():
     assert not in_use(9, {"learning_rate": 1e-3})
     assert not in_use(9, {"learning_rate": 1e-4})  # the flat head, not named before 0.8.4
-    assert in_use(9, {"learning_rate": 1e-4, "policy_head": CONVOLUTIONAL})
+    before = {"learning_rate": 1e-4, "policy_head": CONVOLUTIONAL}
+    assert not in_use(9, before)  # the results counted in full before 0.8.9
+    assert in_use(9, {**before, "value_weight": 0.1})
     assert in_use(5, {"learning_rate": 1e-3})
 
 

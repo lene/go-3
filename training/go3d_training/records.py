@@ -11,7 +11,7 @@ import bisect
 import json
 import statistics
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -19,6 +19,7 @@ from typing import Any
 import numpy as np
 
 from go3d_training.encoding import (
+    PLANE_BLACK_TO_MOVE,
     SCORING_RULE,
     Color,
     Point,
@@ -95,20 +96,31 @@ class Samples:
     """The `n` samples' `stones` `[n, 2, s, s, s]` (`encode_stones`, uint8), `moves_played` and
     `previous_pass` `[n]`, from which `planes` builds the input planes, `policies` `[n, s³ + 1]`
     and `values` `[n]`, float32. The input planes, ten times the size of the stones, are built
-    for a batch at a time only."""
+    for a batch at a time only.
+
+    `exchanged_values` `[n]` are the values with the colours exchanged: the same stones, played
+    by the other colour, so that the komi counts for the other player."""
 
     stones: np.ndarray
     moves_played: np.ndarray
     previous_pass: np.ndarray
     policies: np.ndarray
     values: np.ndarray
+    exchanged_values: np.ndarray
 
     def __len__(self) -> int:
         return len(self.values)
 
-    def planes(self, batch: np.ndarray | slice = slice(None)) -> np.ndarray:
-        """The input planes `[b, 5, s, s, s]`, float32, of the samples `batch` (default all)."""
-        return expand(self.stones[batch], self.moves_played[batch], self.previous_pass[batch])
+    def planes(
+        self, batch: np.ndarray | slice = slice(None), exchanged: np.ndarray | None = None
+    ) -> np.ndarray:
+        """The input planes `[b, 5, s, s, s]`, float32, of the samples `batch` (default all),
+        with the colours exchanged where `exchanged` `[b]` is true: the stones are the player to
+        move's and the opponent's, so only the plane that names the colour changes."""
+        planes = expand(self.stones[batch], self.moves_played[batch], self.previous_pass[batch])
+        if exchanged is not None:
+            planes[exchanged, PLANE_BLACK_TO_MOVE] = 1 - planes[exchanged, PLANE_BLACK_TO_MOVE]
+        return planes
 
     def uniform_policy_loss(self) -> float:
         """The policy loss of a player that knows nothing: every empty point and the pass
@@ -120,6 +132,9 @@ class Samples:
     def constant_value_loss(self) -> float:
         """The value loss of the best constant, the mean value: their variance."""
         return float(np.var(self.values, dtype=np.float64))
+
+
+SAMPLE_FIELDS = tuple(field.name for field in fields(Samples))
 
 
 @dataclass(frozen=True)
@@ -325,18 +340,22 @@ def _positions(
 def samples(record: Record, komi: float) -> Samples:
     """One sample per move of `record`, its value the result at `komi`: the komi of the model
     that is trained on it, which may not be the komi the game was played at."""
-    winner = record.winner_at(komi)
-    values = [
-        WIN if player_to_move(index) is winner else LOSS for index in range(len(record.moves))
-    ]
     moves = record.moves
+    exchanged_winner = winner(record.white_score, record.black_score, komi).opponent()
     return Samples(
         stones=record.stones,
         moves_played=np.arange(len(moves), dtype=np.int32),
         previous_pass=np.array([i > 0 and moves[i - 1] is None for i in range(len(moves))]),
         policies=record.policies,
-        values=np.array(values, dtype=np.float32),
+        values=_values(record.winner_at(komi), len(moves)),
+        exchanged_values=_values(exchanged_winner, len(moves)),
     )
+
+
+def _values(winner: Color, moves: int) -> np.ndarray:
+    """The value of the position before each of `moves` moves for the player to move there."""
+    values = [WIN if player_to_move(index) is winner else LOSS for index in range(moves)]
+    return np.array(values, dtype=np.float32)
 
 
 def all_samples(records: list[Record], komi: float) -> Samples:
@@ -347,17 +366,16 @@ def all_samples(records: list[Record], komi: float) -> Samples:
     """
     count = sum(len(record.moves) for record in records)
     first = samples(records[0], komi)
-    fields = ("stones", "moves_played", "previous_pass", "policies", "values")
     arrays = {
         field: np.empty((count, *getattr(first, field).shape[1:]), getattr(first, field).dtype)
-        for field in fields
+        for field in SAMPLE_FIELDS
     }
     del first
     end = count
     while records:
         part = samples(records.pop(), komi)
         start = end - len(part)
-        for field in fields:
+        for field in SAMPLE_FIELDS:
             arrays[field][start:end] = getattr(part, field)
         end = start
     return Samples(**arrays)

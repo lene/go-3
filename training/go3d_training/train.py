@@ -30,7 +30,6 @@ from go3d_training.checkpoint import load_checkpoint
 from go3d_training.common import (  # noqa: F401
     CPU,
     CUDA,
-    DEFAULT_EPOCHS,
     DEFAULT_MODELS,
     DEFAULT_RECORDS,
     RECIPES,
@@ -66,11 +65,10 @@ from go3d_training.symmetry import SYMMETRIES, augment
 
 DEFAULT_WINDOW = 2
 DEFAULT_BATCH_SIZE = 256
-# the share of the games held out of training to measure each epoch on, and the share of the
-# training positions each epoch trains on: a game's positions share one result, so training on
+# the share of the games held out of training to measure each epoch on. An epoch trains only on
+# the recipe's share of the others' positions: a game's positions share one result, so training on
 # all of them for every epoch learns the games' results by heart instead of judging positions
 DEFAULT_VALIDATION_SHARE = 0.05
-DEFAULT_SAMPLE_SHARE = 0.125
 # the most the komi moves from the parent's per generation, in points; 0 keeps it
 DEFAULT_KOMI_STEP = 1
 # the epochs without a lower held-out loss after which training stops; 0 trains all epochs.
@@ -91,12 +89,13 @@ class TrainingOptions:
     models: Path = DEFAULT_MODELS
     records: Path = DEFAULT_RECORDS
     window: int = DEFAULT_WINDOW
-    epochs: int = DEFAULT_EPOCHS
+    epochs: int | None = None  # None here and below: that of the size's recipe
     batch_size: int = DEFAULT_BATCH_SIZE
-    learning_rate: float | None = None  # None, as for the policy head: the size's
+    learning_rate: float | None = None
     policy_head: str | None = None
     validation_share: float = DEFAULT_VALIDATION_SHARE
-    sample_share: float = DEFAULT_SAMPLE_SHARE
+    sample_share: float | None = None
+    value_weight: float | None = None
     komi_step: int = DEFAULT_KOMI_STEP
     patience: int = DEFAULT_PATIENCE
     seed: int = DEFAULT_SEED
@@ -111,7 +110,11 @@ class TrainingOptions:
         """The recipe of the size, with the settings that the options name in place of its own."""
         usual = RECIPES.get(self.size, Recipe())
         return Recipe(
-            self.learning_rate or usual.learning_rate, self.policy_head or usual.policy_head
+            learning_rate=self.learning_rate or usual.learning_rate,
+            policy_head=self.policy_head or usual.policy_head,
+            epochs=self.epochs or usual.epochs,
+            sample_share=self.sample_share or usual.sample_share,
+            value_weight=self.value_weight or usual.value_weight,
         )
 
     @property
@@ -124,7 +127,7 @@ class TrainingOptions:
 @dataclass(frozen=True)
 class EpochLosses:
     """The mean losses over the samples of one epoch, and over the held-out samples after it
-    (None without held-out games)."""
+    (None without held-out games). The totals count the value loss with the recipe's weight."""
 
     epoch: int
     policy: float
@@ -174,6 +177,7 @@ class TrainingMetrics:
     batch_size: int
     policy_head: str
     learning_rate: float
+    value_weight: float
     weight_decay: float
     seed: int
     device: str
@@ -210,7 +214,8 @@ def fit(
     validation: Samples | None = None,
 ) -> tuple[list[EpochLosses], int]:
     """Train `network` on `samples` in place, each epoch on a random `sample_share` of them,
-    each under a random symmetry; the same seed and samples give the same weights on the CPU.
+    each under a random symmetry and as a random colour (`_epoch`); the same seed and samples give
+    the same weights on the CPU.
     With `validation`, measure it after each epoch and keep the weights of the epoch with the
     lowest total loss on it, else those of the last, and stop after `patience` epochs without
     a lower one. Return the losses of each epoch and the epoch kept; `network` is left on the
@@ -222,10 +227,10 @@ def fit(
     )
     history: list[EpochLosses] = []
     best: tuple[float, int, dict[str, torch.Tensor]] | None = None
-    for epoch in range(1, options.epochs + 1):
+    for epoch in range(1, options.recipe.epochs + 1):
         network.train()
         trained = _epoch(network, optimizer, samples, options, rng, device, epoch)
-        losses_of_epoch = _validated(network, trained, validation, options.batch_size, device)
+        losses_of_epoch = _validated(network, trained, validation, options, device)
         history.append(losses_of_epoch)
         total = losses_of_epoch.validation_total
         if total is not None and (best is None or total < best[0]):
@@ -236,19 +241,20 @@ def fit(
     if best is not None:
         network.load_state_dict(best[2])
     network.to(CPU).eval()
-    return history, best[1] if best is not None else options.epochs
+    return history, best[1] if best is not None else options.recipe.epochs
 
 
 def _validated(
     network: PolicyValueNetwork,
     trained: EpochLosses,
     validation: Samples | None,
-    batch_size: int,
+    options: TrainingOptions,
     device: torch.device,
 ) -> EpochLosses:
     """`trained` with the losses on `validation`, measured in eval mode without symmetries."""
     if validation is None:
         return trained
+    batch_size = options.batch_size
     network.eval()
     policy_sum = value_sum = 0.0
     with torch.no_grad():
@@ -264,8 +270,9 @@ def _validated(
             value_sum += value_loss.item() * len(batch)
     policy, value = policy_sum / len(validation), value_sum / len(validation)
     print(f"epoch {trained.epoch}: held-out policy loss {policy:.4f}, value loss {value:.4f}")
+    total = policy + options.recipe.value_weight * value
     return EpochLosses(
-        trained.epoch, trained.policy, trained.value, trained.total, policy, value, policy + value
+        trained.epoch, trained.policy, trained.value, trained.total, policy, value, total
     )
 
 
@@ -278,28 +285,34 @@ def _epoch(
     device: torch.device,
     epoch: int,
 ) -> EpochLosses:
-    count = max(1, round(len(samples) * options.sample_share))
+    """One epoch. Half the samples, drawn at random, have their colours exchanged, so that Black
+    and White learn from the same moves. Without it the network is two players, each trained on
+    its own moves, and a small lead of one colour grows with every generation."""
+    value_weight = options.recipe.value_weight
+    count = max(1, round(len(samples) * options.recipe.sample_share))
     order = rng.permutation(len(samples))[:count]
     symmetries = rng.integers(len(SYMMETRIES), size=len(samples))
+    exchanged = rng.integers(2, size=len(samples)).astype(bool)
+    values = np.where(exchanged, samples.exchanged_values, samples.values)
     policy_sum = value_sum = 0.0
     for start in range(0, count, options.batch_size):
         batch = order[start : start + options.batch_size]
         planes, policies = augment(
-            samples.planes(batch), samples.policies[batch], symmetries[batch]
+            samples.planes(batch, exchanged[batch]), samples.policies[batch], symmetries[batch]
         )
         policy_loss, value_loss = losses(
             network,
             torch.from_numpy(planes).to(device),
             torch.from_numpy(policies).to(device),
-            torch.from_numpy(samples.values[batch]).to(device),
+            torch.from_numpy(values[batch]).to(device),
         )
         optimizer.zero_grad()
-        (policy_loss + value_loss).backward()
+        (policy_loss + value_weight * value_loss).backward()
         optimizer.step()
         policy_sum += policy_loss.item() * len(batch)
         value_sum += value_loss.item() * len(batch)
     policy, value = policy_sum / count, value_sum / count
-    result = EpochLosses(epoch, policy, value, policy + value)
+    result = EpochLosses(epoch, policy, value, policy + value_weight * value)
     print(f"epoch {epoch}: policy loss {policy:.4f}, value loss {value:.4f}")
     return result
 
@@ -429,13 +442,14 @@ def train_generation(options: TrainingOptions) -> Path:
         validation_records=data.validation_records,
         samples=len(data.samples),
         validation_samples=len(held_out) if held_out is not None else 0,
-        epochs=options.epochs,
-        sample_share=options.sample_share,
+        epochs=options.recipe.epochs,
+        sample_share=options.recipe.sample_share,
         patience=options.patience,
         best_epoch=best_epoch,
         batch_size=options.batch_size,
         policy_head=network.config.policy_head,
         learning_rate=options.recipe.learning_rate,
+        value_weight=options.recipe.value_weight,
         weight_decay=WEIGHT_DECAY,
         seed=options.seed,
         device=device.type,
@@ -518,7 +532,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--window", type=_positive_int, default=DEFAULT_WINDOW, help="generations of records"
     )
-    parser.add_argument("--epochs", type=_positive_int, default=DEFAULT_EPOCHS)
+    parser.add_argument("--epochs", type=_positive_int, help="default: 2 on size 9, else 10")
     parser.add_argument("--batch-size", type=_positive_int, default=DEFAULT_BATCH_SIZE)
     parser.add_argument(
         "--learning-rate", type=_positive_float, help="default: 0.0001 on size 9, else 0.001"
@@ -538,8 +552,14 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--sample-share",
         type=_share,
-        default=DEFAULT_SAMPLE_SHARE,
-        help="the share of the training positions each epoch trains on",
+        help="the share of the training positions each epoch trains on (default: 0.75 on size 9, "
+        "else 0.125)",
+    )
+    parser.add_argument(
+        "--value-weight",
+        type=_positive_float,
+        help="the weight of the value loss next to the policy loss (default: 0.1 on size 9, "
+        "else 1)",
     )
     parser.add_argument(
         "--komi-step",

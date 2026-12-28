@@ -157,7 +157,10 @@ def test_the_promotions_of_a_run_are_counted():
 
 def test_training_counts_its_epochs():
     lines = (TRAINING, "epoch 1: policy loss 4.8, value loss 0.9", "epoch 2: policy loss 4.7")
-    assert summarize(log(*lines)).progress == Progress(2, 10, EPOCHS)
+    assert summarize(log(*lines)).progress == Progress(2, 2, EPOCHS)  # the recipe of size 9
+    size_7 = TRAINING.replace("--size 9", "--size 7")
+    assert summarize(log(size_7, *lines[1:])).progress == Progress(2, 10, EPOCHS)
+    assert summarize(log(size_7)).progress == Progress(0, 10, EPOCHS)
 
 
 def test_a_publish_has_no_progress():
